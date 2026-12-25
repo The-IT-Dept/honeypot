@@ -3,9 +3,6 @@ package world
 import (
 	"bytes"
 	"context"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -122,7 +119,7 @@ func rolePorts(m *identity.Machine) Ports {
 	case "monitor":
 		tcp = map[uint16]string{3000: "grafana", 9090: "prometheus", 9093: "alertmanager"}
 	case "head":
-		return Ports{map[uint16]string{53: "dns", 2379: "etcd", 5000: "mlflow", 5432: "postgres", 6443: "kube-apiserver", 10257: "kube-controller-manager", 10259: "kube-scheduler", 6817: "slurmctld", 6819: "slurmdbd"}, map[uint16]string{53: "dns"}}
+		return Ports{map[uint16]string{53: "dns", 5000: "mlflow", 5432: "postgres", 6817: "slurmctld", 6819: "slurmdbd"}, map[uint16]string{53: "dns"}}
 	case "storage":
 		tcp = map[uint16]string{2049: "nfs", 9000: "minio", 9001: "minio"}
 	case "git":
@@ -132,7 +129,12 @@ func rolePorts(m *identity.Machine) Ports {
 }
 
 // Behind is the name of the service on a port of one of the neighbours, or "".
-func Behind(m *identity.Machine, port uint16) string { return rolePorts(m).TCP[port] }
+func Behind(m *identity.Machine, port uint16) string {
+	if m.Role == "head" && port == 2379 || port == 6443 { // of the control plane's pods
+		return pick(port == 2379, "etcd", "kube-apiserver")
+	}
+	return rolePorts(m).TCP[port]
+}
 
 // spared are the units that a server of a role does not have, although a GPU node does.
 func spared(role, unit string) bool {
@@ -215,11 +217,8 @@ func SiteCAFile(m *identity.Machine) string {
 	return "/usr/local/share/ca-certificates/" + m.Story.Slug + "-ca.crt"
 }
 
-// Maker is who made the machine.
-func Maker(m *identity.Machine) string { return pick(m.Serves(), "Dell Inc.", "NVIDIA") }
-
 // serverFirmware, serverCPU and serverDisks are the hardware of the machines that serve the others.
-var serverFirmware = Firmware{Product: "PowerEdge R660", BIOS: "2.7.5", BIOSDate: "07/22/2026", BMC: "7.20.30.55"}
+var serverFirmware = Firmware{Vendor: "Dell Inc.", Product: "PowerEdge R660", BIOS: "2.7.5", BIOSDate: "07/22/2026", BMC: "7.20.30.55"}
 
 var serverCPU = CPUInfo{Family: 6, Model: 207, Stepping: 2, CoresPerSocket: 16, CacheKB: 38400, CPUIDLevel: 32, Microcode: "0x210002b3",
 	BogoMIPS: "5600.00", Flags: strings.Replace(cpuFlags, " hfi", "", 1), MaxMHz: "3900.0000", L1d: "1.5 MiB (32 instances)", L1i: "1 MiB (32 instances)",
@@ -251,9 +250,13 @@ func serverNICs(m *identity.Machine) []NIC {
 	}
 	busy := pick(m.Role == "storage", 340.0, 1)
 	oui := m.MAC[:8]
-	return []NIC{{Name: "eno12399np0", Alt: "enp49s0f0np0", MAC: m.MAC, Driver: "bnxt_en", PCI: "31:00.0", MTU: 1500, Speed: 25000, Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 91240, Tx: 204118},
+	l := []NIC{{Name: "eno12399np0", Alt: "enp49s0f0np0", MAC: m.MAC, Driver: "bnxt_en", PCI: "31:00.0", MTU: 1500, Speed: 25000, Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 91240, Tx: 204118},
 		{Name: "eno8303", Alt: "enp4s0f0", MAC: m.Own().MAC("mac/board", oui), Driver: "tg3", PCI: "04:00.0", MTU: 1500},
 		{Name: "eno12409np1", Alt: "enp49s0f1np1", MAC: m.Own().MAC("mac/stor", oui), Driver: "bnxt_en", PCI: "31:00.1", MTU: 9000, Speed: 25000, Addr: st, Up: true, Rx: 61e3 * busy, Tx: 204e3 * busy}}
+	if Clustered(m) {
+		l = append(l, overlayNICs(m)...)
+	}
+	return l
 }
 
 // serverPCIs are the functions that lspci shows on such a machine.
@@ -348,9 +351,9 @@ func (b *builder) server() {
 	})
 	gone = append(gone, "/etc/slurm/gres.conf", "/etc/cron.d/"+pl.Check, "/etc/cron.d/"+pl.Sync, pl.Health, "/var/log/"+pl.Check+".log", pl.Registry, pl.Share, "/vllm-workspace", "/etc/modules-load.d", "/var/log/slurm",
 		"/root/"+pl.Token, "/root/.cache", "/root/.aws", "/home/"+s[0]+"/notes.txt", "/home/"+s[0]+"/inventory.csv", "/home/"+s[1]+"/pretrain", "/home/"+s[1]+"/.cache", "/home/"+s[1]+"/.netrc", "/home/"+s[1]+"/.git-credentials",
-		"/home/"+s[1]+"/.bash_history", "/home/"+s[2]+"/deploy.sh", "/opt/cni", "/opt/containerd", "/usr/local/bin/hf", "/usr/bin/ollama")
+		"/home/"+s[1]+"/.bash_history", "/home/"+s[2]+"/deploy.sh", "/usr/local/bin/hf", "/usr/bin/ollama")
 	if m.Role != "head" {
-		gone = append(gone, "/etc/slurm", "/etc/munge", "/run/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
+		gone = append(gone, "/opt/cni", "/opt/containerd", "/etc/slurm", "/etc/munge", "/run/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
 			"/usr/bin/squeue", "/usr/bin/sinfo", "/usr/bin/scontrol", "/usr/bin/sacct", "/usr/bin/scancel", "/usr/bin/salloc", "/run/containerd")
 		if m.Role != "bastion" {
 			gone = append(gone, "/home/"+s[0]+"/.kube", "/usr/bin/kubectl", "/usr/bin/helm")
@@ -362,14 +365,14 @@ func (b *builder) server() {
 	if top := "/" + strings.SplitN(pl.Share, "/", 3)[1]; !slices.Contains([]string{"/mnt", "/srv", "/opt"}, top) { // made for it
 		gone = append(gone, top)
 	}
-	t.Remove(gone...)
+	t.Drop(gone...)
 	if m.Role != "storage" {
-		t.Remove("/usr/sbin/exportfs") //nolint:misspell // the program
+		t.Drop("/usr/sbin/exportfs") //nolint:misspell // the program
 	}
 	t.File("/etc/fstab", 0o644, at, fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\n", FSUUID(m, "root"), EFIID(m))+
 		pick(m.Role == "storage", "UUID="+FSUUID(m, "raid")+" /export         xfs     noatime,nofail  0       2\n", ""))
 	if m.Role == "head" {
-		b.controlPlane()
+		b.control()
 	}
 	n := NICs(m)
 	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n",
@@ -463,42 +466,6 @@ func (b *builder) omnibus() {
 	t.Link("/opt/gitlab/bin/gitlab-ctl", "/usr/bin/gitlab-ctl", at)
 }
 
-// controlPlane is what kubeadm leaves on the head node, besides what the table of daemons has.
-func (b *builder) controlPlane() {
-	t, m, at := b.t, b.m, b.m.Installed.Add(26*time.Hour)
-	for _, f := range []string{"admin.conf", "super-admin.conf", "controller-manager.conf", "scheduler.conf"} {
-		t.File("/etc/kubernetes/"+f, 0o600, at, KubeConfig(m, map[string]string{"controller-manager.conf": "system:kube-controller-manager", "scheduler.conf": "system:kube-scheduler"}[f]))
-	}
-	gen := func(name string, mode fs.FileMode, f func() string) { // the keys take a moment to make
-		t.Gen("/etc/kubernetes/pki/"+name, mode, at, func(time.Time) []byte { return []byte(f()) })
-	}
-	api, front := certs.Of(m.Front(), certs.Kubernetes), certs.Of(m, certs.Kubelet)
-	gen("apiserver.crt", 0o644, func() string { c, _ := api.Files(); return c })
-	gen("apiserver.key", 0o600, func() string { _, k := api.Files(); return k })
-	gen("front-proxy-client.crt", 0o644, func() string { c, _ := front.Files(); return c })
-	gen("front-proxy-client.key", 0o600, func() string { _, k := front.Files(); return k })
-	for i, f := range []string{"sa", "ca", "front-proxy-ca"} {
-		key := func() (*rsa.PrivateKey, error) { return certs.RSA(m.Own().Rand(fmt.Sprint("kube/pki/", i)).Uint64) }
-		gen(f+".key", 0o600, func() string {
-			k, err := key()
-			if err != nil {
-				return ""
-			}
-			return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
-		})
-		if f == "sa" {
-			gen("sa.pub", 0o600, func() string {
-				k, err := key()
-				if err != nil {
-					return ""
-				}
-				b, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
-				return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: b}))
-			})
-		}
-	}
-}
-
 // exports fills what the file server gives to the others.
 func (b *builder) exports(now time.Time) {
 	t, m, f := b.t, b.m, b.m.Front()
@@ -521,7 +488,16 @@ func (b *builder) exports(now time.Time) {
 		at := midnight(now.Add(-4*time.Hour).AddDate(0, 0, -d)).Add(3*time.Hour + time.Duration(m.Own().Int(fmt.Sprint("backup/", d), 900))*time.Second)
 		for _, x := range [][2]string{{"mlflow", ".sql.gz"}, {"gitlab", "_gitlab_backup.tar"}, {"etcd", ".db"}} {
 			name := fmt.Sprintf("%s/%s-%s%s", x[0], x[0], at.Format("20060102"), x[1])
-			size := m.Own().About("backup/"+name, map[string]int64{"mlflow": 41 << 20, "gitlab": 9 << 30, "etcd": 88 << 20}[x[0]], 2)
+			if x[0] == "mlflow" {
+				g := nightly(f, at)
+				t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: g.Size(), Body: vfs.NewBody("/export/backup/"+name, g, g.Size())})
+				continue
+			}
+			size := m.Own().About("backup/"+name, map[string]int64{"gitlab": 9 << 30, "etcd": 68 << 20}[x[0]], 2)
+			if x[0] == "etcd" && Etcd != nil {
+				t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: size, Rest: vfs.Zeros, Gen: func(time.Time) []byte { return Etcd(f, at) }})
+				continue
+			}
 			t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: size, Gen: func(time.Time) []byte {
 				b := make([]byte, 64<<10)
 				noise(m.Own().Rand("backup/"+name), b)

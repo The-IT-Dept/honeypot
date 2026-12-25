@@ -1,0 +1,21 @@
+USR1 USR2
+sig 15 exit 0 15
+CHLD
+end block 3
+exited 6
+died: timeout
+W: careful
+W: no newline at x.pl line 7.
+D: oops
+E: oops
+epipe Broken pipe
+72057594037927935 -1
+15
+-1 none No such file or directory
+has INT
+unset
+0
+KILL TERM CHLD
+end block 2
+=> 6
+--

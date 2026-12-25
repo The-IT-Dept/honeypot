@@ -107,6 +107,7 @@ func (q *req) wpAsked() bool {
 	}
 	number := func(k string) int { n, _ := strconv.Atoi(v.Get(k)); return n }
 	switch {
+	case q.wpInclude(v):
 	case v.Get("rest_route") != "":
 		q.wpREST()
 	case v.Get("author") != "":
@@ -147,6 +148,11 @@ func (q *req) wpPage(code int, title string, body []any, more ...string) {
 	head = append(head, q.elementorHead()...)
 	head = append(head, link("rel", "https://api.w.org/", "href", origin+"/wp-json/"), link("rel", "EditURI", "type", "application/rsd+xml", "title", "RSD", "href", origin+"/xmlrpc.php?rsd"), e("meta").with("name", "generator", "content", "WordPress "+wpVersion(m)))
 	head = append(head, q.elementorMeta()...)
+	for _, p := range q.s.plugins() {
+		if p.head != nil {
+			head = append(head, p.head(q)...)
+		}
+	}
 	if title = strings.TrimSpace(title); title != "" {
 		title += " – " + blog
 	} else {

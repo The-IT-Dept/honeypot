@@ -117,6 +117,9 @@ type Store struct {
 	large    [2]*Table           // pg_largeobject and pg_largeobject_metadata
 	globals  map[string]Value
 	log      int // bytes written to MySQL's log of queries
+	logs     binlogs
+	started  time.Time // when MySQL was last told to end and came back, or zero
+	changes  int       // statements that changed something, of all sessions
 	Accounts *wire.Accounts
 	q        *wire.Quota
 }
@@ -164,11 +167,14 @@ type snapshot struct {
 	large   [2]*Table
 	users   []wire.Account
 	used    int
+
+	before  int // how many changes there were
+	changes int // and how many it has made
 }
 
 func (s *Store) snapshot() *snapshot {
 	a, b := *s.large[0], *s.large[1]
-	return &snapshot{copyDBs(s.dbs), slices.Clone(s.schemas), maps.Clone(s.funcs), [2]*Table{&a, &b}, s.Accounts.List(), s.q.Used()}
+	return &snapshot{dbs: copyDBs(s.dbs), schemas: slices.Clone(s.schemas), funcs: maps.Clone(s.funcs), large: [2]*Table{&a, &b}, users: s.Accounts.List(), used: s.q.Used(), before: s.changes}
 }
 
 func (s *Store) restore(o *snapshot) {
@@ -289,6 +295,8 @@ type saved struct {
 	Large    [2]*savedTable
 	Globals  wire.Map[savedValue]
 	Log      int
+	Logs     *binlogs `json:",omitempty"`
+	Started  time.Time
 	Accounts json.RawMessage
 }
 
@@ -421,7 +429,7 @@ func (s *Store) loadFuncs(m wire.Map[function]) map[string]function {
 func (s *Store) Save() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	o := saved{Funcs: saveFuncs(s.funcs), Globals: wire.Map[savedValue]{}, Log: s.log, Accounts: s.Accounts.Save()}
+	o := saved{Funcs: saveFuncs(s.funcs), Globals: wire.Map[savedValue]{}, Log: s.log, Started: s.started, Accounts: s.Accounts.Save()}
 	for _, d := range s.dbs {
 		w := savedDB{Name: wire.Raw(d.Name), Owner: wire.Raw(d.Owner), Funcs: saveFuncs(d.funcs)}
 		for _, t := range d.Tables {
@@ -430,6 +438,9 @@ func (s *Store) Save() []byte {
 			}
 		}
 		o.DBs = append(o.DBs, w)
+	}
+	if len(s.logs.Sizes) > 0 {
+		o.Logs = &s.logs
 	}
 	for _, n := range s.schemas {
 		o.Schemas = append(o.Schemas, wire.Raw(n))
@@ -494,6 +505,9 @@ func (s *Store) Load(b []byte) {
 			s.large[i] = t
 		}
 	}
-	s.log = max(0, o.Log)
+	s.log, s.started = max(0, o.Log), o.Started
+	if l := o.Logs; l != nil && l.First > 0 && len(l.Sizes) <= maxLogs {
+		s.logs = *l
+	}
 	s.Accounts.Load(o.Accounts)
 }

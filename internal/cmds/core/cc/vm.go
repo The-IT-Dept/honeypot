@@ -59,6 +59,7 @@ type machine struct {
 	caught  map[int]action
 	masked  uint64
 	untty   func()
+	cards   *cards
 	alarm   *time.Timer
 	told    map[string]bool
 	title   string    // that it gave itself

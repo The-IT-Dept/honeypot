@@ -302,3 +302,43 @@ func TestNobodyWaitsForTheInput(t *testing.T) {
 		_ = w.Close()
 	}
 }
+
+// Whichever way one looks at a node of the cluster, it is the same machine with the same pods.
+func TestTheClusterAndTheSiteAreOne(t *testing.T) {
+	b := newSeat(t)
+	world.Prepare(t.Context(), b.d.Machine)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p := world.Peers(m)
+	on := func(h world.Host, cmd string) string {
+		return "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '" + cmd + "' 2>/dev/null"
+	}
+	for _, h := range []world.Host{p[2], p[world.Bastion]} {
+		in := h == p[2]
+		if got := strings.Contains(b.run("kubectl get nodes -o wide"), h.Name+" "); got != in {
+			t.Errorf("%s is a node: %v", h.Name, got)
+		}
+		if got := strings.Contains(b.run(on(h, "ls -d /var/lib/kubelet /var/lib/*")), "/var/lib/kubelet"); got != in {
+			t.Errorf("%s has a kubelet: %v", h.Name, got)
+		}
+	}
+	for _, h := range []world.Host{p[2], p[4]} {
+		want := strings.Fields(b.run("kubectl get pods -A -o wide | grep ' " + h.Name + " ' | awk '{print $2}' | sort"))
+		if len(want) < 3 {
+			t.Fatalf("%s has the pods %v", h.Name, want)
+		}
+		logs := b.run(on(h, "ls /var/log/pods"))
+		for _, n := range want {
+			if !strings.Contains(logs, n) {
+				t.Errorf("%s keeps no log of %s: %s", h.Name, n, logs)
+			}
+		}
+		b.has(on(h, "ps ax -o args"), "kube-proxy", "nvidia-device-plugin")
+	}
+	b.has("kubectl run a --image=alpine --overrides='{\"spec\":{\"nodeName\":\""+p[2].Name+"\"}}' -- sleep 900; sleep 0.3", "created")
+	b.wants("kubectl get pod a -o jsonpath={.status.podIP}; echo", b.run("kubectl exec a -- hostname -i"))
+	b.has(on(p[2], "ip route; ip addr show cni0"), "dev flannel.1", "inet 10.244.")
+	b.wants(on(p[world.Head], "echo hidden")+"; "+on(p[world.Bastion], "getent hosts "+p[2].Name), "hidden\n"+fmt.Sprintf("%-15s %s.%s %[2]s\n", p[2].IP, p[2].Name, m.Domain))
+	b.has(on(p[world.Head], "grep SOA /etc/bind/db."+m.Domain), strings.Fields(b.run("dig +short @" + p[world.Head].Name + " " + m.Domain + " soa"))[2])
+	// What the object store gives away is what lies on the disk.
+	b.has("curl -s -H 'Authorization: AWS4-HMAC-SHA256 Credential="+world.Bait(m).S3ID+"/x/us-east-1/s3/aws4_request' 'http://"+p[world.Storage].Name+":9000/models?prefix=&max-keys=5'", "<Key>"+world.Served(m)+"/")
+}

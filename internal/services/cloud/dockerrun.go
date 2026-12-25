@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -41,7 +42,8 @@ type task struct {
 	code    int
 	cancel  func()
 	once    sync.Once
-	out     web.Buffer // framed, unless tty
+	awaited atomic.Bool // by the client that started it, who has joined its output already
+	out     spool       // framed, unless tty
 	in      *io.PipeReader
 	typed   *io.PipeWriter
 }
@@ -53,7 +55,7 @@ const (
 )
 
 func newTask(id, owner string, args []string) *task {
-	b := &task{id: id, owner: owner, args: args, done: make(chan struct{}), out: web.Buffer{Max: taskOutput}}
+	b := &task{id: id, owner: owner, args: args, done: make(chan struct{})}
 	b.in, b.typed = io.Pipe()
 	return b
 }
@@ -133,7 +135,7 @@ func (b *task) start(r *web.Req, in *box.Box, main bool, via string, over func(c
 	if b.running {
 		return false
 	}
-	o := shell.Options{Sess: r.Sess, User: b.user, Env: b.env, TTY: b.tty, Cols: 80, Rows: 24, Stdout: frame{b, 1}, Stderr: frame{b, 2},
+	o := shell.Options{Sess: r.Sess, User: b.user, Env: b.env, TTY: b.tty, Cols: 80, Rows: 24, Stdout: frame{b, 1}, Stderr: frame{b, 2}, Paced: true,
 		OnCommand: func(e *event.Event) bool { e.Data["via"] = via; return true }}
 	if b.input {
 		o.Stdin = b.in
@@ -158,29 +160,34 @@ func (b *task) start(r *web.Req, in *box.Box, main bool, via string, over func(c
 
 // follow copies the task's output to w until it ends or w fails. Without wait it stops at what there is now.
 func (b *task) follow(ctx context.Context, w func(string) bool, wait bool, streams string) {
-	sent := 0
-	for {
+	first := wait && (b.awaited.Swap(false) || b.out.join())
+	if first {
+		defer b.out.leave()
+	}
+	for sent := 0; ; {
 		_, over := b.exit()
-		if s := b.out.String(); len(s) > sent {
-			if !w(choose(s[sent:], b.tty, streams)) {
+		s, more := b.out.next(sent, first)
+		if s != "" {
+			if !w(choose(s, b.tty, streams)) {
 				return
 			}
-			sent = len(s)
+			sent += len(s)
+			continue
 		}
 		if over || !wait {
 			return
 		}
-		t := time.NewTimer(40 * time.Millisecond)
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
 		case <-b.done:
-			t.Stop()
-		case <-t.C:
+		case <-more:
 		}
 	}
 }
+
+// await is called before the task is started for a client that will follow it.
+func (b *task) await() { b.awaited.Store(b.out.join()) }
 
 // choose keeps the frames of the wanted streams: "12" for both.
 func choose(s string, tty bool, streams string) string {
@@ -315,6 +322,13 @@ func (e *engine) create(r *web.Req, name string, in any, tool string) (c world.C
 		HostPID: web.Str(host, "PidMode") == "host", HostNet: mode == "host", GPUs: web.At(host, "DeviceRequests") != nil || web.Str(host, "Runtime") == "nvidia",
 		Host: event.Cut(web.Str(in, "Hostname"), 63), Dir: event.Cut(web.Str(in, "WorkingDir"), 1000), User: event.Cut(web.Str(in, "User"), 100), Restart: event.Cut(web.Str(host, "RestartPolicy", "Name"), 40), Labels: words(in, "Labels"),
 		TTY: web.Bool(in, "Tty"), Input: web.Bool(in, "OpenStdin"), Remove: web.Bool(host, "AutoRemove"), Asked: box.KeepAsked(in), AskedHost: box.KeepAsked(host)}
+	gpus := ""
+	if asked := web.List(host, "DeviceRequests"); len(asked) > 0 {
+		if gpus = strconv.Itoa(web.Int(asked[0], -1, -1, 1<<30, "Count")); len(web.Strs(asked[0], "DeviceIDs")) > 0 {
+			gpus = "device=" + strings.Join(web.Strs(asked[0], "DeviceIDs"), ",")
+		}
+	}
+	box.GiveCards(r.M, &c, gpus)
 	c.Dir, c.User = cmp.Or(c.Dir, made.Dir), cmp.Or(c.User, made.User)
 	c.Command = c.Brief()
 	if web.Str(host, "UTSMode") == "host" {
@@ -405,14 +419,19 @@ func (e *engine) start(r *web.Req, c world.Container) *fault {
 		keep(&e.tasks, &e.order, b)
 		e.mu.Unlock()
 	}
-	if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && (c.Base != "" || strings.Join(c.Args, " ") != box.Command(c.Image)) && !box.Serves(c) {
-		why := box.NoStart(c.Args[0])
+	why, code := "", 0
+	if c.Lacks != "" {
+		why, code = box.NoCard(c.Lacks), 500
+	} else if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && (c.Base != "" || strings.Join(c.Args, " ") != box.Command(c.Image)) && !box.Serves(c) {
+		why, code = box.NoStart(c.Args[0]), 400
+	}
+	if why != "" {
 		e.change(r, func(l *box.Docker) { l.Fail(c.ID, why) })
-		b.end(127, func(int) {}) // which those who wait for it hear
+		b.end(pick(code == 400, 127, 128), func(int) {}) // which those who wait for it hear
 		if b.remove {
 			e.drop(r, c)
 		}
-		return &fault{400, why}
+		return &fault{code, why}
 	}
 	s, src := sys(r), r.Sess.Src.Addr()
 	c.PID = box.Began(s, src, c, b.tty, r.Now)
@@ -502,9 +521,10 @@ func takeOver(r *web.Req, b *task) {
 	r.Idle(0)
 	conn, in, err := r.Hijack(head)
 	if err != nil {
+		b.out.leave()
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), taskLife) // it may never be started
+	ctx, cancel := r.Sess.Lasting(r.Context(), taskLife) // it may never be started
 	defer cancel()
 	if b.input {
 		defer func() { _ = b.typed.Close() }() // frees the copying below
@@ -701,11 +721,15 @@ func dockerExecStart(r *web.Req) {
 		return
 	}
 	c, ok := engines.For(r).find(r, b.owner)
+	alone := web.Bool(r.In(), "Detach")
+	if !alone && !b.started() {
+		b.await()
+	}
 	if !ok || !b.start(r, open(r, c), false, "docker exec", func(int) {}) {
 		dockerError(r, 409, "exec session "+b.id+" has already run") // or there is no room
 		return
 	}
-	if web.Bool(r.In(), "Detach") {
+	if alone {
 		r.W.WriteHeader(200)
 		return
 	}

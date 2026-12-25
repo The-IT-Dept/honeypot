@@ -64,13 +64,13 @@ func (b *seat) in(stdin io.Reader, limit time.Duration, line string) (string, in
 
 func (b *seat) run(line string) string {
 	b.t.Helper()
-	s, _ := b.in(strings.NewReader(""), 10*time.Second, line)
+	s, _ := b.in(strings.NewReader(""), raced.Limit(10*time.Second), line)
 	return s
 }
 
 func (b *seat) status(line string) int {
 	b.t.Helper()
-	_, st := b.in(strings.NewReader(""), 10*time.Second, line)
+	_, st := b.in(strings.NewReader(""), raced.Limit(10*time.Second), line)
 	return st
 }
 
@@ -217,7 +217,7 @@ func TestUptimeAgrees(t *testing.T) {
 	if d := boot.Sub(b.d.Machine.Boot); d < -2*time.Second || d > 2*time.Second {
 		t.Errorf("/proc/uptime puts the boot %v from the machine's", d)
 	}
-	b.has("who -b", b.d.Machine.Boot.UTC().Format("2006-01-02 15:04"))
+	b.has("who -b", "         system boot  "+b.d.Machine.Boot.UTC().Format("2006-01-02 15:04"))
 	b.has("uptime -s", b.d.Machine.Boot.UTC().Format("2006-01-02 15:04"))
 	b.has("uptime", "up "+strconv.Itoa(int(up)/86400)+" days")
 	b.has("grep btime /proc/stat", strconv.FormatInt(b.d.Machine.Boot.Unix(), 10))
@@ -262,7 +262,7 @@ func TestKillingTheWorkersFreesTheGPUs(t *testing.T) {
 	if strings.Contains(s, "93%") {
 		t.Error("the GPUs are still busy")
 	}
-	if st := b.status("curl -s localhost:8000/v1/models"); st != 7 {
+	if st := b.status("curl -s localhost:8000/v1/models"); st != 7 && st != 52 { // Docker's proxy may be back before the server is
 		t.Errorf("the model still answers: %d", st)
 	}
 	if s := b.run("docker ps | grep vllm"); s != "" && !strings.Contains(s, "second") { // its restart policy may bring it back

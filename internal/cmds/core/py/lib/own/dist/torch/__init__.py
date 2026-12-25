@@ -117,6 +117,11 @@ def set_default_device(d):
 def set_float32_matmul_precision(p):
     if p not in ("highest", "high", "medium"):
         raise ValueError(f"invalid precision: {p}")
+    _state["tf32"], _state["precision"] = p != "highest", p
+
+
+def get_float32_matmul_precision():
+    return _state.get("precision", "highest")
 
 
 class _Grad:
@@ -194,18 +199,14 @@ def save(obj, f, **kw):
         pickle.dump(obj, f)
 
 
-def load(f, map_location=None, weights_only=True, **kw):
-    import pickle
-    if isinstance(f, (str, bytes)) or hasattr(f, "__fspath__"):
-        with open(f, "rb") as g:
-            return pickle.load(g)
-    return pickle.load(f)
-
-
+from .serialization import load  # noqa: E402
 from . import autograd, backends, cuda, linalg, nn, optim  # noqa: E402
 
 
 def __getattr__(name):
+    if name in ("distributed", "multiprocessing", "profiler", "utils", "amp", "__config__"):  # which few programs need, and which take room
+        import importlib
+        return importlib.import_module("torch." + name)
     if not name.startswith("__"):
         _num._unknown("torch." + name)
     raise AttributeError(f"module 'torch' has no attribute '{name}'")

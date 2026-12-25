@@ -84,10 +84,38 @@ func outerAddr(p *shell.Proc, a netip.Addr) bool {
 
 // listening lists the sockets that p sees, whose programs still run.
 func listening(p *shell.Proc) []world.Socket {
-	if apart(p) != nil {
-		return nil
+	if apart(p) == nil {
+		return sockets(p)
 	}
-	return sockets(p)
+	l := heard(p)
+	for _, x := range p.Procs.List() {
+		if x.PID != 1 {
+			continue
+		}
+		for _, n := range serves(x.Args) {
+			l = append(l, world.Socket{Local: netip.AddrPortFrom(netip.IPv4Unspecified(), n), Backlog: 511, Proc: world.Name(x), PID: 1, FD: 6})
+		}
+	}
+	return append(l, started(p, l)...)
+}
+
+// serves are the ports of what the first process of a container is, if that is a server that people know.
+func serves(args string) []uint16 {
+	for _, x := range []struct {
+		name  string
+		ports []uint16
+	}{{"/coredns", []uint16{53, 8080, 8181, 9153}}, {"/metrics-server", []uint16{10250}}, {"/nginx-ingress-controller", []uint16{80, 443, 8443, 10254}}, {"argo server", []uint16{2746}}, {"workflow-controller", []uint16{6060, 9090}}, {"nginx", []uint16{80}}, {"httpd", []uint16{80}}, {"redis-server", []uint16{6379}}, {"mysqld", []uint16{3306}}, {"postgres", []uint16{5432}}, {"ollama serve", []uint16{11434}}, {"vllm serve", []uint16{8000}}, {"dcgm-exporter", []uint16{9400}}} {
+		if !strings.Contains(args, x.name) || strings.Contains(args, "sh -c") {
+			continue
+		}
+		if _, v, ok := strings.Cut(args, "--port"); ok && x.name == "vllm serve" {
+			if n, ok := portOf(strings.TrimLeft(strings.Fields(v + " x")[0], "=")); ok {
+				return []uint16{uint16(n)} //nolint:gosec // a port
+			}
+		}
+		return x.ports
+	}
+	return nil
 }
 
 // sockets lists those of the machine.
@@ -99,6 +127,17 @@ func sockets(p *shell.Proc) []world.Socket {
 	alive := map[int]bool{}
 	for _, x := range p.Procs.List() {
 		alive[x.PID] = true
+	}
+	if st := loadUnits(p); len(st) > 0 { // one that was started again listens where it did, as another process
+		for _, u := range world.Services(p.Deps.Machine, p.Deps.Bus) {
+			if n := st[u.Name]; n.On && n.PID != 0 {
+				for i := range l {
+					if l[i].PID == u.PID {
+						l[i].PID = n.PID
+					}
+				}
+			}
+		}
 	}
 	l = slices.DeleteFunc(l, func(s world.Socket) bool { return !alive[s.PID] })
 	l = append(l, heard(p)...)

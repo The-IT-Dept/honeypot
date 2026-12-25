@@ -4,7 +4,9 @@
 package web
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -18,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -44,7 +47,13 @@ type site struct {
 	caddy     bool     // in place of nginx
 	staff     []string // names that the pages know
 	notes     notes
+	wpOnce    sync.Once
+	old       []*wpPlugin // the plugins of the blog that are behind
 	challenge func(host, path string) (string, bool)
+	only      string // the one product there is, on a site that a name chose
+	variants  variants
+	programs  map[string]*program // made when a name first asks for one
+	made      sync.Once
 }
 
 // product is a program the server may have. It is there where the install's story says so; elsewhere its paths are
@@ -80,7 +89,7 @@ func New(d svc.Deps, secure bool) svc.Service {
 	}
 	h := &httpx.Server{Handler: s.handle, Nginx: serverName, Refused: func(r *http.Request, _ int) { (&req{s: s, r: r}).notice() }, Header: [][2]string{{"Server", serverName}, {"Date", ""}},
 		MaxBody: inMemory, Largest: largest, Budget: d.Budget, Quarantine: d.Quarantine, Room: func(r *http.Request) int64 {
-			if r.Method == http.MethodPut || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			if r.Method == http.MethodPut || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") || s.passes(r) {
 				return largest
 			}
 			return 0
@@ -103,6 +112,7 @@ func newSite(d svc.Deps, caddy bool) *site {
 	}
 	s.own, s.skin = s.ownPages(), newSkin(s.m.Seed)
 	s.files, s.dirs = s.bait(), map[string]place{}
+	maps.Copy(s.files, s.cmsFiles())
 	for p := range s.files {
 		for i, c := range p[1:] {
 			if c == '/' && s.files[p].product == "" {
@@ -110,8 +120,8 @@ func newSite(d svc.Deps, caddy bool) *site {
 			}
 		}
 	}
-	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.nextJS(), s.vite(), s.graphQL(),
-		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.fortiGate(), s.owa(), s.apacheStatus(), s.grafana(),
+	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.drupal(), s.joomla(), s.craft(), s.nextJS(), s.vite(), s.graphQL(),
+		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.ofbiz(), s.teamCity(), s.metabase(), s.struts(), s.fortiGate(), s.owa(), s.f5(), s.apacheStatus(), s.grafana(),
 		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon()}
 	return s
 }
@@ -134,12 +144,19 @@ type req struct {
 	w    *httpx.Response
 	r    *http.Request
 	port uint16
-	by   string // the program that answers, of world.RunsOn's
-	path string // decoded and cleaned: no "." or "..", no doubled slashes
-	form url.Values
-	once sync.Once
-	runs int // commands
-	kept int // files
+	by   string   // the program that answers, of world.RunsOn's
+	head []string // that the program puts in every answer
+	// ctype is what the program calls a page of its own, if not htmlType.
+	ctype string
+	path  string // decoded and cleaned: no "." or "..", no doubled slashes
+	form  url.Values
+	once  sync.Once
+	runs  int               // commands
+	kept  int               // files
+	dir   string            // where commands run, if not in the root of the site
+	vars  map[string]string // of the program that runs them, if it has any of its own
+
+	marks []string // the names and the numbers of the holes that it is for
 }
 
 func (s *site) handle(w *httpx.Response, r *http.Request) {
@@ -162,6 +179,10 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if r.Method != http.MethodConnect && !r.URL.IsAbs() && q.byName() {
+		return
+	}
+	s = q.s // the name may have chosen another
 	p, ok := httpx.CleanPath(r.URL.Path)
 	if !ok && s.caddy { // there is no such file, and that is that
 		q.fail(http.StatusNotFound)
@@ -173,6 +194,9 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 	}
 	q.path = p
 	here := s.on(q.port)
+	if q.exhausted(here) {
+		return
+	}
 	for _, p := range here {
 		if q.by = world.RunsOn(s.m, p.name, q.port); p.first != nil && p.first(q) {
 			return
@@ -205,7 +229,7 @@ func (q *req) minds(here []*product) bool {
 		return false
 	}
 	for _, x := range here {
-		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
+		if !story.OwnsSite(x.name) && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
 			continue
 		}
 		if q.path == "/" && x == frontOf(here) || x.exact[q.path] != nil {
@@ -255,8 +279,8 @@ func (q *req) route(here []*product) {
 		q.path = p
 	}
 	if p == "/" {
-		if to, product := s.byHost(hostOf(q.r), q.port); to != "" {
-			q.by = world.RunsOn(s.m, product, q.port)
+		if to := begins[s.only]; to != "" {
+			q.by = world.RunsOn(s.m, s.only, q.port)
 			q.redirect(to)
 			return
 		}
@@ -276,6 +300,9 @@ func (q *req) route(here []*product) {
 		q.static(f)
 		if c := httpx.Conn(q.r); c != nil && q.r.Method == http.MethodGet {
 			c.Sess.SentPacked(f.body)
+			if packed.MatchString(p) {
+				httpx.Took(q.r, s.m.Hostname+p, len(f.body))
+			}
 		}
 		return
 	}
@@ -319,6 +346,12 @@ func (q *req) route(here []*product) {
 	}
 	q.by = ""
 	switch {
+	case s.alone():
+		if q.by = world.RunsOn(s.m, s.only, q.port); s.only == "owa" {
+			q.dynamic(http.StatusNotFound, "text/html", iisMissing)
+			return
+		}
+		q.fail(http.StatusNotFound)
 	case s.caddy: // its file server lists nothing, and has no word for a directory
 		q.fail(http.StatusNotFound)
 	case s.dirs[p+"/"]&placeOf(q.port) != 0:
@@ -351,7 +384,7 @@ func (q *req) scripted(here []*product) bool {
 			at += "index.php"
 		}
 		switch {
-		case x.exact[q.path] != nil || x.under[q.path] != nil:
+		case x.exact[q.path] != nil || x.under[q.path] != nil || x.name == "phpmyadmin" && x.under[path.Dir(q.path)+"/"] != nil:
 		case q.s.script(x, q.path+"/index.php"):
 			q.w.Set("Location", (&url.URL{Path: "./" + path.Base(q.path) + "/", RawQuery: q.r.URL.RawQuery}).String())
 			q.w.WriteHeader(http.StatusPermanentRedirect)
@@ -371,22 +404,6 @@ func (q *req) scripted(here []*product) bool {
 		}
 	}
 	return false
-}
-
-// byHost sends the front page of a telling host name to the program the name promises, if it is there.
-func (s *site) byHost(host string, port uint16) (to, product string) {
-	first, rest, ok := strings.Cut(host, ".")
-	if !ok || rest == "" {
-		return "", ""
-	}
-	for _, l := range [][3]string{{"jenkins ci build", "jenkins", "/jenkins/"}, {"grafana metrics monitor monitoring", "grafana", "/grafana/"}, {"blog wp wordpress cms", "wordpress", "/wp-login.php"},
-		{"mail owa webmail exchange outlook", "owa", "/owa/"}, {"pma phpmyadmin mysql db", "phpmyadmin", "/phpmyadmin/"}, {"vpn sslvpn remote fortigate gw", "fortigate", "/remote/login"},
-		{"tomcat", "tomcat", "/manager/html"}, {"nacos", "nacos", "/nacos/"}, {"solr", "solr", "/solr/"}, {"druid", "druid", "/druid/"}, {"geoserver", "geoserver", "/geoserver/"}} {
-		if slices.Contains(strings.Fields(l[0]), first) && s.m.Story.HasOn(l[1], port) {
-			return l[2], l[1]
-		}
-	}
-	return "", ""
 }
 
 func hostOf(r *http.Request) string {
@@ -428,9 +445,17 @@ func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); retur
 // runAs is run for a program that has another user. One request gets 16 commands, however many times its PHP asks.
 func (q *req) runAs(user, cmd string) (string, int) { return q.shell(user, cmd, 20*time.Second, false) }
 
+// serve is run for a program that systemd started, which works in / as the user of its unit.
+func (q *req) serve(cmd string) string {
+	q.dir = "/"
+	return q.run(cmd)
+}
+
 // start is for a program that does not wait for its commands: it gets what they say at once, and they go on without it.
-func (q *req) start(cmd string) (string, int) {
-	return q.shell("www-data", cmd, 300*time.Millisecond, true)
+func (q *req) start(cmd string) (string, int) { return q.startAs("www-data", cmd) }
+
+func (q *req) startAs(user, cmd string) (string, int) {
+	return q.shell(user, cmd, 300*time.Millisecond, true)
 }
 
 func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, int) {
@@ -442,8 +467,13 @@ func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, i
 	ctx, cancel := context.WithTimeout(q.r.Context(), wait)
 	defer cancel()
 	out := &capped{max: 256 << 10}
-	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Env: q.vars, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
+		for _, t := range q.marks {
+			if !slices.Contains(e.Tags, t) {
+				e.Tags = append(e.Tags, t)
+			}
+		}
 		return true
 	}}).Run(ctx, cmd)
 	return out.String(), status

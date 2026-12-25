@@ -1,0 +1,5 @@
+body{font:14px citrixsans,Segoe UI,Arial,sans-serif;margin:0;background:#fff}
+#logonbox-innerbox{width:320px;margin:16vh auto}
+input{width:100%;box-sizing:border-box;padding:8px;margin:6px 0}
+.custom_button{background:#02a1c1;color:#fff;border:0}
+.error{color:#c00}

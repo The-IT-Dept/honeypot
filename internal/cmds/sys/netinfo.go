@@ -181,7 +181,11 @@ func ip(_ context.Context, p *shell.Proc) int {
 func routes(p *shell.Proc, st linkState) []string {
 	l := []string{fmt.Sprintf("default via %s dev %s proto static", p.Deps.Machine.Gateway, uplink(p))}
 	for _, n := range nics(p) {
-		if n.Addr.IsValid() && st.up(n) {
+		if n.Name == "flannel.1" && st.up(n) {
+			for _, r := range world.PodRoutes(p.Deps.Machine) {
+				l = append(l, fmt.Sprintf("%s via %s dev flannel.1 onlink", r, r.Addr()))
+			}
+		} else if n.Addr.IsValid() && st.up(n) {
 			l = append(l, fmt.Sprintf("%s dev %s proto kernel scope link src %s", n.Addr.Masked(), n.Name, n.Addr.Addr()))
 		}
 	}
@@ -465,7 +469,11 @@ func route(_ context.Context, p *shell.Proc) int {
 	put(p, "Kernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n")
 	say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", pick(numeric, "0.0.0.0", "default"), pick(numeric, p.Deps.Machine.Gateway.String(), "_gateway"), "0.0.0.0", "UG", 0, 0, 0, uplink(p))
 	for _, n := range nics(p) {
-		if n.Addr.IsValid() {
+		if n.Name == "flannel.1" {
+			for _, r := range world.PodRoutes(p.Deps.Machine) {
+				say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", r.Addr(), r.Addr(), mask(24), "UG", 0, 0, 0, n.Name)
+			}
+		} else if n.Addr.IsValid() {
 			say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", n.Addr.Masked().Addr(), "0.0.0.0", mask(n.Addr.Bits()), "U", 0, 0, 0, n.Name)
 		}
 	}
@@ -492,6 +500,7 @@ type conn struct {
 	local, peer netip.AddrPort
 	proc        string
 	pid, fd     int
+	tries       bool // it has no answer yet
 }
 
 // conns are the machine's quiet internal connections, and the attacker's own.
@@ -506,17 +515,25 @@ func conns(p *shell.Proc) []conn {
 	for _, u := range world.Units(m) {
 		switch u.Name {
 		case "kubelet":
-			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, uint16(41000+m.Seed.Int("conn/kubelet", 9000))), netip.AddrPortFrom(world.Peers(m)[7].IP, 6443), "kubelet", u.PID, 11})
+			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, uint16(41000+m.Seed.Int("conn/kubelet", 9000))), netip.AddrPortFrom(world.Peers(m)[7].IP, 6443), "kubelet", u.PID, 11, false})
 		case "node_exporter":
-			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 9100), netip.AddrPortFrom(world.Peers(m)[6].IP, uint16(38000+m.Seed.Int("conn/mon", 9000))), "node_exporter", u.PID, 9})
+			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 9100), netip.AddrPortFrom(world.Peers(m)[6].IP, uint16(38000+m.Seed.Int("conn/mon", 9000))), "node_exporter", u.PID, 9, false})
 		}
 	}
-	if s := p.Sess; s != nil && s.Src.IsValid() && s.Service == "ssh" {
-		c := conn{local: netip.AddrPortFrom(m.PrivateIP, 22), peer: s.Src, proc: "sshd", fd: 4}
-		for _, x := range p.Procs.List() {
-			if strings.HasPrefix(x.Args, "sshd: ") && strings.Contains(x.Args, "@") {
-				c.pid = x.PID
-			}
+	for _, v := range box.Visits(p.FS.Overlay()) { // from every address of the visitor's
+		if a, err := netip.ParseAddr(v.From); err == nil && v.Open() && !v.Again && !v.Closed && v.Method != "telnet" {
+			out = append(out, conn{local: netip.AddrPortFrom(m.PrivateIP, pick(v.To == 0, 22, v.To)), peer: netip.AddrPortFrom(a, v.Port), proc: "sshd", pid: v.PID, fd: 4})
+		}
+	}
+	for _, x := range p.Procs.List() { // a miner with its pool, if that is an address
+		if a, err := netip.ParseAddrPort(box.PoolOf(x.Args)); err == nil && hog(p, x) {
+			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, uint16(33000+m.Seed.Int("conn/"+strconv.Itoa(x.PID), 27000))), a, world.Name(x), x.PID, 17, false})
+		}
+	}
+	for _, l := range p.Links() { // those of the visitor's own programs
+		c := conn{local: l.Local, peer: l.Peer, fd: l.FD, tries: !l.Up}
+		if x, ok := p.Holder(l.PIDs); ok {
+			c.pid, c.proc = x.PID, world.Name(x)
 		}
 		out = append(out, c)
 	}
@@ -572,7 +589,7 @@ func netstat(_ context.Context, p *shell.Proc) int {
 		}
 		if !wantUDP && !o.has("l") {
 			for _, c := range conns(p) {
-				row("tcp", c.local.String(), c.peer.String(), "ESTABLISHED", c.pid, c.proc)
+				row("tcp", c.local.String(), c.peer.String(), pick(c.tries, "SYN_SENT", "ESTABLISHED"), c.pid, c.proc)
 			}
 		}
 	}
@@ -629,7 +646,7 @@ func ss(_ context.Context, p *shell.Proc) int {
 	}
 	if tcp && !o.has("l") {
 		for _, c := range conns(p) {
-			r := row{"tcp", "ESTAB", "0", "0", c.local.Addr().String(), strconv.Itoa(int(c.local.Port())), c.peer.Addr().String(), strconv.Itoa(int(c.peer.Port())), ""}
+			r := row{"tcp", pick(c.tries, "SYN-SENT", "ESTAB"), "0", pick(c.tries, "1", "0"), c.local.Addr().String(), strconv.Itoa(int(c.local.Port())), c.peer.Addr().String(), strconv.Itoa(int(c.peer.Port())), ""}
 			if c.pid > 0 && o.has("p") && root(p) {
 				r.proc = fmt.Sprintf("users:((\"%.15s\",pid=%d,fd=%d))", c.proc, c.pid, c.fd)
 			}

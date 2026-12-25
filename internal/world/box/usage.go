@@ -15,7 +15,7 @@ import (
 // a miner takes the processors or the GPUs, anything else one processor.
 var (
 	GPUMiner = regexp.MustCompile(`(?i)(^|/)(t-rex|trex|lolminer|gminer|nbminer|teamredminer|rigel|bzminer|srbminer[\w-]*|wildrig[\w-]*|cryptodredge|ethminer|phoenixminer|nanominer|onezerominer|\w*gpu\w*miner\w*)\b|--cuda\b|\b(kawpow|e?t?c?hash|autolykos2?|octopus|kheavyhash|progpow\w*|dynexsolve|equihash\w*)\b`)
-	CPUMiner = regexp.MustCompile(`(?i)xmr|miner|kinsing|kdevtmpfsi|kthreaddi|stratum|--donate-level|\bpool[.:]|\brx/0\b|randomx|watchbog|sysupdate|sysrv|hashvault|nanopool|moneroocean`)
+	CPUMiner = regexp.MustCompile(`(?i)xmr|miner|kinsing|kdevtmpfsi|kthreaddi|stratum|--donate-level|\bpool[.:]|\brx/0\b|randomx|watchbog|sysupdate|sysrv|hashvault|nanopool|moneroocean|^\S*/(?:kswapd0|kauditd0|edac0|crond|ld-linux[\w.-]*|systemtd|dbused|kworkerds|kthrotlds)(?: |$)`)
 	manyWays = regexp.MustCompile(`(?:^| )(?:-t|--threads|--cpu-max-threads-hint)[ =](\d{1,4})\b`)
 )
 

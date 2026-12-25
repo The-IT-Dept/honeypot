@@ -1040,7 +1040,9 @@ var fileFuncs = map[string]builtinFunc{
 		if err != nil || !i.Mode.IsDir() {
 			return false
 		}
-		m.cwd = p
+		if m.cwd = p; m.Moved != nil {
+			m.Moved(p)
+		}
 		return true
 	},
 	"disk_free_space":  func(m *vm, _ args) any { _, free := m.Disk(); return free },

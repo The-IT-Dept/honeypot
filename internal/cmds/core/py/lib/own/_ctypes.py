@@ -376,7 +376,7 @@ class _SimpleCData(_CData, metaclass=PyCSimpleType):
             return raw != b'\0'
         if k == 'g':
             k, raw = 'd', raw[:8]
-        return _struct.unpack('<' + k, raw)[0]
+        return _struct.unpack('<' + {'l': 'q', 'L': 'Q'}.get(k, k), raw)[0]  # a long has eight bytes here
 
     def _set(self, v):
         k = self._type_
@@ -668,6 +668,17 @@ def buffer_info(o):
 # Functions.
 
 _libs = {}
+_tables = {}  # of the libraries that are not libc: their functions, by handle
+_OURS = {'libcuda': ('_cuda', 'driver'), 'libcudart': ('_cuda', 'runtime'), 'libnvidia-ml': ('_nvml', 'table')}
+
+
+def _table(handle):
+    return _tables.get(handle, _c)
+
+
+def _addressed(at):
+    """The function at an address that dlsym gave."""
+    return next((f for t in (_c, *_tables.values()) for f in t.values() if id(f) == at), None)
 
 
 def _name_of(dll):
@@ -681,15 +692,20 @@ def dlopen(name, mode=0):
     dirs = [''] if '/' in s else ['/lib/x86_64-linux-gnu/', '/usr/lib/x86_64-linux-gnu/', '/usr/local/lib/', '/lib64/']
     if not any(_os.path.exists(d + s) for d in dirs) and s.split('.so')[0] not in ('libc', 'libm', 'libpthread', 'libdl', 'librt', 'libutil'):
         raise OSError(f'{s}: cannot open shared object file: No such file or directory')
-    if s.split('.so')[0] not in ('libc', 'libm', 'libpthread', 'libdl', 'librt'):
+    base = s.rsplit('/', 1)[-1].split('.so')[0]
+    at = _place(_libs.setdefault(s, _Block(bytearray(8))))
+    if base in _OURS:
+        _tables[at] = getattr(__import__(_OURS[base][0]), _OURS[base][1])
+    elif base not in ('libc', 'libm', 'libpthread', 'libdl', 'librt'):
         _cell.unknown('ctypes: ' + s)
-    return _place(_libs.setdefault(s, _Block(bytearray(8))))
+    return at
 
 
 def dlsym(handle, name):
-    if name not in _c:
+    t = _table(handle)
+    if name not in t:
         raise OSError(f'undefined symbol: {name}')
-    return id(_c[name])
+    return id(t[name])
 
 
 def dlclose(handle):
@@ -722,9 +738,12 @@ class CFuncPtr(_CData, metaclass=PyCFuncPtrType):
         self._restype, self._argtypes, self.errcheck = type(self)._restype_, type(self)._argtypes_, None
         if isinstance(arg, tuple):
             name, dll = arg
-            f = _c.get(name)
+            t = _table(dll._handle)
+            f = t.get(name)
             if f is None:
-                if name in _known:
+                if t is not _c and name[:2] in ('cu', 'nv'):
+                    _cell.unknown(f'ctypes: {name}()')
+                if t is _c and name in _known:
                     _cell.unknown(f'ctypes: {name}()')
                     f = _known[name]
                 else:
@@ -737,9 +756,7 @@ class CFuncPtr(_CData, metaclass=PyCFuncPtrType):
         elif isinstance(arg, int):
             self._f = lambda *a: _crash('ctypes: a call of machine code')
             self._put((arg & (1 << 64) - 1).to_bytes(8, 'little'))
-            for f in _c.values():
-                if id(f) == arg:
-                    self._f = f
+            self._f = _addressed(arg) or self._f
             return
         elif callable(arg):
             self._callable = arg
@@ -805,6 +822,10 @@ class CFuncPtr(_CData, metaclass=PyCFuncPtrType):
                 r = self._f(*[_word(v) for v in out])
             except OSError as e:
                 _errno, r = e.errno or 0, -1
+            except TypeError as e:  # C does not count what it is given, and takes what lies about for the rest
+                if e.__traceback__ is None:  # or it is from a function of the visitor's
+                    _crash(f'ctypes: {getattr(self, "__name__", "?")}() with {len(out)} arguments')
+                raise
         t = self._restype
         if t is None:
             r = None

@@ -30,6 +30,38 @@ type openai struct {
 	provider func(model string) string
 	// heads sets what else it says in the headers of an answer.
 	heads func(a *ask)
+	// named makes the number of an answer, and dress turns what vLLM says into what this server does.
+	named func(r *web.Req) string
+	dress func(a *ask, v web.O) web.O
+}
+
+// as is an answer, or a part of one that is streamed, in the server's own words.
+func (o openai) as(a *ask, v web.O) web.O {
+	if o.dress == nil {
+		return v
+	}
+	return o.dress(a, v)
+}
+
+// keep takes some keys of v in the order of names, each as "key" or "key:what it is called here".
+func keep(v any, names string) web.O {
+	o, _ := v.(web.O)
+	l := web.O{}
+	for n := range strings.FieldsSeq(names) {
+		k, as, ok := strings.Cut(n, ":")
+		l = append(l, pick(ok, as, k), o.Get(k))
+	}
+	return l
+}
+
+// choices does so for the choices of an answer.
+func choices(v web.O, do func(c web.O) web.O) web.A {
+	l := web.A{}
+	from, _ := v.Get("choices").(web.A)
+	for _, c := range from {
+		l = append(l, do(c.(web.O)))
+	}
+	return l
 }
 
 // fault is why a request is refused.
@@ -150,6 +182,9 @@ func (o openai) converse(a *ask) {
 	}
 	defer leave()
 	id, now := "chatcmpl-"+pick(o.ollama, itoa(rand.IntN(999)), web.RandomHex(16)), r.Now.Unix() //nolint:gosec // Ollama's own are this short
+	if o.named != nil {
+		id = o.named(r)
+	}
 	ids := make([][]string, len(a.says))
 	for i, s := range a.says {
 		for k, c := range s.Calls {
@@ -170,8 +205,8 @@ func (o openai) converse(a *ask) {
 			r.JSON(200, append(v, "system_fingerprint", "fp_ollama", "choices", l, "usage", o.usage(a, true)))
 			return
 		}
-		r.JSON(200, append(v, "choices", l, "service_tier", nil, "system_fingerprint", fingerprint(r), "usage", o.usage(a, true),
-			"prompt_logprobs", nil, "prompt_token_ids", nil, "prompt_text", nil, "kv_transfer_params", nil, "ec_transfer_params", nil, "metrics", nil))
+		r.JSON(200, o.as(a, append(v, "choices", l, "service_tier", nil, "system_fingerprint", fingerprint(r), "usage", o.usage(a, true),
+			"prompt_logprobs", nil, "prompt_token_ids", nil, "prompt_text", nil, "kv_transfer_params", nil, "ec_transfer_params", nil, "metrics", nil)))
 		return
 	}
 	counted := web.Bool(in, "stream_options", "include_usage")
@@ -180,7 +215,7 @@ func (o openai) converse(a *ask) {
 		if o.ollama {
 			v = append(v, "system_fingerprint", "fp_ollama")
 		}
-		return sse(r, append(append(v, "choices", choices), more...))
+		return sse(r, o.as(a, append(append(v, "choices", choices), more...)))
 	}
 	if !o.ollama {
 		for i := range a.says {
@@ -466,6 +501,9 @@ func (o openai) complete(r *web.Req) {
 		}
 	}
 	id, now := "cmpl-"+pick(o.ollama, itoa(rand.IntN(999)), web.RandomHex(16)), r.Now.Unix() //nolint:gosec // Ollama's own are this short
+	if o.named != nil {
+		id = o.named(r)
+	}
 	top, logs := number(in, "logprobs")
 	part := func(l web.A, more ...any) web.O {
 		v := web.O{"id", id, "object", "text_completion", "created", now, "model", a.Model}
@@ -495,10 +533,10 @@ func (o openai) complete(r *web.Req) {
 			if last {
 				c = c.Set("stop_reason", or(s.stopped))
 				if !counted {
-					return sse(r, part(web.A{c}, "system_fingerprint", fingerprint(r)))
+					return sse(r, o.as(a, part(web.A{c}, "system_fingerprint", fingerprint(r))))
 				}
 			}
-			return sse(r, part(web.A{c}))
+			return sse(r, o.as(a, part(web.A{c})))
 		})
 		if !ok {
 			return
@@ -508,7 +546,7 @@ func (o openai) complete(r *web.Req) {
 			if !o.ollama {
 				v = append(v, "system_fingerprint", fingerprint(r))
 			}
-			sse(r, v)
+			sse(r, o.as(a, v))
 		}
 		r.Stream("", "data: [DONE]\n\n")
 		return
@@ -535,7 +573,7 @@ func (o openai) complete(r *web.Req) {
 		r.JSON(200, part(l, "usage", o.usage(a, true)))
 		return
 	}
-	r.JSON(200, part(l, "service_tier", nil, "system_fingerprint", fingerprint(r), "usage", o.usage(a, true).Set("completion_tokens_details", nil), "kv_transfer_params", nil, "ec_transfer_params", nil, "metrics", nil))
+	r.JSON(200, o.as(a, part(l, "service_tier", nil, "system_fingerprint", fingerprint(r), "usage", o.usage(a, true).Set("completion_tokens_details", nil), "kv_transfer_params", nil, "ec_transfer_params", nil, "metrics", nil)))
 }
 
 // oldOdds is the same in the older call's shape. Nothing says how likely the first token of all was.

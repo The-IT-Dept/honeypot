@@ -3,6 +3,7 @@ package ai
 import (
 	"cmp"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -83,13 +84,16 @@ func mlflow(d svc.Deps) *web.App {
 			missing(r, "Model Version (name="+event.Cut(name, 100)+", version="+event.Cut(f.Get("version"), 10)+") not found")
 			return
 		}
-		b, err := r.FS().ReadFile(path.Join("/", strings.TrimPrefix(src, "file://"), p))
+		b, err := r.FS().Open(path.Join("/", strings.TrimPrefix(src, "file://"), p))
+		if err == nil && !b.Mode.IsRegular() {
+			err = fs.ErrInvalid
+		}
 		if err != nil {
 			r.HTML(500, "<!doctype html>\n<html lang=en>\n<title>500 Internal Server Error</title>\n<h1>Internal Server Error</h1>\n<p>The server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.</p>\n")
 			return
 		}
 		r.W.Set("Content-Disposition", "attachment; filename="+path.Base(p))
-		r.W.Send(200, "application/octet-stream", string(b))
+		r.W.File(r.Request, b, "application/octet-stream", "mlflow")
 	}
 	var routes []web.Route
 	for _, base := range []string{"/api/2.0/mlflow", "/ajax-api/2.0/mlflow", "/api/2.0/preview/mlflow", "/ajax-api/2.0/preview/mlflow"} {

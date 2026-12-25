@@ -41,6 +41,13 @@ func runPython(r *web.Req, code, via, then string) ran {
 
 // runPythonIn is runPython for code that is recorded already, after lines of ours that make what the product gives it.
 func runPythonIn(r *web.Req, first, code, via, then string) ran {
+	k := &core.Kernel{}
+	defer k.Drop()
+	return runPythonOn(r, k, first, code, via, then)
+}
+
+// runPythonOn is runPythonIn for a kernel that has run other code before, and keeps what this one leaves.
+func runPythonOn(r *web.Req, k *core.Kernel, first, code, via, then string) ran {
 	whole := first + code[:min(len(code), 256<<10)]
 	if then != "" {
 		whole += "\n" + then
@@ -50,8 +57,6 @@ func runPythonIn(r *web.Req, first, code, via, then string) ran {
 	run := func(ctx context.Context, src, dir string, o, e io.Writer, quiet bool) int {
 		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet})
 	}
-	k := &core.Kernel{}
-	defer k.Drop()
 	c := &core.Cell{Src: whole, Name: "<string>", Shell: func(ctx context.Context, src, dir string, o, e io.Writer) int {
 		started.Store(true)
 		return run(ctx, src, dir, o, e, false)
@@ -73,9 +78,32 @@ func runPythonIn(r *web.Req, first, code, via, then string) ran {
 	return v
 }
 
+// runJavaScriptFor is runJavaScript for a product that wants the value itself: an object of the code's own, a list, a
+// number or a text. It is nil for undefined.
+func runJavaScriptFor(r *web.Req, code, via string) (any, *py.Fault) {
+	noteCode(r, "javascript.code", code, via)
+	v := runJavaScriptIn(r, "const _v = (function(){"+code+"\n})(); return _v === undefined ? _v : JSON.stringify(_v)", code, via)
+	if v.bad != nil {
+		return nil, v.bad
+	}
+	x, err := web.Parse([]byte(v.val))
+	switch {
+	case v.val == "undefined":
+		return nil, nil
+	case err != nil: // what a command printed that was found without the interpreter
+		return v.val, nil
+	}
+	return x, nil
+}
+
 // runJavaScript is runPython for JavaScript, whose interpreter knows less.
 func runJavaScript(r *web.Req, code, via string) ran {
 	noteCode(r, "javascript.code", code, via)
+	return runJavaScriptIn(r, code, code, via)
+}
+
+// runJavaScriptIn runs whole, in which code is what the visitor sent.
+func runJavaScriptIn(r *web.Req, whole, code, via string) ran {
 	started := false
 	val, thrown, why := js.Run(r.Context(), js.Env{Run: func(l string) (string, int) {
 		started = true
@@ -84,7 +112,7 @@ func runJavaScript(r *web.Req, code, via string) ran {
 		sum, _ := r.Deps.Quarantine.Put(b)
 		r.Log(event.Event{Kind: event.FileUpload, File: p, SHA256: sum, Size: int64(len(b))})
 		return r.FS().WriteFile(p, b, 0o644) == nil
-	}, Vars: map[string]string{"HOME": "/root", "NODE_ENV": "production", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}, Host: r.M.Hostname, PID: 2214 + r.M.Seed.Int("node/pid", 900)}, code)
+	}, Vars: map[string]string{"HOME": "/root", "NODE_ENV": "production", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}, Host: r.M.Hostname, PID: 2214 + r.M.Seed.Int("node/pid", 900)}, whole)
 	v := ran{val: val}
 	if thrown != nil {
 		v.bad = &py.Fault{Name: "Error", Text: thrown.Message}

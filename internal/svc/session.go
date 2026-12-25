@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // Session is one conversation. Its methods are safe for concurrent use.
@@ -24,17 +25,19 @@ type Session struct {
 	DstPort uint16
 	bus     *event.Bus
 	place   Place
-	up      *Session    // of which this one is a part on another machine
-	packet  bool        // one datagram, which nobody waits for
-	forged  bool        // for all we know: a datagram whose source never proved that the address is its own
-	stands  int         // for a datagram: how many it is recorded for. Less than 0: it is not
-	useful  atomic.Bool // it has done more than connect
-	inside  atomic.Bool // it has logged in
+	up      *Session     // of which this one is a part on another machine
+	packet  bool         // one datagram, which nobody waits for
+	forged  bool         // for all we know: a datagram whose source never proved that the address is its own
+	stands  int          // for a datagram: how many it is recorded for. Less than 0: it is not
+	useful  atomic.Bool  // it has done more than connect
+	inside  atomic.Bool  // it has logged in
+	moved   atomic.Int64 // when it was last sent part of a file, in Unix nanoseconds
 	mu      sync.Mutex
 	persona string
 	tags    map[string]struct{}
 	sieve   sieve
 	shown   shown
+	taken   *taken.Ledger // nil: nobody keeps account of the files that go
 	atEnd   map[any]func()
 }
 

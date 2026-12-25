@@ -135,7 +135,7 @@ func (x *regular) look() error {
 	return err
 }
 
-func (x *regular) read(_ context.Context, b []byte) (int, error) {
+func (x *regular) read(ctx context.Context, b []byte) (int, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if !x.r {
@@ -155,6 +155,7 @@ func (x *regular) read(_ context.Context, b []byte) (int, error) {
 		}
 		n, err := x.f.ReadAt(b, x.off)
 		if n > 0 || err == nil {
+			shell.Reads(ctx, x.f, x.off, int64(n))
 			x.off += int64(n)
 			return n, nil
 		}
@@ -219,6 +220,50 @@ func (x *regular) write(_ context.Context, b []byte) (int, error) {
 	return len(b), nil
 }
 
+// Splice has the end of one file go on with n bytes of another, as sendfile does, where these are too many to hold. ok is
+// false if the two are no such files, and nothing was done.
+func (p *Proc) Splice(to, from int, n int64) (moved int64, ok bool, err error) {
+	a, err := p.File(from)
+	b, err2 := p.File(to)
+	if err != nil || err2 != nil {
+		return 0, false, nil //nolint:nilerr // whoever reads it says so
+	}
+	in, is := a.kind.(*regular)
+	out, too := b.kind.(*regular)
+	if !is || !too || in == out || n <= 1<<20 {
+		return 0, false, nil
+	}
+	body, at, ok := in.piece(n)
+	if !ok {
+		return 0, false, nil
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	size := out.size()
+	if out.app {
+		out.off = size
+	}
+	if !out.w || out.changed || out.off != size {
+		return 0, false, nil
+	}
+	if err := out.fs.WriteBody(out.path, body, true, 0o644); err != nil {
+		return 0, true, errno(err)
+	}
+	out.wrote, out.f, out.off = true, nil, size+body.Size()
+	_, _ = in.seek(at+body.Size(), io.SeekStart)
+	return body.Size(), true, nil
+}
+
+func (x *regular) piece(n int64) (b *vfs.Body, at int64, ok bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.r || x.changed || x.look() != nil {
+		return nil, 0, false
+	}
+	b, ok = x.f.Piece(x.off, n)
+	return b, x.off, ok
+}
+
 func (x *regular) flush() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -266,6 +311,7 @@ type pipe struct {
 	eof     bool // nobody will write any more
 	broken  bool // nobody will read
 	changes chan struct{}
+	more    *poured // comes after buf
 }
 
 func newPipe(of *shell.Proc, most int) *pipe {
@@ -298,6 +344,10 @@ func (p *pipe) take(ctx context.Context, b []byte, limit <-chan time.Time, peek 
 			p.mu.Unlock()
 			return n, nil
 		}
+		if p.more != nil {
+			defer p.mu.Unlock()
+			return p.pourInto(b, peek), nil
+		}
 		if p.eof {
 			p.mu.Unlock()
 			return 0, io.EOF
@@ -329,7 +379,7 @@ func (p *pipe) give(ctx context.Context, b []byte, limit <-chan time.Time) (int,
 			p.mu.Unlock()
 			return done, syscall.EPIPE
 		}
-		if n := min(len(b)-done, p.most-len(p.buf)); n > 0 {
+		if n := min(len(b)-done, p.most-len(p.buf)); n > 0 && p.more == nil {
 			if !p.unread.is(len(p.buf)+n, p.lose) {
 				p.mu.Unlock()
 				return done, syscall.ENOMEM
@@ -371,7 +421,7 @@ func (p *pipe) shut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.broken {
-		p.broken, p.buf = true, nil
+		p.broken, p.buf, p.more = true, nil, nil
 		p.unread.end()
 		p.changed()
 	}
@@ -384,9 +434,9 @@ func (p *pipe) state(write bool) (ok bool, wait <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if write {
-		return len(p.buf) < p.most || p.broken, p.changes
+		return len(p.buf) < p.most && p.more == nil || p.broken, p.changes
 	}
-	return len(p.buf) > 0 || p.eof, p.changes
+	return len(p.buf) > 0 || p.more != nil || p.eof, p.changes
 }
 
 // Hole gives a descriptor to what the kernel keeps for a program that neither reads nor writes it, such as an epoll.
@@ -519,7 +569,7 @@ func (p *Proc) Hangup(fd int) (events int, in bool) {
 		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
-		return x.eof && len(x.buf) == 0, x.broken
+		return x.eof && len(x.buf) == 0 && x.more == nil, x.broken
 	}
 	switch x := f.kind.(type) {
 	case readEnd:

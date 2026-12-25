@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
+	"weak"
+
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
 // Signals this package names.
@@ -161,11 +167,17 @@ type process struct {
 	wake      chan struct{}
 	interrupt func() // Ctrl-C at a prompt abandons the line, not the shell
 	dead      int    // the signal that ended it
+	code      int    // the status that it ended with
 	stopped   bool
 	cont      chan struct{}
 	uid       int
 	about     about
 	login     *process // the shell that sshd's process serves, which goes with it
+	job       bool     // it was started with &
+	up        func()   // tells who started it that it is what it was started for
+	stays     *Process // what is left in the table under its number when it is over
+	unit      string   // of systemd's that it belongs to
+	pipes     map[*file]bool
 }
 
 func bit(sig int) uint64 { return 1 << (sig & 63) }
@@ -376,7 +388,7 @@ func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *
 	p = &process{b: b, outer: ctx, wake: make(chan struct{}), uid: s.User.UID}
 	if parent != nil {
 		parent.mu.Lock()
-		p.ignored = parent.ignored
+		p.ignored, p.unit = parent.ignored, parent.unit
 		parent.mu.Unlock()
 		if g == nil {
 			g = parent.group.Load()
@@ -390,6 +402,13 @@ func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *
 	ps.spawn(s, x, p)
 	g.add(p)
 	return p, func() {
+		p.mu.Lock()
+		left := p.pipes
+		p.pipes = nil
+		p.mu.Unlock()
+		for f := range left {
+			f.drop()
+		}
 		ps.done(p.pid)
 		p.group.Load().remove(p)
 		p.mu.Lock()
@@ -402,9 +421,7 @@ func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *
 // spawn adds a process whose PID also moves with the clock, so that it differs between logins and keeps rising. live is
 // what runs it, or nil when it is only an entry.
 func (ps *Procs) spawn(s *Sys, x Process, live *process) int {
-	m := s.Deps.Machine
-	perHour := 5000 + m.Seed.Int("forks", 9000)
-	clock := 3000 + int(m.Uptime(s.Now()).Hours()*float64(perHour))
+	clock := forks(s.Deps.Machine, s.Now())
 	if ps.fresh {
 		clock = 0
 	}
@@ -412,6 +429,9 @@ func (ps *Procs) spawn(s *Sys, x Process, live *process) int {
 	defer ps.mu.Unlock()
 	return ps.insert(x, clock, live)
 }
+
+// Enter is Procs.Add with a PID that has moved with the clock.
+func (s *Sys) Enter(x Process) int { return s.Procs.spawn(s, x, nil) }
 
 const (
 	maxPID   = 4194304 // kernel.pid_max
@@ -426,32 +446,63 @@ func (ps *Procs) limit() int {
 	return maxPID
 }
 
-// insert gives x the next free PID. The caller holds mu.
-func (ps *Procs) insert(x Process, clock int, live *process) int {
+// number takes the next free PID. The caller holds mu.
+func (ps *Procs) number(clock int) int {
 	if ps.clock < clock {
-		if ps.clock == 0 {
-			ps.next = max(ps.next, clock%ps.limit())
-		} else {
+		if n := clock % ps.limit(); ps.clock > 0 {
 			ps.next += clock - ps.clock
+		} else if clock > ps.limit() {
+			ps.next = n // the numbers have begun again since, and those from before are higher
+		} else {
+			ps.next = max(ps.next, n)
 		}
 		ps.clock = clock
 	}
-	used := make(map[int]bool, len(ps.list))
-	for _, p := range ps.list {
-		used[p.PID] = true
-	}
 	ps.next += ps.next % 3
-	for ok := false; !ok; ok = !used[ps.next] {
+	for ok := false; !ok; ok = !ps.used(ps.next) {
 		if ps.next++; ps.next >= ps.limit() {
 			ps.next = 300 // where the kernel starts again
 		}
+	}
+	return ps.next
+}
+
+func (ps *Procs) used(pid int) bool {
+	return slices.ContainsFunc(ps.list, func(p Process) bool { return p.PID == pid })
+}
+
+// NextPID takes the number of a process of the machine that src sees, for a log that names it before it is there. It is 0
+// while nothing of the visitor's has run since the honeypot was started.
+func NextPID(d svc.Deps, src netip.Addr, now time.Time) int {
+	visitors.Lock()
+	v := visitors.m[visitorKey{weak.Make(d.Homes), HomeKey(src)}]
+	visitors.Unlock()
+	if v == nil {
+		return 0
+	}
+	v.meet()
+	v.procs.mu.Lock()
+	defer v.procs.mu.Unlock()
+	return v.procs.number(forks(d.Machine, now))
+}
+
+// forks is how many processes the machine has had, which is where its numbers have got to.
+func forks(m *identity.Machine, now time.Time) int {
+	return 3000 + int(m.Uptime(now).Hours()*float64(5000+m.Seed.Int("forks", 9000)))
+}
+
+// insert gives x its PID: the next free one, unless something runs it and the logs have named that already. The caller
+// holds mu.
+func (ps *Procs) insert(x Process, clock int, live *process) int {
+	if x.PID != 1 && (live == nil || x.PID == 0 || ps.used(x.PID)) {
+		x.PID = ps.number(clock)
 	}
 	if i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == 1 }); x.PID == 1 && i >= 0 && ps.running[1] == nil {
 		first := ps.list[i]
 		ps.first, ps.list = &first, slices.Delete(ps.list, i, i+1)
 		ps.base--
-	} else {
-		x.PID = ps.next
+	} else if x.PID == 1 {
+		x.PID = ps.number(clock)
 	}
 	if live == nil {
 		if ps.extra >= maxExtra { // the oldest makes room
@@ -476,6 +527,21 @@ func (ps *Procs) insert(x Process, clock int, live *process) int {
 func (ps *Procs) done(pid int) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	if p := ps.running[pid]; p != nil && ps.extra < maxExtra {
+		p.mu.Lock()
+		x := p.stays
+		if p.dead != 0 {
+			x = nil
+		}
+		p.mu.Unlock()
+		if i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == pid }); x != nil && i >= 0 {
+			ps.list[i] = *x
+			ps.list[i].PID = pid
+			ps.extra++
+			delete(ps.running, pid)
+			return
+		}
+	}
 	ps.drop(pid)
 	if pid == 1 && ps.first != nil {
 		ps.list = slices.Insert(ps.list, 0, *ps.first)
@@ -518,6 +584,42 @@ func (ps *Procs) Kill(pid int) bool {
 	return ok
 }
 
+// Over waits until a process has ended and says how, for who has it as a child without having started it, as init. ok is
+// false when there is none that runs, or when ctx ended first.
+func (ps *Procs) Over(ctx context.Context, pid int) (status, sig int, ok bool) {
+	_, live, _ := ps.find(pid)
+	if live == nil {
+		return 0, 0, false
+	}
+	defer Idle(ctx)()
+	select {
+	case <-live.ctx.Done():
+	case <-ctx.Done():
+		return 0, 0, false
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return live.code, live.dead, ctx.Err() == nil
+}
+
+// Sweep kills what is left of what p, which Apart gave, has started.
+func (p *Proc) Sweep() {
+	if p.Sh == nil {
+		return
+	}
+	p.Procs.mu.Lock()
+	l := make([]*process, 0, 8)
+	for _, x := range p.Procs.running {
+		if x.b != nil && x.b.lim == p.Sh.lim {
+			l = append(l, x)
+		}
+	}
+	p.Procs.mu.Unlock()
+	for _, x := range l {
+		x.signal(sigKILL)
+	}
+}
+
 // find returns a process and what runs it.
 func (ps *Procs) find(pid int) (x Process, live *process, ok bool) {
 	ps.mu.Lock()
@@ -528,6 +630,12 @@ func (ps *Procs) find(pid int) (x Process, live *process, ok bool) {
 		}
 	}
 	return x, nil, false
+}
+
+// Runs reports whether a process is a program that runs here, and not only an entry in the table.
+func (ps *Procs) Runs(pid int) bool {
+	_, live, _ := ps.find(pid)
+	return live != nil
 }
 
 // change edits a process's entry.
@@ -609,6 +717,8 @@ func (s *Sys) Signal(pid, sig int) string {
 		return "Operation not permitted"
 	case sig == 0:
 	case pid == 1 && s.Procs.fresh && (live == nil || !live.catches(sig)): // the kernel keeps them from a container's init
+	case live != nil && sig == sigKILL && pid != 1:
+		s.Procs.Kill(pid) // which whoever looks next does not find, however busy we are
 	case live != nil:
 		live.signal(sig)
 	case pid == 1 || x.PPID == 2 || pid == 2: // init and the kernel's threads take no notice
@@ -620,8 +730,29 @@ func (s *Sys) Signal(pid, sig int) string {
 	case (sig == sigHUP || sig == 10 || sig == 12) && x.PPID == 1 && x.TTY == "?" && !attackers(x): // daemons read their configuration again
 	default:
 		s.Procs.Kill(pid) // one of the machine's own, which stays gone
+		s.FS.Hide(fmt.Sprintf("/proc/%d", pid))
+		if Ended != nil {
+			Ended(s, x, sig)
+		}
 	}
 	return ""
+}
+
+// Handled sends a signal, by name or number, to a process that has a handler for it or ignores it, and says whether it is
+// one. Any other dies of it, which is for the caller to do.
+func (s *Sys) Handled(pid int, name string) bool {
+	sig := signal(name)
+	_, live, _ := s.Procs.find(pid)
+	if live == nil || sig <= 0 || sig == sigKILL || sig == sigSTOP {
+		return false
+	}
+	live.mu.Lock()
+	has := (live.caught|live.ignored)&bit(sig) != 0
+	live.mu.Unlock()
+	if has {
+		live.signal(sig)
+	}
+	return has
 }
 
 // attackers reports whether a process looks started by an attacker: it runs from where they put things.

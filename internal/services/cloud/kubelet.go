@@ -2,6 +2,8 @@ package cloud
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 func init() { web.Register("kubelet", kubelet) } // 10250, TLS
 
 func kubelet(d svc.Deps) *web.App {
+	bare := func(k kobj) int { return pick(box.Bare(web.Str(k.Obj, "spec", "containers", "0", "image")), 1, 0) }
 	pods, _ := cluster.Find("", "pods")
 	own := func(r *web.Req) []kobj {
 		var l []kobj
@@ -27,6 +30,9 @@ func kubelet(d svc.Deps) *web.App {
 				l = append(l, k)
 			}
 		}
+		slices.SortStableFunc(l, func(a, b kobj) int { // in no order that it promises: those that are of use first
+			return bare(a) - bare(b)
+		})
 		return l
 	}
 	known := func(r *web.Req) bool {
@@ -85,7 +91,7 @@ func kubelet(d svc.Deps) *web.App {
 			podForward(r, r.Arg("ns"), r.Arg("pod"))
 		}
 	}
-	return &web.App{Style: web.GoHTTP.Waits(0, 90*time.Second), TLS: web.TLSFor(d.Machine, certs.Kubelet), MaxBody: 1 << 20,
+	return &web.App{Style: web.GoHTTP.Waits(0, 90*time.Second), TLS: kubeTLS(d.Machine, certs.Kubelet), MaxBody: 1 << 20,
 		Missing:     func(r *web.Req) { r.Text(404, "404 page not found\n") },
 		WrongMethod: func(r *web.Req) { r.Text(405, "405: Method Not Allowed") },
 		Routes: []web.Route{
@@ -136,49 +142,74 @@ func kubelet(d svc.Deps) *web.App {
 			web.On("GET", "/stats/summary", func(r *web.Req) {
 				x := telemetry.MemoryAt(r.M, r.Now)
 				at := r.Now.Format(time.RFC3339)
-				r.JSONAs(200, "application/json", web.Go, web.O{"node", web.O{"nodeName", r.M.Hostname, "startTime", r.M.Boot.UTC().Format(time.RFC3339), "cpu", web.O{"time", at, "usageNanoCores", int64(box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now).Load(r.M, r.Now)[0] * 1e9)}, "memory", web.O{"time", at, "availableBytes", x.Available << 10, "usageBytes", x.Used() << 10}}, "pods", web.A{}})
+				r.JSONAs(200, "application/json", web.Go, web.O{"node", web.O{"nodeName", r.M.Hostname, "startTime", r.M.Boot.UTC().Format(time.RFC3339), "cpu", web.O{"time", at, "usageNanoCores", int64(box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now).Load(r.M, r.Now)[0] * 1e9)}, "memory", web.O{"time", at, "availableBytes", x.Available << 10, "usageBytes", x.Used() << 10}}, "pods", podStats(r, own(r))})
 			}),
 			web.On("GET", "/metrics", func(r *web.Req) {
-				var b web.Metrics
-				b.One("kubelet_node_name", "gauge", "[ALPHA] The node's name. The count is always 1.", 1, "node", r.M.Hostname)
-				b.One("kubelet_running_pods", "gauge", "[ALPHA] Number of pods that have a running pod sandbox", float64(len(own(r))))
-				b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(r.M.Boot.Unix()+21))
-				r.Metrics(b.String())
+				r.Metrics(kubeletMetrics(r, own(r)))
 			}),
+			web.On("GET", "/metrics/cadvisor", func(r *web.Req) { r.Metrics(cadvisor(r, own(r))) }),
+			web.On("GET", "/healthz/{x}", kubeOK),
 		}}
 }
 
 // podBox is the container of a pod.
 func podBox(r *web.Req, ns, pod, container string) (*box.Box, bool) {
-	s, ok := box.Pod(clusterFiles(r), r.M, ns, pod, container)
+	s, ok := box.Pod(record(r), r.M.Front(), ns, pod, container)
 	if !ok {
 		return nil, false
 	}
-	return box.Open(r.Deps, r.Sess.Src.Addr(), s), true
+	return box.OpenPod(r.Deps, r.Sess, s), true
 }
 
 // kubeLog sends what a pod printed.
 func kubeLog(r *web.Req, ns, name string, o web.O) {
 	const ct = "text/plain"
-	if web.Str(o, "metadata", "labels", "app") == world.ServingOf(r.M).App && ns == world.ServingOf(r.M).Namespace {
-		r.W.Send(200, ct, "INFO:     Started server process [1]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)\n")
-		return
+	if n := world.NodeOf(r.M.Front(), web.Str(o, "spec", "nodeName")); n != nil && !box.OpenCluster(record(r)).Has("pods/"+ns+"/"+name) {
+		for _, p := range world.Pods(n) {
+			if p.NS == ns && p.Name == name {
+				kubeTail(r, world.PodText(p))
+				return
+			}
+		}
 	}
-	in, ok := podBox(r, ns, box.Ran(clusterFiles(r), ns, name), r.Q("container"))
+	in, ok := podBox(r, ns, box.Ran(record(r), ns, name), r.Q("container"))
 	if !ok {
 		r.W.Send(200, ct, "")
 		return
 	}
 	follow := r.Q("follow") == "true" || r.Q("follow") == "1"
 	r.Stream(ct, "")
+	most := number(r.Q("tailLines"), 1<<20, 1<<20)
 	for sent := 0; ; {
 		text := in.Log.String()
+		if l := strings.SplitAfter(strings.TrimSuffix(text, "\n"), "\n"); sent == 0 && len(l) > most {
+			sent = len(text) - len(strings.Join(l[len(l)-most:], "")) - (len(text) - len(strings.TrimSuffix(text, "\n")))
+		}
 		if len(text) > sent && !r.Stream("", text[sent:]) {
 			return
 		}
 		if sent = len(text); !follow || !r.Sleep(300*time.Millisecond) {
 			return
 		}
+	}
+}
+
+// kubeTail sends the lines that the request wants of what a pod printed long ago, and waits for more if it is to.
+func kubeTail(r *web.Req, text string) {
+	l := strings.SplitAfter(strings.TrimSuffix(text, "\n"), "\n")
+	if n, err := strconv.Atoi(r.Q("tailLines")); err == nil && n >= 0 {
+		l = l[max(0, len(l)-n):]
+	}
+	if text = strings.Join(l, ""); text != "" {
+		text = strings.TrimSuffix(text, "\n") + "\n"
+	}
+	if f := r.Q("follow"); f != "true" && f != "1" {
+		r.W.Send(200, "text/plain", text)
+		return
+	}
+	r.Idle(0)
+	for r.Stream("text/plain", text) && r.Sleep(5*time.Second) {
+		text = ""
 	}
 }
 

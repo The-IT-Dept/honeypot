@@ -770,10 +770,10 @@ func nomad(d svc.Deps) *web.App {
 		tty := r.Q("tty") == "true"
 		code := 0
 		if c, ok := engines.For(r).find(r, t.container); ok && t.container != "" {
-			code = open(r, c).Exec(ctx, shell.Options{Sess: r.Sess, TTY: tty, Cols: 80, Rows: 24, Stdin: in, Stdout: stream("stdout"), Stderr: stream("stderr"),
+			code = open(r, c).Exec(ctx, shell.Options{Sess: r.Sess, TTY: tty, Cols: 80, Rows: 24, Stdin: in, Stdout: stream("stdout"), Stderr: stream("stderr"), Paced: true,
 				OnCommand: func(e *event.Event) bool { e.Data["via"] = "nomad exec"; return true }}, "", args)
 		} else {
-			sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: tty, Cols: 80, Rows: 24, Stdin: in, Stdout: stream("stdout"), Stderr: stream("stderr"),
+			sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: tty, Cols: 80, Rows: 24, Stdin: in, Stdout: stream("stdout"), Stderr: stream("stderr"), Paced: true,
 				OnCommand: func(e *event.Event) bool { e.Data["via"] = "nomad exec"; return true }})
 			if len(args) == 1 && box.IsShell(args[0]) {
 				code = sh.Interactive(ctx)

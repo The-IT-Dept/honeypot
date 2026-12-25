@@ -486,6 +486,13 @@ func Deflate(ctx context.Context, data []byte, level int) []byte {
 
 // Gzip is a whole gzip file. A name and time go into it if there are any.
 func Gzip(ctx context.Context, data []byte, level int, name string, at time.Time) []byte {
+	b := append(GzipHead(level, name, at), Deflate(ctx, data, level)...)
+	b = binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(data))
+	return binary.LittleEndian.AppendUint32(b, uint32(len(data))) //nolint:gosec // the format keeps these bits
+}
+
+// GzipHead is what a gzip file begins with.
+func GzipHead(level int, name string, at time.Time) []byte {
 	b := []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3}
 	if !at.IsZero() {
 		binary.LittleEndian.PutUint32(b[4:], uint32(at.Unix())) //nolint:gosec // good until 2106
@@ -500,7 +507,5 @@ func Gzip(ctx context.Context, data []byte, level int, name string, at time.Time
 		b[3] = 8
 		b = append(append(b, name...), 0)
 	}
-	b = append(b, Deflate(ctx, data, level)...)
-	b = binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(data))
-	return binary.LittleEndian.AppendUint32(b, uint32(len(data))) //nolint:gosec // the format keeps these bits
+	return b
 }

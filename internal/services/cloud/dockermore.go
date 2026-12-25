@@ -14,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -138,7 +139,8 @@ func dockerCopyOut(r *web.Req, _ *engine, c world.Container) {
 	in := open(r, c)
 	in.Sync(false)
 	p := path.Clean("/" + r.Q("path"))
-	r.Command(pick(strings.HasSuffix(r.URL.Path, "/export"), "export "+c.Name, "cp "+c.Name+":"+event.Cut(p, 1000)+" -"), nil)
+	all := strings.HasSuffix(r.URL.Path, "/export")
+	r.Command(pick(all, "export "+c.Name, "cp "+c.Name+":"+event.Cut(p, 1000)+" -"), nil)
 	i, err := in.FS().Stat(p)
 	if err != nil {
 		dockerError(r, 404, "Could not find the file "+event.Cut(p, 1000)+" in container "+event.Cut(r.Arg("id"), 200))
@@ -153,7 +155,13 @@ func dockerCopyOut(r *web.Req, _ *engine, c world.Container) {
 	r.W.Set("Content-Type", "application/x-tar")
 	r.W.WriteHeader(200)
 	r.W.Flush()
-	_ = box.Archive(r.Context(), r.W, in.FS(), p, strings.TrimPrefix(path.Base(p), "/"))
+	how := pick(all, "docker export", "docker cp")
+	sent := func(f *vfs.File, off, n int64) { r.Sess.Sends(f, off, n, how) }
+	if all {
+		_ = in.Export(r.Context(), r.W, sent)
+		return
+	}
+	_ = box.Archive(r.Context(), r.W, in.FS(), p, strings.TrimPrefix(path.Base(p), "/"), sent)
 }
 
 func dockerChanges(r *web.Req, _ *engine, c world.Container) {

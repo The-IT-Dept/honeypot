@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 // A server is asked under many names, and somebody forgot something else under each of them. Which one to three files it
@@ -26,7 +28,7 @@ func (s *site) spare(prod, dev string) map[string]func() string {
 	out := map[string]func() string{"/.env.bak": as(prod), "/.env.old": as(prod), "/.env.backup": as(prod), "/.env.local": as(dev),
 		"/.netrc":               as("machine git." + m.Domain + "\nlogin " + k.person + "\npassword " + k.GitLab + "\n\nmachine api.wandb.ai\n  login user\n  password " + k.WandB + "\n"),
 		"/.pypirc":              as("[distutils]\nindex-servers =\n    gitlab\n\n[gitlab]\nrepository = https://git." + m.Domain + fmt.Sprintf("/api/v4/projects/%d/packages/pypi\nusername = __token__\npassword = ", 10+m.Seed.Int("web/pypirc", 90)) + k.GitLab + "\n"),
-		"/service-account.json": sync.OnceValue(func() string { return serviceAccount(m, k) }),
+		"/service-account.json": sync.OnceValue(func() string { return serviceAccount(m) }),
 		"/backup.sql.gz":        as(string(zip1(dump(m, k, deployed(m)), deployed(m)))),
 	}
 	if k.wordpress {
@@ -65,6 +67,9 @@ func (q *req) forgotten() *file {
 
 // at is what the web server itself has at the path, for the port and the name that were asked.
 func (q *req) at() *file {
+	if q.s.alone() { // a product that is no site of theirs
+		return nil
+	}
 	if f := q.s.files[q.path]; f != nil && f.place&placeOf(q.port) != 0 && (f.product == "" || q.s.m.Story.HasOn(f.product, q.port)) {
 		return f
 	}
@@ -72,9 +77,8 @@ func (q *req) at() *file {
 }
 
 // serviceAccount is the file that Google gives out for a program, with a key that nobody has ever told Google of.
-func serviceAccount(m *identity.Machine, k secrets) string {
-	project := fmt.Sprintf("%s-%06d", strings.SplitN(m.Domain, ".", 2)[0], 100000+m.Seed.Int("web/gcp/project", 900000))
-	mail := k.bot + "@" + project + ".iam.gserviceaccount.com"
+func serviceAccount(m *identity.Machine) string {
+	mail, project := world.GoogleAccount(m)
 	der, err := x509.MarshalPKCS8PrivateKey(rsaKey(m.Seed.Rand("web/gcp/key")))
 	if err != nil {
 		return "{}\n"
@@ -99,19 +103,19 @@ func serviceAccount(m *identity.Machine, k secrets) string {
 // rsaKey is a key of 2048 bits that r leads to, the same each time, which rsa.GenerateKey takes care not to give.
 func rsaKey(r *rand.Rand) *rsa.PrivateKey {
 	one, e := big.NewInt(1), big.NewInt(65537)
-	prime := func() *big.Int {
+	next := func() *big.Int {
 		b := make([]byte, 128)
 		for i := range b {
 			b[i] = byte(r.Uint32())
 		}
 		b[0], b[127] = b[0]|0xc0, b[127]|1
 		p := new(big.Int).SetBytes(b)
-		for !p.ProbablyPrime(20) || new(big.Int).GCD(nil, nil, e, new(big.Int).Sub(p, one)).Cmp(one) != 0 {
+		for !prime.ForRSA(p) {
 			p.Add(p, big.NewInt(2))
 		}
 		return p
 	}
-	p, q := prime(), prime()
+	p, q := next(), next()
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, Primes: []*big.Int{p, q}}
 	k.D = new(big.Int).ModInverse(e, new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one)))
 	k.Precompute()

@@ -730,8 +730,8 @@ func sftpError(err error) string {
 	return "Failure"
 }
 
-// remote takes host:path apart. A name with a slash before the colon is a file here.
-func remote(s string) (host, file string, ok bool) {
+// remotePath takes host:path apart. A name with a slash before the colon is a file here.
+func remotePath(s string) (host, file string, ok bool) {
 	if r, is := strings.CutPrefix(s, "scp://"); is {
 		host, file, _ = strings.Cut(r, "/")
 		return host, file, true

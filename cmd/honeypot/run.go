@@ -32,12 +32,14 @@ import (
 	"github.com/the-it-dept/honeypot/internal/fetch"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/notify"
+	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	_ "github.com/the-it-dept/honeypot/internal/services" // everything that can listen
 	"github.com/the-it-dept/honeypot/internal/store"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/taken"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -314,8 +316,11 @@ func check(cfg *config.Config, bind bool) (warnings []string, _ error) {
 				err = errors.Join(err, fmt.Errorf("the dashboard: %w", e))
 			}
 		}
-		err = taken(err, len(cfg.Listeners))
+		err = inUse(err, len(cfg.Listeners))
 		warnings = append(warnings, busy(p)...)
+		if a, b, _ := portRange("", cfg.VisitorPorts, ""); a > 0 {
+			warnings = append(warnings, held("visitor_ports", "a visitor's program", "", a, b)...)
+		}
 		warnings = append(warnings, absent(cfg.PublicIPv6)...)
 	}
 	return warnings, errors.Join(wrong, err)
@@ -385,6 +390,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	for _, w := range warnings {
 		log.Warn(w)
 	}
+	open, err := newDoors(cfg.VisitorPorts)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
 	}
@@ -425,11 +434,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		log.Error("the saved counts cannot be read, so counting begins again", "error", err)
 		_ = os.Rename(dir(statsFile), dir(statsFile)+".damaged")
 	}
-	fill, cancel := context.WithTimeout(ctx, 5*time.Second)
-	if err := recent.Fill(fill, dir(eventDir)); err != nil {
-		log.Warn("reading the latest events back", "error", err)
-	}
-	cancel()
+	recent.Wait()
 	book, err := casebook(cfg.StateDir)
 	if err != nil {
 		log.Error("the saved campaigns cannot be read, so they begin again", "error", err)
@@ -478,9 +483,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	logins.Seen = func(from netip.Addr, to netip.Prefix, user, key string) {
 		bus.Emit(event.Event{Kind: event.KeySeen, SrcIP: from, User: user, Key: key, Data: map[string]any{"planted_by": to.String()}})
 	}
+	logins.Taker = lures.Taker
 	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, time.Now()), homes), Bus: bus, Fronts: fronts,
 		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
-		Passive: passive.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
+		Passive: passive.orNil(), Doors: open.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
 	bus.Aside = d.Budget.Turns().Aside
 	memory := &store.Visitors{Dir: dir(visitorDir)}
 	if age > 0 {
@@ -499,6 +505,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		}
 	}
 	d.Memory = memory
+	d.Homes.Mark = world.Marks(m)
 	world.WatchKeys(m, d.Homes, d.Access)
 	d.Access.Keep(svc.Shelf{Memory: memory, Kind: "access"})
 	memory.OnSave(d.Access.Save)
@@ -508,7 +515,8 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	memory.OnSave(func() { lures.Save(shown) })
 	svc.Remember(memory, "linux", d.Homes)
 	if cfg.Fetch.Enabled {
-		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6}})
+		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6},
+			Bait: func(s string) bool { return len(lures.In([]byte(s))) > 0 }})
 	}
 	var board net.Listener
 	if cfg.Admin.Addr != "" {
@@ -524,11 +532,25 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err := keep(); err != nil {
 		return err
 	}
-	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed, Bait: lures}
+	speed := cfg.Limits.Pace()
+	speed.Seed = m.Seed.Rand("pace").Uint64()
+	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed, Bait: lures,
+		Pace: pace.New(speed), Taken: taken.New(func(e event.Event) { bus.Emit(e) })}
+	if passive != nil {
+		passive.pace = runner.Pace
+	}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	if open != nil {
+		if err := open.begin(ctx, d, runner); err != nil {
+			return err
+		}
+	}
 	var wg sync.WaitGroup
+	if open != nil {
+		wg.Go(open.wait)
+	}
 	var addrs []net.Addr
 	for _, l := range listeners {
 		if l.stream != nil {
@@ -550,6 +572,13 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			}
 		})
 	}
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := recent.Fill(ctx, dir(eventDir), started); err != nil {
+			log.Warn("reading the latest events back", "error", err)
+		}
+	})
 	if board != nil || teller != nil {
 		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
 	}
@@ -615,6 +644,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	case <-time.After(5 * time.Second): // a service that will not let go is let go of
 		log.Warn("some connections did not end in time", "connections", runner.Active())
 	}
+	runner.Taken.Close()
 	bus.Emit(event.Event{Kind: event.Internal, Data: map[string]any{"message": "stopped"}})
 	bus.Close()
 	memory.Flush()

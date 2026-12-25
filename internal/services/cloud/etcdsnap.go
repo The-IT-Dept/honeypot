@@ -6,8 +6,12 @@ import (
 	"encoding/binary"
 	"hash/fnv"
 	"slices"
+	"time"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 // etcd keeps its data in a file of bbolt, and that is what a snapshot is. The one that we give has what the source sees,
@@ -79,9 +83,26 @@ func (f *boltFile) tree(l []boltItem) uint64 {
 }
 
 // file is the pages that etcd's data take.
-func (n *etcdNotes) file(r *web.Req) []byte {
+func (n *etcdNotes) file(r *web.Req) []byte { return etcdFile(n.all(r), n.rev(r), compacted(r)) }
+
+func init() { // the file on the disk of the control plane has what the cluster began with
+	world.Etcd = func(m *identity.Machine, now time.Time) []byte {
+		m = m.Front()
+		next := etcdSnapshot("", etcdFile(etcdBase(cluster.View{Machine: m, Now: now}), cluster.Rev(m, now), compactedAt(m, now)), (900+m.Seed.Int("etcd/pages", 500))*boltPage)
+		var out []byte
+		for b := next(); b != nil; b = next() {
+			wire(b, func(n int, _ uint64, p []byte) {
+				if n == 3 && len(p) > sha256.Size {
+					out = append(out, p...)
+				}
+			})
+		}
+		return out
+	}
+}
+
+func etcdFile(keys []etcdKey, rev, compact int64) []byte {
 	be := func(v int64) string { return string(binary.BigEndian.AppendUint64(nil, uint64(v))) } //nolint:gosec // never below 0
-	keys := n.all(r)
 	slices.SortStableFunc(keys, func(a, b etcdKey) int { return cmp.Compare(a.mod, b.mod) })
 	var kv []boltItem
 	sub, last := int64(0), int64(0)
@@ -91,7 +112,6 @@ func (n *etcdNotes) file(r *web.Req) []byte {
 		}
 		kv = append(kv, boltItem{key: be(k.mod) + "_" + be(sub), value: k.message(true)})
 	}
-	rev := n.rev(r)
 	member := `{"id":` + etcdMember + `,"peerURLs":["http://localhost:2380"],"name":"default","clientURLs":["http://0.0.0.0:2379"]}`
 	f := &boltFile{}
 	var top []boltItem
@@ -104,7 +124,7 @@ func (n *etcdNotes) file(r *web.Req) []byte {
 		{"members", []boltItem{{key: "8e9e05c52164694d", value: member}}}, {"members_removed", nil},
 		{"meta", []boltItem{
 			{key: "confState", value: `{"voters":[` + etcdMember + `],"auto_leave":false}`}, {key: "consistent_index", value: be(rev + 4100)},
-			{key: "finishedCompactRev", value: be(compacted(r)) + "_" + be(0)}, {key: "scheduledCompactRev", value: be(compacted(r)) + "_" + be(0)}, {key: "term", value: be(etcdTerm)},
+			{key: "finishedCompactRev", value: be(compact) + "_" + be(0)}, {key: "scheduledCompactRev", value: be(compact) + "_" + be(0)}, {key: "term", value: be(etcdTerm)},
 		}},
 	} {
 		at := binary.LittleEndian.AppendUint64(nil, f.tree(b.l))

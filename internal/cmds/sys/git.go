@@ -619,7 +619,12 @@ func gitOrigin(p *shell.Proc, r git.Repo, url string) string {
 	m := p.Deps.Machine
 	by := git.Person{Name: owner, Email: strings.ToLower(owner) + "@users.noreply.github.com", At: m.First.UTC().Add(-time.Duration(3+m.Seed.Int("git/at/"+url, 400*24*3600)) * time.Second).Truncate(time.Second)}
 	blob, _ := r.Put("blob", []byte("# "+name+"\n"))
-	tree, _ := r.PutTree(map[string]git.File{"README.md": {Mode: git.Plain, ID: blob}})
+	files := map[string]git.File{"README.md": {Mode: git.Plain, ID: blob}}
+	for f, text := range filesOf(url) {
+		id, _ := r.Put("blob", []byte(text))
+		files[f] = git.File{Mode: git.Plain, ID: id}
+	}
+	tree, _ := r.PutTree(files)
 	id, _ := r.PutCommit(git.Commit{Tree: tree, Author: by, Committer: by, Message: "Initial commit\n"})
 	return id
 }

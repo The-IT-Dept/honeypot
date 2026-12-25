@@ -42,8 +42,8 @@ func fileServer(ctx context.Context, p *shell.Proc, host string, port int) (*she
 	return nil, a, timedOut
 }
 
-// serves reports whether p's machine gives directories to others.
-func serves(p *shell.Proc) bool { return box.Outside(p.Deps).Machine.Role == "storage" }
+// givesFiles reports whether p's machine gives directories to others.
+func givesFiles(p *shell.Proc) bool { return box.Outside(p.Deps).Machine.Role == "storage" }
 
 // client is the address that the server at a sees p's machine come from.
 func client(p *shell.Proc, a netip.Addr) netip.Addr {
@@ -84,7 +84,7 @@ func showmount(ctx context.Context, p *shell.Proc) int {
 	if e != fine {
 		return rpc(p, "showmount", e)
 	}
-	if !serves(q) {
+	if !givesFiles(q) {
 		warn(p, "clnt_create: RPC: Program not registered")
 		return 1
 	}
@@ -142,7 +142,7 @@ func rpcinfo(ctx context.Context, p *shell.Proc) int {
 		name            string
 	}
 	l := []prog{{100000, 4, 111, "portmapper"}, {100000, 3, 111, "portmapper"}, {100000, 2, 111, "portmapper"}}
-	if serves(q) {
+	if givesFiles(q) {
 		m := q.Deps.Machine
 		mountd, status, lock := 32768+m.Own().Int("rpc/mountd", 20000), 32768+m.Own().Int("rpc/statd", 20000), 32768+m.Own().Int("rpc/lockd", 20000)
 		l = append(l, prog{100005, 1, mountd, "mountd"}, prog{100005, 2, mountd, "mountd"}, prog{100005, 3, mountd, "mountd"}, prog{100024, 1, status, "status"},
@@ -222,7 +222,7 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 	from, shown := client(p, a), false
 	for _, x := range world.Exports(q.Deps.Machine) {
 		up := dir == "/" || strings.HasPrefix(x.Path, dir+"/") // the root that version 4 makes of what is given out
-		if !serves(q) || !up && dir != x.Path && !strings.HasPrefix(dir, x.Path+"/") || !slices.ContainsFunc(x.To, func(n netip.Prefix) bool { return n.Contains(from) }) {
+		if !givesFiles(q) || !up && dir != x.Path && !strings.HasPrefix(dir, x.Path+"/") || !slices.ContainsFunc(x.To, func(n netip.Prefix) bool { return n.Contains(from) }) {
 			continue
 		}
 		at, of := dst, dir

@@ -260,7 +260,7 @@ func (s *session) shell(ctx context.Context, src string, interactive bool) int {
 		defer end()
 	}
 	o := shell.Options{Deps: l.s.d, Sess: l.sess, User: l.name, Env: s.env, TTY: s.tty, Cols: s.cols, Rows: s.rows,
-		Stdin: in, Stdout: out, Stderr: errs, Remote: l.remote()}
+		Stdin: in, Stdout: out, Stderr: errs, Remote: l.remote(), Paced: true}
 	var sh terminal
 	if l.windows {
 		sh = winshell.New(o, false)
@@ -311,10 +311,10 @@ func (u untilKilled) Write(p []byte) (int, error) {
 // linux opens a shell that the machine's logs know of.
 func (s *session) linux(o shell.Options, src string) *shell.Shell {
 	l, tty := s.l, ""
-	o.Env["XDG_SESSION_ID"] = strconv.Itoa(l.visitor.ID)
+	o.Env["XDG_SESSION_ID"], o.PID = strconv.Itoa(l.visitor.ID), l.visitor.PID
 	if s.tty {
 		tty = box.Sit(l.s.d.Machine, l.over(), l.visitor.ID)
-		o.Env["SSH_TTY"] = "/dev/" + tty
+		o.Env["SSH_TTY"], o.Last = "/dev/"+tty, box.Previous(l.over(), l.visitor.ID)
 	}
 	o.Stays = true
 	in := &visited{Reader: o.Stdin}
@@ -325,13 +325,17 @@ func (s *session) linux(o shell.Options, src string) *shell.Shell {
 	}
 	o.OnCommand = func(*event.Event) bool { logs(false); return true }
 	o.Line = tty
-	sh := shell.New(o)
+	var sh *shell.Shell
+	if src != "" {
+		o.OnStart = func() {
+			box.Settle(l.over(), sh.Sys().Procs) // or the logs would have another number than ps
+			logs(strings.Contains(src, "log") || strings.Contains(src, "/var"))
+		}
+	}
+	sh = shell.New(o)
 	in.first = func() {
 		box.Settle(l.over(), sh.Sys().Procs)
 		logs(true)
-	}
-	if src != "" && (strings.Contains(src, "log") || strings.Contains(src, "/var")) {
-		in.once.Do(in.first)
 	}
 	return sh
 }

@@ -30,6 +30,7 @@ type unitFile struct {
 	wait                                time.Duration // RestartSec
 	after                               time.Duration // for a timer: when it first elapses
 	remain                              bool
+	loose                               bool // KillMode: what the unit started may outlive it
 }
 
 // parseUnit reads a unit file. What is not known is left alone, as systemd does.
@@ -78,6 +79,8 @@ func parseUnit(b []byte) (f unitFile) {
 			f.restart = v
 		case "[Service]StandardOutput":
 			f.out = v
+		case "[Service]KillMode":
+			f.loose = v == "process" || v == "none"
 		case "[Service]RemainAfterExit":
 			f.remain = truth(v)
 		case "[Service]RestartSec":
@@ -228,8 +231,7 @@ func (r ran) failed() bool {
 	return r.Terminated && r.Sig != 1 && r.Sig != 2 && r.Sig != 13 && r.Sig != 15 || !r.Terminated && r.Code != 0
 }
 
-// The states of the visitor's units, and what the journal has of them, are one record in the overlay that several
-// sessions may write.
+// The states of the visitor's units are one record in the overlay that several sessions may write.
 var unitLock sync.Mutex
 
 const maxUnits = 128
@@ -252,19 +254,12 @@ func setUnit(p *shell.Proc, st map[string]unitState, name string, s unitState) {
 	}
 }
 
-const unitLog = "unitlog"
-
 // logUnit writes a line to the journal. An empty prog is systemd itself.
 func logUnit(p *shell.Proc, unit, prog string, pid int, f string, a ...any) {
 	if prog == "" {
 		prog, pid = "systemd", 1
 	}
-	unitLock.Lock()
-	defer unitLock.Unlock()
-	var l []world.LogLine
-	load(p, unitLog, &l)
-	l = append(l, world.LogLine{At: p.Now(), Unit: unit, Prog: prog, PID: pid, Text: clip(fmt.Sprintf(f, a...), 500)})
-	store(p, unitLog, l[max(0, len(l)-300):])
+	box.Note(p.Deps, p.FS.Overlay(), world.LogLine{At: p.Now(), Unit: unit, Prog: prog, PID: pid, Text: clip(fmt.Sprintf(f, a...), 500)})
 }
 
 // jobs are the units that run here, by the files of whose they are.
@@ -281,6 +276,15 @@ type jobKey struct {
 type job struct {
 	stop func()
 	off  bool // it was stopped
+	over bool // nothing of it runs any more, or will
+}
+
+// goes reports whether a unit runs or is about to again, which its state does not say in the moment between the two.
+func (k jobKey) goes() bool {
+	jobs.Lock()
+	defer jobs.Unlock()
+	j := jobs.m[k]
+	return j != nil && !j.over
 }
 
 // end stops what runs of a unit. It reports whether anything did.
@@ -336,6 +340,7 @@ type supervisor struct {
 	s    unitState
 	up   chan bool // whether it started, once that is known
 	told sync.Once
+	idle bool // its main process is only an entry in the table, which ends when somebody kills it
 }
 
 func (v *supervisor) report(ok bool) { v.told.Do(func() { v.up <- ok }) }
@@ -413,6 +418,11 @@ func (f unitFile) simple() bool { return f.kind != "oneshot" && f.kind != "forki
 // run is systemd's part: it starts the unit, sees it end, and starts it again if the file says so.
 func (v *supervisor) run(ctx context.Context, p *shell.Proc) {
 	defer v.report(true)
+	defer func() {
+		jobs.Lock()
+		defer jobs.Unlock()
+		v.j.over = v.s.Sub != "running" && v.s.Sub != "exited"
+	}()
 	if name, is := strings.CutSuffix(v.u.name, ".timer"); is {
 		if u := findUnit(p, name, loadUnits(p)); u.found && u.base == nil && len(u.start) > 0 {
 			recordUnit(p, "timer", u)
@@ -431,6 +441,9 @@ func (v *supervisor) run(ctx context.Context, p *shell.Proc) {
 		ok := v.once(ctx, n)
 		if ctx.Err() != nil || !v.k.mine(v.j) {
 			v.outlive(ctx)
+			return
+		}
+		if v.idle {
 			return
 		}
 		again := map[string]bool{"always": true, "on-failure": !ok, "on-success": ok, "on-abnormal": v.s.Main.Terminated && !ok, "on-abort": v.s.Main.Terminated && !ok}[v.f.restart]
@@ -462,7 +475,11 @@ func (v *supervisor) outlive(ctx context.Context) {
 	if ctx.Err() == nil || !v.k.mine(v.j) || v.s.Sub != "running" {
 		return
 	}
-	pretend(v.p, v.u, map[string]unitState{v.u.name: v.s})
+	u := v.u
+	if v.f.kind == "forking" && v.s.Main.Line != "" {
+		u.exec = v.s.Main.Line // the daemon, not what started it
+	}
+	pretend(v.p, u, map[string]unitState{u.name: v.s})
 }
 
 // once runs the unit's programs and says how it went. The state is the one that the unit is left in.
@@ -539,7 +556,8 @@ func (v *supervisor) once(ctx context.Context, n int) bool {
 		if v.s.PID != 0 {
 			v.log("Started %s.", v.u.title())
 			v.save()
-			return true
+			v.report(true)
+			return v.lives(ctx, fail)
 		}
 	}
 	if v.s.Since = v.p.Now().Unix(); !v.f.remain {
@@ -549,6 +567,29 @@ func (v *supervisor) once(ctx context.Context, n int) bool {
 		v.log("%s %s.", pick(v.f.kind == "oneshot", "Finished", "Started"), v.u.title())
 	}
 	v.s.Sub = pick(v.f.remain, "exited", "dead")
+	v.save()
+	return true
+}
+
+// lives waits for the end of the process that a forking unit left behind, which is what the unit is from then on.
+func (v *supervisor) lives(ctx context.Context, fail func(ran, bool) bool) bool {
+	r := &v.s.Main
+	if v.u.sysv {
+		r = &ran{PID: v.s.PID}
+	}
+	ok := false
+	if r.Code, r.Sig, ok = v.p.Procs.Over(ctx, v.s.PID); !ok || !v.k.mine(v.j) {
+		v.idle = ctx.Err() == nil
+		return true
+	}
+	if r.Over, r.Terminated = true, r.Sig != 0; !v.f.loose {
+		v.p.Sweep()
+	}
+	if r.failed() {
+		return fail(*r, false)
+	}
+	v.log("%s: Deactivated successfully.", v.u.full())
+	v.s.Sub, v.s.PID, v.s.Since = "dead", 0, v.p.Now().Unix()
 	v.save()
 	return true
 }
@@ -616,7 +657,7 @@ func (v *supervisor) exec(ctx context.Context, which, line string, began func(in
 		return fails(203)
 	}
 	out := &journalWriter{v: v, prog: path.Base(argv[0]), mute: v.f.out == "null"}
-	q.Stdout, q.Stderr = out, out
+	q.Stdout, q.Stderr, q.Unit = out, out, v.u.name
 	r.Code, r.Sig = q.Serve(ctx, func(pid int) {
 		r.PID, out.pid = pid, pid
 		if began != nil {
@@ -703,13 +744,6 @@ func (w *journalWriter) flush() {
 		w.line(w.b)
 		w.b = nil
 	}
-}
-
-// unitLines are the journal's lines of the visitor's units.
-func unitLines(p *shell.Proc, from, to time.Time) []world.LogLine {
-	var l []world.LogLine
-	box.Load(p.FS.Overlay(), unitLog, &l)
-	return slices.DeleteFunc(l, func(x world.LogLine) bool { return x.At.Before(from) || x.At.After(to) })
 }
 
 // sysv makes the unit that systemd's generator makes of a script in /etc/init.d.
@@ -879,7 +913,19 @@ func (u unit) status(p *shell.Proc) string {
 	case u.static() || u.sysv:
 		loaded = fmt.Sprintf("loaded (%s; %s)", u.file, u.filed())
 	}
-	fmt.Fprintf(&b, "%s\n     Loaded: %s\n     Active: %s (%s", name, loaded, active, sub)
+	fmt.Fprintf(&b, "%s\n     Loaded: %s\n", name, loaded)
+	for i, f := range dropIns(p, u) {
+		if i == 0 {
+			b.WriteString("    Drop-In: " + path.Dir(f) + "\n             └─")
+		} else {
+			b.WriteString(", ")
+		}
+		b.WriteString(path.Base(f))
+	}
+	if strings.HasSuffix(b.String(), ".conf") {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "     Active: %s (%s", active, sub)
 	if !u.since.IsZero() {
 		fmt.Fprintf(&b, " since %s; %s ago", u.since.UTC().Format("Mon 2006-01-02 15:04:05 MST"), sinceText(p.Now().Sub(u.since)))
 	}
@@ -903,7 +949,15 @@ func (u unit) status(p *shell.Proc) string {
 	switch r := u.now.Main; {
 	case u.active && !u.oneshot && u.now.Sub != "waiting":
 		if !u.sysv {
-			fmt.Fprintf(&b, "   Main PID: %d (%s)\n", u.pid, world.Comm(u.exec))
+			name := world.Comm(u.exec)
+			if u.kind == "forking" { // it is not what the file starts
+				for _, x := range p.Procs.List() {
+					if x.PID == u.pid {
+						name = world.Name(x)
+					}
+				}
+			}
+			fmt.Fprintf(&b, "   Main PID: %d (%s)\n", u.pid, name)
 		}
 		mem := float64(u.rss) / 1024
 		fmt.Fprintf(&b, "      Tasks: %d (limit: 629145)\n     Memory: %.1fM (peak: %.1fM)\n        CPU: %s\n     CGroup: /system.slice/%s\n             └─%d %s\n", u.tasks, mem, mem*1.4, u.spent(), u.full(), u.pid, u.shows(p))
@@ -938,12 +992,26 @@ func (u unit) shows(p *shell.Proc) string {
 	return strings.TrimPrefix(u.exec, "@")
 }
 
+// tookText is how long something took, the way systemd says it: "1d 2h 3min 4.005s".
 func tookText(ms int64) string {
 	if ms < 1000 {
 		return fmt.Sprintf("%dms", max(1, ms))
 	}
-	if ms < 60000 {
-		return fmt.Sprintf("%.3fs", float64(ms)/1000)
+	var b strings.Builder
+	for _, u := range []struct {
+		ms   int64
+		name string
+	}{{31557600000, "y"}, {2629800000, "month"}, {604800000, "w"}, {86400000, "d"}, {3600000, "h"}, {60000, "min"}} {
+		if n := ms / u.ms; n > 0 {
+			fmt.Fprintf(&b, "%d%s ", n, u.name)
+			ms %= u.ms
+		}
 	}
-	return fmt.Sprintf("%dmin %.3fs", ms/60000, float64(ms%60000)/1000)
+	switch {
+	case ms%1000 != 0:
+		fmt.Fprintf(&b, "%.3fs", float64(ms)/1000)
+	case ms > 0:
+		fmt.Fprintf(&b, "%ds", ms/1000)
+	}
+	return strings.TrimSpace(b.String())
 }

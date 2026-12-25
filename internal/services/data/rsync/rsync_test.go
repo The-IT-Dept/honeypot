@@ -3,6 +3,7 @@ package rsync
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/md5" //nolint:gosec // the protocol says so
 	"crypto/sha256"
@@ -94,6 +95,22 @@ func begin(t *testing.T, s any, module, args string) (*wiretest.Client, *in, *ou
 	return c, &in{r: c.Conn, prev: -1}, &out{w: bufio.NewWriter(c), prev: -1}
 }
 
+// data is a file's content as a client sends it.
+func (x *session) data(b []byte) {
+	if x.o.zip {
+		p := &pieces{w: x.w}
+		z, _ := flate.NewWriter(p, 6)
+		_, _ = z.Write(b)
+		_ = z.Flush()
+		p.end()
+		x.w.add(0)
+		return
+	}
+	x.w.int32(int32(len(b)))
+	x.w.add(b...)
+	x.w.int32(0)
+}
+
 // push sends one directory with a file in it, and returns what was recorded.
 func push(t *testing.T, s any, args, dir, name, data string, zip bool) []event.Event {
 	t.Helper()
@@ -135,7 +152,7 @@ func pull(t *testing.T, s any, module, p string) (l []file, data string) {
 	w.send()
 	l = r.list(flags{links: true})
 	for i, f := range l {
-		if f.mode&modeFormat != modeFile || f.size > maxGiven {
+		if f.mode&modeFormat != modeFile || f.size > 1<<20 {
 			continue
 		}
 		w.index(int32(i))
@@ -185,6 +202,77 @@ func TestCopy(t *testing.T) {
 	}
 }
 
+// A client that has some of a file gets the rest: by --append, and by the sums of its blocks.
+func TestTakenUpAgain(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	text := bytes.Repeat([]byte("0123456789abcdef"), 1000) // of 700 byte blocks there are 22 and a part of one
+	fs := d.Homes.For("198.51.100.7").As(0, 0)
+	if err := fs.WriteFile("/root/f", text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args string
+		have int
+		sum  []byte // of what follows
+		gone int    // bytes that are sent
+	}{{"", 0, text, 16000}, {"--append", 7300, text[7300:], 8700}, {"--append --append", 7300, text, 8700}, {"", 7300, text, 10100}, {"-c", 0, text, 16000}} {
+		var said, got bytes.Buffer
+		ask := &out{w: bufio.NewWriter(&said), prev: -1}
+		ask.int32(0)
+		ask.index(0)
+		ask.int16(transfer)
+		blocks := int32((c.have + 699) / 700)
+		for _, n := range []int32{blocks, 700, 16, int32(c.have % 700)} {
+			ask.int32(n)
+		}
+		for i := 0; i < c.have && !strings.Contains(c.args, "append"); i += 700 {
+			b := bytes.Clone(text[i:min(i+700, c.have)])
+			if i == 1400 || i == 6300 { // these are not right
+				b[5]++
+			}
+			h := md5.Sum(append(b, 9, 0, 0, 0)) //nolint:gosec // the protocol says so
+			ask.int32(0)
+			ask.add(h[:]...)
+		}
+		for range 5 {
+			ask.index(done)
+		}
+		ask.send()
+		sess := svc.NewSession(d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22)
+		args := append(strings.Fields(c.args), "--sender", "-r", ".", "/root/f")
+		o, _ := options(args)
+		x := &session{service: &service{d}, sess: sess, o: o, args: args, paths: []string{"/root/f"}, r: &in{r: &said, prev: -1}, w: &out{w: bufio.NewWriter(&got), prev: -1}, fs: fs, ctx: t.Context(), seed: 9}
+		x.give()
+		x.w.send()
+		r := &in{r: &got, prev: -1}
+		if l := r.list(o); len(l) != 1 || l[0].size != 16000 {
+			t.Fatalf("%+v", l)
+		}
+		r.index()
+		r.bytes(2 + 16)
+		all, gone := []byte(nil), 0
+		if o.add > 0 {
+			all = append(all, text[:c.have]...)
+		}
+		for r.err == nil {
+			n := r.int32()
+			if n == 0 {
+				break
+			} else if n > 0 {
+				all, gone = append(all, r.bytes(int(n))...), gone+int(n)
+			} else {
+				at := int(-n-1) * 700
+				all = append(all, text[at:min(at+700, c.have)]...)
+			}
+		}
+		h := md5.Sum(c.sum) //nolint:gosec // the protocol says so
+		if sum := r.bytes(16); r.err != nil || !bytes.Equal(all, text) || gone != c.gone || !bytes.Equal(sum, h[:]) {
+			t.Errorf("%s with %d: %d bytes of which %d were sent, not %d; the sum is %x and not %x; %v", c.args, c.have, len(all), gone, c.gone, sum, h, r.err)
+		}
+	}
+}
+
 // TestOverSSH talks to the command that a client starts on the other side of its SSH, as somebody who may not write
 // everywhere. That a real rsync agrees is tested with the SSH service.
 func TestOverSSH(t *testing.T) {
@@ -203,6 +291,9 @@ func TestOverSSH(t *testing.T) {
 			_ = in1.Close()
 			status <- st
 		}()
+		if strings.Contains(args, " -s") {
+			_, _ = io.WriteString(to, "rsync\x00.\x00/root/bots/x86\x00/root/a.out\x00\x00")
+		}
 		var head [9]byte
 		_, _ = io.ReadFull(from, head[:4])
 		_, _ = to.Write([]byte{32, 0, 0, 0})
@@ -237,6 +328,9 @@ func TestOverSSH(t *testing.T) {
 	if errs, st := talk("root", "-lore.iLsfxC . bots/", put("x86", "\x7fELF and more")); st != 0 || errs != "" {
 		t.Errorf("%d %q", st, errs)
 	}
+	if _, st := talk("root", "-lore.iLsfxC . a.out", put("a.out", "x")); st != 0 {
+		t.Error(st)
+	}
 	if _, st := talk("deploy", "-lore.iLsfxC . /etc/", put("evil", "x")); st != 23 {
 		t.Errorf("somebody without rights wrote to /etc: %d", st)
 	}
@@ -246,6 +340,40 @@ func TestOverSSH(t *testing.T) {
 		if l := r.list(flags{links: true}); len(l) != 2 || l[1].name != "bots/x86" {
 			t.Errorf("%+v", l)
 		}
+		for range 5 {
+			w.index(done)
+		}
+		w.send()
+	})
+	if st != 0 {
+		t.Errorf("ends with %d", st)
+	}
+	// Names that come before the talk, rights and packers, and a rule: what the client has excluded it will not take.
+	_, st = talk("root", "--sender -slAXre.iLsfxC --compress-choice=zstd", func(r *in, w *out) {
+		w.int32(5)
+		w.text("- a.*")
+		w.int32(0)
+		w.send()
+		if l := r.list(flags{links: true}); len(l) != 1 || l[0].name != "x86" {
+			t.Errorf("%+v", l)
+			return
+		}
+		if b := r.bytes(4); !bytes.Equal(b, make([]byte, 4)) { // the list ended with the rights, for a reader who knows none
+			t.Errorf("rights: %v", b)
+		}
+		w.index(0)
+		w.int16(transfer)
+		w.add(make([]byte, 16)...)
+		w.send()
+		if n := r.index(); n != 0 {
+			t.Errorf("sent %d", n)
+		}
+		r.bytes(2 + 16)
+		want := "\x40\x06\x28\xb5\x2f\xfd\x00\x58\x40\x10" + "\x68\x00\x00" + "\x7fELF and more" + "\x00"
+		if got := r.text(len(want)); got != want {
+			t.Errorf("%q", got)
+		}
+		r.bytes(16)
 		for range 5 {
 			w.index(done)
 		}

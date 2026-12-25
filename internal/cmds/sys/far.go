@@ -97,6 +97,9 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(p, a, port, false)
 		return a, pick(ok, fine, refused)
 	case neighbour:
+		if _, _, ok := inCluster(p, a); ok {
+			return a, pick(clusterOpen(p, a, port), fine, refused)
+		}
 		q := onPeer(ctx, p, a)
 		if q == nil {
 			return a, refused
@@ -157,6 +160,9 @@ func placeAt(p *shell.Proc, d *svc.Deps) svc.Place {
 func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
 	if p.Sess == nil {
 		return nil, refused
+	}
+	if _, _, ok := inCluster(p, a); ok {
+		return joinCluster(ctx, p, a, port)
 	}
 	q := onPeer(ctx, p, a)
 	if q == nil {

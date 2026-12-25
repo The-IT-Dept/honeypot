@@ -15,6 +15,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // How much of a story is held. A visitor who makes things up gets no more than anybody.
@@ -28,6 +29,7 @@ const (
 	maxItems    = 4        // of a step
 	maxVisited  = 12       // sessions of a visit
 	maxLeft     = 30       // things left in a visit
+	maxHauls    = 40       // files taken in one
 	maxHome     = 40       // addresses, wallets and so on of a visit
 	maxKeys     = 40       // what a visit is known by
 	maxOwned    = 200      // and a party
@@ -39,7 +41,7 @@ const (
 const (
 	Tried   = iota // offered passwords, and no more
 	Probed         // attacked something, or took bait
-	Entered        // gave commands
+	Entered        // gave commands, or took files
 	Acted          // left something, or changed something
 )
 
@@ -83,6 +85,7 @@ type sitting struct {
 	keys     []string
 	families []Family
 	baits    []Bait
+	hauls    []Haul
 	size     int
 	read     int // bytes of what it said that were looked through
 	party    *party
@@ -117,6 +120,7 @@ type party struct {
 	home     []Mark
 	families []Family
 	baits    []Bait
+	hauls    []Haul
 	tags     []string
 	size     int
 	into     *party
@@ -145,6 +149,13 @@ type Bait struct {
 	Sure    bool       `json:"sure"`
 }
 
+// Haul is a file that they took, or a part of one, as the log had it last.
+type Haul struct {
+	taken.Sum
+	Session string    `json:"session"`
+	Last    time.Time `json:"last"`
+}
+
 // NewJournal returns an empty Journal.
 func NewJournal() *Journal {
 	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, owner: map[string]*party{}, parties: map[*party]bool{}}
@@ -162,8 +173,8 @@ func (j *Journal) Write(e event.Event) {
 		j.sweep(e.Time)
 	}
 	switch e.Kind { // these tell what the client is, whatever it does next
-	case "ssh.kex", "tls.hello", event.HTTPRequest:
-		if p := printOf(&e); p != "" && j.prints[from] != p {
+	case "ssh.kex", "tls.hello", event.HTTPRequest, event.Login:
+		if p := printOf(&e); p != "" && j.prints[from] != p && (e.Kind != event.Login || text(&e, "hassh") != "") {
 			if len(j.prints) >= 20_000 {
 				clear(j.prints)
 			}
@@ -202,7 +213,12 @@ func (j *Journal) Write(e event.Event) {
 // printOf is what a client can be told from others by, whatever its address.
 func printOf(e *event.Event) string {
 	if h := text(e, "hassh"); h != "" {
-		return "HASSH " + event.Cut(h, 64)
+		p := "HASSH " + event.Cut(h, 64)
+		if _, v, ok := strings.Cut(e.Client, "OpenSSH_"); ok { // which says more than the sum
+			v, _, _ = strings.Cut(v, " ")
+			p += " OpenSSH_" + event.Cut(v, 16)
+		}
+		return p
 	}
 	if h := text(e, "ja4"); h != "" {
 		return "JA4 " + event.Cut(h, 64)
@@ -291,6 +307,11 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 	if e.Kind == event.BaitTaken {
 		s.key("session " + e.Session)
 	}
+	if x, ok := taken.Of(e); ok {
+		x.Path, x.How, x.What, x.Mark = clip(x.Path), clip(x.How), clip(x.What), clip(x.Mark)
+		s.hauls = hauled(s.hauls, []Haul{{x, strings.Clone(e.Session), e.Time.UTC()}}, maxHauls)
+		s.size += len(x.Path) + 200
+	}
 	if e.Kind == event.Command && s.shaped < maxShapes {
 		x, f := Shape(e.Command), fnv.New64a()
 		_, _ = f.Write([]byte(x))
@@ -318,6 +339,28 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 	})
 	s.leaves(e)
 	j.calls(s, e)
+}
+
+// hauled adds what was taken to a list. Of one file, taken from one machine, the latest is told: it counts what was taken
+// before. When there are too many, the keys and passwords stay, and after those what is largest.
+func hauled(l, more []Haul, most int) []Haul {
+	l = slices.Clone(l)
+	for _, x := range more {
+		if i := slices.IndexFunc(l, func(y Haul) bool {
+			return y.Path == x.Path && y.Mark == x.Mark && slices.Equal(y.From[:min(1, len(y.From))], x.From[:min(1, len(x.From))])
+		}); i < 0 {
+			l = append(l, x)
+		} else if !x.Last.Before(l[i].Last) {
+			l[i] = x
+		}
+	}
+	slices.SortStableFunc(l, func(a, b Haul) int {
+		if a.Precious != b.Precious {
+			return map[bool]int{true: -1, false: 1}[a.Precious]
+		}
+		return cmp.Compare(b.Sent, a.Sent)
+	})
+	return l[:min(len(l), most)]
 }
 
 func first(a, b time.Time) time.Time {
@@ -371,9 +414,10 @@ func levelOf(e *event.Event, in, told bool) int {
 	switch {
 	case e.Kind == event.Login:
 		return Tried
-	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module":
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
 		return Acted
-	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed:
+	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed,
+		e.Kind == event.FileTaken && (in || e.Size >= 1<<20 || strings.HasPrefix(e.File, "database ")): // a forgotten file on a website is what everybody looks for
 		return Entered
 	}
 	return Probed
@@ -487,7 +531,7 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 			s.key("wallet " + m.Value)
 		case URL:
 			h := hostOf(m.Value)
-			if common(h) && !slices.Contains(coders, h) {
+			if common(h) && !slices.Contains(coders, h) && (!strings.HasPrefix(h, "s3.") || strings.Count(strings.TrimRight(m.Value, "/"), "/") < 4) {
 				return
 			}
 			s.key("url " + m.Value)
@@ -545,6 +589,9 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 	}
 }
 
+// shipped are clients that come with every system. That two have the same one says nothing about whether they are one.
+var shipped = regexp.MustCompile(`^(?:HASSH \w* OpenSSH_|JA4 |Mozilla/|curl/|Wget/|python-|Go-http-client/|SSH-2\.0-(?:OpenSSH_|PuTTY_))`)
+
 // known is what the party of a sitting is looked up by. What is not among s.keys changes as the sitting goes on.
 func (s *sitting) known() (keys []string) {
 	keys = slices.Clone(s.keys)
@@ -559,7 +606,14 @@ func (s *sitting) known() (keys []string) {
 	}
 	if len(what) > 2 || len(keys) == 0 && len(what) > 0 { // the same things with the same client
 		var items []string
-		if len(what) < 3 {
+		switch {
+		case shipped.MatchString(s.client): // then it has to be the very same things
+			for _, x := range s.steps {
+				items = append(items, x.Items...)
+			}
+			slices.Sort(items)
+			items = append(items, strconv.FormatUint(s.shapes, 16))
+		case len(what) < 3:
 			items = slices.Sorted(slices.Values(s.steps[0].Items))
 		}
 		slices.Sort(what) // several connections at once do them in any order
@@ -635,6 +689,7 @@ func (j *Journal) fold(s *sitting) {
 	}
 	p.show(s)
 	p.take(s.left, s.home, s.families, s.baits, s.tags)
+	p.hauls = hauled(p.hauls, s.hauls, 2*maxHauls)
 	j.weigh(p)
 }
 
@@ -740,6 +795,7 @@ func (j *Journal) merge(a, b *party) {
 	a.show(b.best)
 	a.last, a.level = last(a.last, b.last), max(a.level, b.level)
 	a.take(b.left, b.home, b.families, b.baits, b.tags)
+	a.hauls = hauled(a.hauls, b.hauls, 2*maxHauls)
 	delete(j.parties, b)
 	j.weight -= b.size
 	*b = party{into: a} // somebody may still point to it
@@ -757,7 +813,7 @@ func (j *Journal) weigh(p *party) {
 	for _, k := range p.keys {
 		n += 2*len(k) + 64
 	}
-	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits)
+	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits) + 300*len(p.hauls)
 	j.weight += n - p.size
 	p.size = n
 	if j.weight <= maxTold && len(j.parties) <= maxParties {

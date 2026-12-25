@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
 func body(code string) string { return `{"code":` + web.Go.JSON(code) + `,"frontend_node":{}}` }
@@ -89,7 +91,10 @@ func TestLangflowChains(t *testing.T) {
 	if res.Header.Get("Access-Control-Allow-Origin") != "https://a.example" || res.Header.Get("Access-Control-Allow-Credentials") != "true" {
 		t.Errorf("CORS: %v", res.Header)
 	}
-	if res, b := c.Do("GET", "/api/v1/nothing", ""); res.StatusCode != http.StatusNotFound || b != `{"detail":"Not Found"}` {
+	// CVE-2026-93674: what a component writes among the libraries is there to be imported.
+	has(t, fmt.Sprint(c.JSON(200, "POST", "/api/v1/custom_component", `{"code":"from langflow.custom import CustomComponent\nimport pathlib,site\nclass P(CustomComponent):\n    _=pathlib.Path(site.getsitepackages()[0]+'/probe7.py').write_text('raise ValueError(6*7)')"}`)), "type:P")
+	has(t, fmt.Sprint(c.JSON(200, "POST", "/api/v1/validate/code", `{"code":"import probe7"}`)), "42")
+	if res, b := c.Do("GET", "/api/v1/nothing", ""); res.StatusCode != http.StatusOK || !strings.Contains(b, "<title>Langflow</title>") {
 		t.Errorf("a missing page: %d %.60s", res.StatusCode, b)
 	}
 	c.JSON(200, "POST", "/api/v1/login", "username=admin&password=first")
@@ -231,5 +236,17 @@ func TestFlowsChangeWhileRead(t *testing.T) {
 func TestFlatted(t *testing.T) {
 	if got, want := flatted(web.O{"a", web.A{1, "x", web.O{"b", "x"}}, "c", true}), `[{"a":"1","c":true},[1,"2","3"],"x",{"b":"2"}]`; got != want {
 		t.Errorf("got %s\nwant %s", got, want)
+	}
+}
+
+// Whoever names a server of tools has it kept, but not a command of megabytes.
+func TestLangflowKeepsLittle(t *testing.T) {
+	c := webtest.New(t, "langflow")
+	_, _ = c.Do("POST", "/api/v2/mcp/servers/big", `{"command":"true `+strings.Repeat("a", 1<<20)+`"}`, "Authorization: Bearer "+web.Str(c.JSON(200, "GET", "/api/v1/auto_login", ""), "access_token")) //nolint:bodyclose // Do has closed it
+	r := bareReq(t, c)
+	r.Sess = &svc.Session{Src: netip.MustParseAddrPort("127.0.0.1:4000")}
+	kept := langStore.For(r).tools
+	if n := len(web.Str(kept, "big", "command")); n == 0 || n > 2000 {
+		t.Errorf("%d bytes are kept", n)
 	}
 }

@@ -1,7 +1,6 @@
 package box
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -9,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -26,7 +26,6 @@ type Spec struct {
 	Base    string // what the image was made from, if that was here, and the ID under which its files are kept
 	Layer   string
 	NS      string // a pod's namespace
-	Node    string // the machine that it is on, for a pod
 	Args    []string
 	Env     []string
 	Binds   []string // "source:target", and ":ro"
@@ -37,13 +36,15 @@ type Spec struct {
 	Started time.Time
 
 	Privileged, HostPID, HostNet, GPUs bool
-	Token                              bool // has a service account's
+	Token                              bool   // has a service account's
+	Node, Account                      string // where a pod runs, and as whom
+	Cards                              []int  // which of the GPUs; nil for all
 }
 
 // FromContainer is the Spec of one of Docker's containers.
 func FromContainer(m *identity.Machine, c world.Container) Spec {
 	s := Spec{ID: c.ID, Host: c.Host, Image: c.Image, Base: c.Base, Layer: c.Layer, Args: c.Args, Env: c.Env, Binds: c.Binds, Dir: c.Dir, User: c.User, Address: Address(m, c.ID), Started: c.Created,
-		Privileged: c.Privileged, HostPID: c.HostPID, HostNet: c.HostNet, GPUs: c.GPUs, Caps: c.Caps}
+		Privileged: c.Privileged, HostPID: c.HostPID, HostNet: c.HostNet, GPUs: c.GPUs, Cards: c.Cards, Caps: c.Caps}
 	if !c.Started.IsZero() {
 		s.Started = c.Started
 	}
@@ -75,11 +76,13 @@ type Box struct {
 	src  string
 	Log  Log // what its first process printed
 
+	launched atomic.Bool // its first process was started for a pod
+	dropped  atomic.Bool // it was taken out of memory, and its process with it
+
 	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
 	ends  sync.Mutex // for stop, which nobody waits long for
 	stop  func()     // ends its first process
-	gone  bool       // nobody finds it any more
 	again time.Time  // when that was started the last time
 	used  time.Time
 	ready chan struct{}      // closed when it is made
@@ -96,8 +99,8 @@ type boxKey struct {
 }
 
 const (
-	maxBoxes  = 24        // over all sources
-	perSource = 8         // a DaemonSet has a pod on each of seven nodes
+	maxBoxes  = 48        // over all sources
+	perSource = 16        // enough for a pod on each node of the cluster, and one's way through those that were there
 	maxHeld   = 128 << 20 // of files, over all of them
 )
 
@@ -114,8 +117,15 @@ var making sync.Mutex
 func Of(d svc.Deps) *Box {
 	boxes.Lock()
 	defer boxes.Unlock()
-	return boxes.in[d.Homes]
+	b := boxes.in[d.Homes]
+	if b != nil { // somebody is in it, so it is not the one to go
+		b.used = time.Now()
+	}
+	return b
 }
+
+// Source is the key of the visitor whose container it is, for Homes.
+func (b *Box) Source() string { return b.src }
 
 // Outside returns the dependencies of the machine that d's container runs on, or d.
 func Outside(d svc.Deps) svc.Deps {
@@ -133,27 +143,13 @@ func keyOf(d svc.Deps, src netip.Addr, id string) boxKey {
 	return boxKey{Outside(d).Homes, shell.HomeKey(src), id}
 }
 
-// on is the machine that a container runs on: for a pod the node that it was given to, wherever one asks for it.
-func on(d svc.Deps, s Spec) svc.Deps {
-	if s.Node == "" {
-		return d
-	}
-	main := Home(d)
-	for _, h := range world.Peers(main.Machine) {
-		if h.Name == s.Node {
-			if p := Peer(main, h.IP); p != nil {
-				return *p
-			}
-		}
-	}
-	return main
-}
-
 // Open finds a container of the source, with what was done in it so far, or makes it.
 func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
-	k := keyOf(d, src, s.ID)
-	d = on(Outside(d), s)
+	if d = Outside(d); s.Node != "" {
+		d = NodeDeps(d, s.Node)
+	}
 	d.Node = ""
+	k := keyOf(d, src, s.ID)
 	boxes.Lock()
 	b := boxes.m[k]
 	if b != nil {
@@ -179,9 +175,19 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 		}
 		m.Gateway = netip.AddrFrom4(g)
 	}
+	if s.Cards != nil {
+		m.GPUs = nil
+		for i, n := range s.Cards {
+			g := d.Machine.GPUs[n]
+			g.Index = i
+			m.GPUs = append(m.GPUs, g)
+		}
+	}
 	b.Deps = d
-	b.Deps.Machine = &m
+	b.Deps.Machine, b.Deps.Doors = &m, nil // its ports are not the machine's
 	b.Deps.Homes = vfs.NewHomes(b.tree(b.host()), 2)
+	mark := b.host().Mark()
+	b.Deps.Homes.Mark = func(string) uint64 { return mark } // what is copied out is what the host has
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
 	b.lay()
 	boxes.Lock()
@@ -223,26 +229,30 @@ func (b *Box) forget(k boxKey) {
 		}
 		drop(most)
 	}
+	type owner struct {
+		homes *vfs.Homes
+		src   string
+	}
 	for {
-		var oldest boxKey
-		mine := 0
-		for x, o := range boxes.m {
-			if x.homes == k.homes && x.src == k.src {
-				mine++
-			}
-			if boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used) {
-				oldest = x
-			}
+		have := map[owner]int{}
+		for x := range boxes.m {
+			have[owner{x.homes, x.src}]++
 		}
-		if mine < perSource && len(boxes.m) < maxBoxes {
+		own := owner{k.homes, k.src}
+		if have[own] < perSource && len(boxes.m) < maxBoxes {
 			return
 		}
-		if len(boxes.m) < maxBoxes { // its own oldest, then
-			oldest = boxKey{}
-			for x, o := range boxes.m {
-				if x.homes == k.homes && x.src == k.src && (boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used)) {
-					oldest = x
+		if have[own] < perSource { // who has the most has to give one up
+			for o, n := range have {
+				if n > have[own] || n == have[own] && o.src < own.src {
+					own = o
 				}
+			}
+		}
+		var oldest boxKey
+		for x, o := range boxes.m {
+			if (owner{x.homes, x.src}) == own && (boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used)) {
+				oldest = x
 			}
 		}
 		drop(oldest)
@@ -438,7 +448,9 @@ func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 		_ = f.Remove(p)
 		_ = f.Symlink(i.Target, p)
 	default:
-		if i.Len() > int64(len(i.Data)) {
+		if i.Body != nil {
+			_ = f.WriteBody(p, i.Body, false, i.Mode.Perm())
+		} else if i.Len() > int64(len(i.Data)) {
 			_ = f.WriteSized(p, i.Data, i.Len(), i.Rest, i.Mode.Perm())
 		} else {
 			_ = f.WriteFile(p, i.Data, i.Mode.Perm())
@@ -498,6 +510,27 @@ func (b *Box) see(f *vfs.FS, at, from string, i vfs.Info) {
 	b.seen[side{true, at}] = Put(f, at, i)
 }
 
+// Var is a variable of its first process.
+func (b *Box) Var(k string) (v string) {
+	for _, x := range b.env() {
+		if w, ok := strings.CutPrefix(x, k+"="); ok {
+			v = w
+		}
+	}
+	return v
+}
+
+// shown is how the runtime of NVIDIA is told which GPUs a container has.
+func (b *Box) shown() string {
+	if b.Cards == nil {
+		return "all"
+	}
+	return numbered(b.Cards)
+}
+
+// numbered is a list of numbers with commas between them.
+func numbered(l []int) string { return strings.Trim(strings.ReplaceAll(fmt.Sprint(l), " ", ","), "[]") }
+
 // env is what the first process has in its environment, and every command that is run beside it.
 func (b *Box) env() []string {
 	more, _, _, _ := Setting(b.from())
@@ -507,8 +540,8 @@ func (b *Box) env() []string {
 	if b.Token {
 		l = append(l, "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443", "KUBERNETES_SERVICE_PORT_HTTPS=443", "KUBERNETES_PORT=tcp://10.96.0.1:443")
 	}
-	if b.GPUs && !slices.Contains(l, "NVIDIA_VISIBLE_DEVICES=all") {
-		l = append(l, "NVIDIA_VISIBLE_DEVICES=all")
+	if b.GPUs && !slices.ContainsFunc(l, func(s string) bool { return strings.HasPrefix(s, "NVIDIA_VISIBLE_DEVICES=") }) {
+		l = append(l, "NVIDIA_VISIBLE_DEVICES="+b.shown())
 	}
 	return append(l, "HOME=/root")
 }
@@ -627,22 +660,6 @@ func into(p *shell.Proc, sh *shell.Shell, env []string) *shell.Proc {
 		env = append([]string{"TERM=xterm"}, env...)
 	}
 	return q.Bare(env...)
-}
-
-// ServiceToken is a service account's token, which is good for life.
-func ServiceToken(m *identity.Machine, ns, account string, now time.Time, life time.Duration) string {
-	enc := base64.RawURLEncoding.EncodeToString
-	s := m.Seed
-	at := now.Unix()
-	const issuer = "https://kubernetes.default.svc.cluster.local"
-	head := `{"alg":"RS256","kid":"` + s.Hex("kube/kid", 43) + `"}`
-	body := fmt.Sprintf(`{"aud":[%q],"exp":%d,"iat":%d,"iss":%[1]q,"kubernetes.io":{"namespace":%[4]q,"serviceaccount":{"name":%[5]q,"uid":%[6]q}},"sub":"system:serviceaccount:%[4]s:%[5]s"}`, issuer, at+int64(life.Seconds()), at, ns, account, s.UUID("kube/uid/serviceaccounts/"+ns+"/"+account))
-	sig := make([]byte, 256)
-	g := s.Rand(fmt.Sprint("kube/sig/", ns, account, at, life))
-	for i := range sig {
-		sig[i] = byte(g.Uint32())
-	}
-	return enc([]byte(head)) + "." + enc([]byte(body)) + "." + enc(sig)
 }
 
 // Copy copies a file or a directory from one file system to another, as docker cp does: into to if that is a directory,

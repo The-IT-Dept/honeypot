@@ -10,6 +10,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -86,7 +87,7 @@ func (s *site) welcomes(port uint16) bool {
 // appFront reports whether the site's own program has a page at the bare address.
 func (s *site) appFront(port uint16) bool {
 	st := s.m.Story
-	return st.AllBait() || st.HasOn("nextjs", port) || st.HasOn("vite", port)
+	return st.AllBait() || s.only != "" || st.HasOn("nextjs", port) || st.HasOn("vite", port)
 }
 
 // routes are what Caddy hands on, in the order of the programs.
@@ -98,7 +99,7 @@ func (s *site) routes(port uint16) []world.Route {
 		k := key{program, ""}
 		if program == world.PHP {
 			k.script = "/public/index.php"
-			if s.m.Story.HasOn("wordpress", port) || s.m.Story.HasOn("thinkphp", port) {
+			if s.m.Story.HasOn("thinkphp", port) || slices.ContainsFunc(s.m.Story.Products(port), story.OwnsSite) {
 				k.script = "/index.php"
 			}
 		}
@@ -137,7 +138,7 @@ func (s *site) routes(port uint16) []world.Route {
 			}
 			for f := range s.scripts(p) {
 				if strings.HasPrefix(f, "/wp-") || slices.ContainsFunc(s.on(port), func(x *product) bool {
-					return x.exact[f] != nil || slices.Contains(x.seen(), f) || world.RunsOn(s.m, x.name, port) == world.PHP && s.script(x, f)
+					return x.exact[f] != nil || x.under[path.Dir(f)+"/"] != nil || slices.Contains(x.seen(), f) || world.RunsOn(s.m, x.name, port) == world.PHP && s.script(x, f)
 				}) {
 					continue
 				}
@@ -219,6 +220,9 @@ func (s *site) write(p *product) map[string]string {
 			l[wpAddons+"essential_adons_elementor.php"] = "<?php\n/**\n * Plugin Name: Essential Addons for Elementor\n * Plugin URI: https://essential-addons.com/\n * Author: WPDeveloper\n * Version: " + v + "\n * Text Domain: essential-addons-for-elementor-lite\n */\n\nif (!defined('ABSPATH')) {\n    exit;\n}\n"
 			l[wpElementor+"elementor.php"] = "<?php\n/**\n * Plugin Name: Elementor\n * Plugin URI: https://elementor.com/\n * Version: " + elementorVer + "\n * Text Domain: elementor\n */\n\nif ( ! defined( 'ABSPATH' ) ) {\n\texit;\n}\n"
 		}
+		for _, p := range s.plugins() {
+			l["/wp-content/"+p.main] = p.header()
+		}
 		for _, d := range []string{"/wp-content/index.php", "/wp-content/plugins/index.php", "/wp-content/themes/index.php"} {
 			l[d] = "<?php\n// Silence is golden.\n"
 		}
@@ -233,6 +237,15 @@ func (s *site) write(p *product) map[string]string {
 				l["/public/index.php"] = s.repo().work["public/index.php"]
 			}
 		}
+	case "drupal":
+		l["/index.php"] = "<?php\n\n/**\n * @file\n * The PHP page that serves all page requests on a Drupal installation.\n */\n\ndefine('DRUPAL_ROOT', getcwd());\n\nrequire_once DRUPAL_ROOT . '/includes/bootstrap.inc';\ndrupal_bootstrap(DRUPAL_BOOTSTRAP_FULL);\nmenu_execute_active_handler();\n"
+		l["/sites/default/settings.php"] = s.k.settings()
+	case "joomla":
+		l["/index.php"] = "<?php\n/**\n * @package    Joomla.Site\n */\n\ndefine('_JEXEC', 1);\n\nrequire_once __DIR__ . '/includes/app.php';\n"
+		l["/administrator/index.php"] = "<?php\n/**\n * @package    Joomla.Administrator\n */\n\ndefine('_JEXEC', 1);\n\nrequire_once __DIR__ . '/includes/app.php';\n"
+		l["/configuration.php"] = s.configuration()
+	case "craft":
+		l["/index.php"] = "<?php\n/**\n * Craft web bootstrap file\n */\n\nrequire dirname(__DIR__) . '/bootstrap.php';\n\n/** @var craft\\web\\Application $app */\n$app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/web.php';\n$app->run();\n"
 	case "phpunit":
 		l[unitPath] = "<?php\n/*\n * This file is part of PHPUnit.\n *\n * (c) Sebastian Bergmann <sebastian@phpunit.de>\n *\n * For the full copyright and license information, please view the LICENSE\n * file that was distributed with this source code.\n */\n\neval('?>' . \\file_get_contents('php://input'));\n"
 	case "thinkphp":
@@ -292,7 +305,6 @@ func (s *site) inRoot(second bool) map[string]world.SiteFile {
 		if p.name == "wordpress" && s.k.wordpress {
 			dir := "/wp-content/themes/" + s.theme()
 			out[dir+"/style.css"] = world.SiteFile{Body: []byte(s.sheet()), At: at}
-			out[wpManager+"readme.txt"] = world.SiteFile{Body: []byte(managerReadme), At: at}
 			for f, text := range s.addonFiles() {
 				out[f] = world.SiteFile{Body: []byte(text), At: at}
 			}

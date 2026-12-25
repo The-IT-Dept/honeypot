@@ -1,0 +1,7 @@
+query one from 127.0.0.1 same
+sent 320
+x1 x2 x3 x4 x5 320
+ready: 0
+ready: 1 1
+=> 0
+--

@@ -5,7 +5,6 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"fmt"
-	"html"
 	"maps"
 	"net/http"
 	"net/url"
@@ -14,11 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
-	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/services/web/phpinfo"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -37,15 +37,15 @@ type secrets struct {
 func init() {
 	bait.Register(func(m *identity.Machine) []bait.Item {
 		k := secretsOf(m)
-		return []bait.Item{{Name: "OpenAI key", Value: k.openAI}, {Name: "Anthropic key", Value: k.anthropic}, {Name: "model gateway key", Value: k.gateway}, {Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}}
+		return []bait.Item{{Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}, {Name: "ownCloud password", Value: k.cloudAdmin(m)}}
 	})
 }
 
 func secretsOf(m *identity.Machine) secrets {
 	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
 	s, st := world.Staff(m), m.Story
-	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: "sk-proj-" + t("openai", 48),
-		anthropic: "sk-ant-api03-" + t("anthropic", 93), gateway: "sk-" + t("gateway", 32), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
+	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring", "ofbiz", "teamcity", "struts"}, st.Has), Secrets: world.Bait(m), openAI: world.OpenAIKey(m),
+		anthropic: world.AnthropicKey(m), gateway: world.GatewayKey(m), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
 	key := make([]byte, 32) // as many random bytes as the cipher takes
 	r := m.Seed.Rand("web/appkey")
 	for i := range key {
@@ -54,6 +54,12 @@ func secretsOf(m *identity.Machine) secrets {
 	k.appKey = "base64:" + base64.StdEncoding.EncodeToString(key)
 	if k.wordpress {
 		k.dirs = append(k.dirs, root+"/wp-content/plugins", root+"/wp-content/themes", root+"/wp-content/uploads")
+	}
+	if st.Has("drupal") {
+		k.dirs = append(k.dirs, root+"/sites/default/files")
+	}
+	if st.Has("joomla") {
+		k.dirs = append(k.dirs, root+"/images", root+"/templates/cassiopeia", root+"/tmp")
 	}
 	if k.laravel {
 		k.dirs = append(k.dirs, root+"/storage/logs")
@@ -66,7 +72,7 @@ func deployed(m *identity.Machine) time.Time {
 	return m.Boot.Add(time.Duration(26*3600+m.Seed.Int("web/deployed", 9*24*3600)) * time.Second).Truncate(time.Second)
 }
 
-func bucket(m *identity.Machine) string { return m.Story.Name(story.Bucket, "models") }
+func bucket(m *identity.Machine) string { return world.ModelBucket(m) }
 
 // gateway is what the settings of the model's API begin with.
 func gateway(m *identity.Machine) string {
@@ -97,23 +103,6 @@ func env(m *identity.Machine, k secrets, stage string) string {
 	}
 	m.Seed.Rand("web/env").Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
 	return head + "APP_URL=https://" + m.FQDN() + "\n\n" + strings.Join(blocks, say(m, "\n|\n|"))
-}
-
-func mcp(m *identity.Machine, k secrets) string {
-	return fmt.Sprintf(`{
-  "mcpServers": {
-    "cluster": {
-      "type": "http",
-      "url": "http://%s:8000/mcp",
-      "headers": { "Authorization": "Bearer %s" }
-    },
-    "postgres": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://%s:%s@%s:5432/%[3]s"]
-    }
-  }
-}
-`, m.PrivateIP, k.gateway, world.AppDB(m), k.DBPassword, m.PrivateIP)
 }
 
 // often are those of the files below that scanners ask every name for.
@@ -180,7 +169,7 @@ func (s *site) bait() map[string]*file {
 	left("docker", fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", d, base64.StdEncoding.EncodeToString([]byte("ci:"+k.Registry))), 1, "/.docker/config.json", "/.dockercfg")
 	left("kube", world.KubeConfig(m, "kubernetes-admin"), 1, "/.kube/config", "/kubeconfig")
 	left("hf", k.HF, 1, "/.cache/huggingface/token")
-	left("mcp", mcp(m, k), 2, "/.mcp.json", "/mcp.json", "/.cursor/mcp.json", "/.claude/mcp.json", "/.vscode/mcp.json", "/.windsurf/mcp.json", "/.amazonq/mcp.json", "/.mcp/config.json", "/mcp_config.json", "/.well-known/mcp.json")
+	left("mcp", world.MCPJSON(world.MCPServers(m)[:3]), 2, "/.mcp.json", "/mcp.json", "/.cursor/mcp.json", "/.claude/mcp.json", "/.vscode/mcp.json", "/.windsurf/mcp.json", "/.amazonq/mcp.json", "/.mcp/config.json", "/mcp_config.json", "/.well-known/mcp.json")
 	left("claude", fmt.Sprintf("{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"%s\"\n  },\n  \"permissions\": {\n    \"allow\": [\"Bash(kubectl get:*)\", \"Bash(ssh %s:*)\", \"Bash(docker logs:*)\"]\n  }\n}\n", k.anthropic, world.Peers(m)[7].Name), 1, "/.claude/settings.json", "/.claude/settings.local.json")
 	left("sftp", fmt.Sprintf("{\n    \"name\": \"%s\",\n    \"host\": \"%s\",\n    \"protocol\": \"sftp\",\n    \"port\": 22,\n    \"username\": \"%s\",\n    \"password\": \"%s\",\n    \"remotePath\": \"/var/www/html\",\n    \"uploadOnSave\": true\n}\n", m.Hostname, m.PrivateIP, k.bot, k.Registry), 1, "/.vscode/sftp.json", "/sftp-config.json")
 	place = here
@@ -219,6 +208,18 @@ func (s *site) bait() map[string]*file {
 			if p != "README.md" && p != "public/index.php" {
 				put(b, "/"+p)
 			}
+		}
+	}
+	if m.Story.AllBait() || m.Seed.Int("web/svn", 3) == 0 && !slices.Contains(kinds, "repository") { // nobody has both
+		place = main
+		work := map[string]string{".env": prod}
+		for p, b := range s.repo().work {
+			if p != ".gitignore" && p != ".gitlab-ci.yml" {
+				work[p] = b
+			}
+		}
+		for p, b := range s.workingCopy(work, at) {
+			put(string(b), "/.svn/"+p)
 		}
 	}
 	if place = leakedOn(s.m, kinds, "archives"); place != 0 {
@@ -265,58 +266,19 @@ func metadata(m *identity.Machine, target string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	role := "gpu-node-" + strings.SplitN(m.Hostname, "-", 2)[0]
-	switch p := strings.TrimSuffix(u.Path, "/"); {
-	case strings.HasSuffix(p, "serviceaccount/token"):
+	if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "serviceaccount/token") {
 		part := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 		return part(`{"alg":"RS256","kid":"`+world.Token(m.Seed, "web/kid", letters, 43)+`"}`) + "." + part(`{"iss":"https://kubernetes.default.svc.cluster.local","sub":"system:serviceaccount:inference:default"}`) + "." + world.Token(m.Seed, "web/satoken", letters+"-_", 342), true
-	case !m.Story.AllBait(): // the server stands in a rack, not in a cloud
-		return "", false
-	case u.Hostname() == "metadata.google.internal" && strings.HasSuffix(p, "/token"):
-		return `{"access_token":"ya29.c.` + world.Token(m.Seed, "web/gcp", letters+"-_", 180) + `","expires_in":3417,"token_type":"Bearer"}`, true
-	case u.Hostname() != "169.254.169.254" && u.Hostname() != "metadata.google.internal":
-		return "", false
-	case p == "" || p == "/latest":
-		return "latest", true
-	case p == "/latest/meta-data":
-		return "ami-id\nhostname\niam/\ninstance-id\ninstance-type\nlocal-ipv4\npublic-ipv4", true
-	case p == "/latest/meta-data/iam" || p == "/latest/meta-data/iam/security-credentials":
-		return role, true
-	case p == "/latest/meta-data/iam/security-credentials/"+role:
-		now := time.Now().UTC().Truncate(time.Hour)
-		return fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : \"%s\",\n  \"Type\" : \"AWS-HMAC\",\n  \"AccessKeyId\" : \"ASIA%s\",\n  \"SecretAccessKey\" : \"%s\",\n  \"Token\" : \"%s\",\n  \"Expiration\" : \"%s\"\n}",
-			now.Format(time.RFC3339), world.Token(m.Seed, "aws/role", "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16), world.Token(m.Seed, "aws/role/secret", letters+"+/", 40), world.Token(m.Seed, "web/session", letters+"+/", 356), now.Add(6*time.Hour).Format(time.RFC3339)), true
-	case p == "/latest/meta-data/hostname":
-		return m.FQDN(), true
-	case p == "/latest/meta-data/local-ipv4":
-		return m.PrivateIP.String(), true
-	case p == "/latest/meta-data/public-ipv4" && m.PublicIP.IsValid():
-		return m.PublicIP.String(), true
-	case p == "/latest/meta-data/instance-id":
-		return "i-0" + m.Seed.Hex("aws/instance", 16), true
 	}
-	return "", false
+	if h := u.Hostname(); h != "169.254.169.254" && h != "metadata.google.internal" {
+		return "", false
+	}
+	a, ok := accounts.Metadata(m, time.Now(), u.Hostname(), &http.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Metadata-Flavor": {"Google"}}})
+	return string(a.Body), ok && a.Code == http.StatusOK
 }
 
-// phpinfo is the page scanners look for, with an environment worth stealing.
-func phpinfo(m *identity.Machine, k secrets, software string, r *http.Request) string {
-	var b strings.Builder
-	b.WriteString("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"DTD/xhtml1-transitional.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\n<style type=\"text/css\">\nbody {background-color: #fff; color: #222; font-family: sans-serif;}\npre {margin: 0; font-family: monospace;}\na:link {color: #009; text-decoration: none; background-color: #fff;}\na:hover {text-decoration: underline;}\ntable {border-collapse: collapse; border: 0; width: 934px; box-shadow: 1px 2px 3px rgba(0, 0, 0, 0.2);}\n.center {text-align: center;}\n.center table {margin: 1em auto; text-align: left;}\ntd, th {border: 1px solid #666; font-size: 75%; vertical-align: baseline; padding: 4px 5px;}\nth {position: sticky; top: 0; background: inherit;}\nh1 {font-size: 150%;}\nh2 {font-size: 125%;}\n.p {text-align: left;}\n.e {background-color: #ccf; width: 300px; font-weight: bold;}\n.h {background-color: #99c; font-weight: bold;}\n.v {background-color: #ddd; max-width: 300px; overflow-x: auto; word-wrap: break-word;}\n.v i {color: #999;}\nimg {float: right; border: 0;}\nhr {width: 934px; background-color: #ccc; border: 0; height: 1px;}\n</style>\n<title>PHP " + phpVersion + " - phpinfo()</title><meta name=\"ROBOTS\" content=\"NOINDEX,NOFOLLOW,NOARCHIVE\" /></head>\n<body><div class=\"center\">\n<table>\n<tr class=\"h\"><td>\n<h1 class=\"p\">PHP Version " + phpVersion + "</h1>\n</td></tr>\n</table>\n")
-	table := func(title string, rows ...string) {
-		if title != "" {
-			b.WriteString("<h2><a name=\"module_" + strings.ToLower(title) + "\">" + title + "</a></h2>\n")
-		}
-		b.WriteString("<table>\n")
-		for i := 0; i+1 < len(rows); i += 2 {
-			b.WriteString("<tr><td class=\"e\">" + html.EscapeString(rows[i]) + " </td><td class=\"v\">" + html.EscapeString(rows[i+1]) + " </td></tr>\n")
-		}
-		b.WriteString("</table>\n")
-	}
-	table("", "System", "Linux "+m.Hostname+" "+m.Versions.Kernel+" "+world.KernelBuild+" x86_64", "Build Date", "Jul 14 2026 18:30:55", "Build System", "Linux", "Server API", "FPM/FastCGI", "Virtual Directory Support", "disabled",
-		"Configuration File (php.ini) Path", "/etc/php/8.3/fpm", "Loaded Configuration File", "/etc/php/8.3/fpm/php.ini", "Scan this dir for additional .ini files", "/etc/php/8.3/fpm/conf.d", "PHP API", "20230831", "PHP Extension", "20230831", "Zend Extension", "420230831",
-		"Debug Build", "no", "Thread Safety", "disabled", "Registered PHP Streams", "https, ftps, compress.zlib, php, file, glob, data, http, ftp, phar", "Registered Stream Socket Transports", "tcp, udp, unix, udg, ssl, tls, tlsv1.0, tlsv1.1, tlsv1.2, tlsv1.3")
-	table("Core", "PHP Version", phpVersion, "allow_url_fopen", "On", "allow_url_include", "On", "disable_functions", "no value", "display_errors", "Off", "expose_php", "Off", "file_uploads", "On", "max_execution_time", "30", "memory_limit", "128M", "open_basedir", "no value", "post_max_size", "8M", "upload_max_filesize", "2M", "upload_tmp_dir", "no value")
-	b.WriteString("<h1>PHP Variables</h1>\n")
+// phpInfo is the page scanners look for, with an environment worth stealing.
+func phpInfo(m *identity.Machine, k secrets, software string, r *http.Request) string {
 	sess := httpx.Conn(r).Sess
 	rows := []string{"$_SERVER['USER']", "www-data", "$_SERVER['HOME']", "/var/www", "$_SERVER['SCRIPT_NAME']", r.URL.Path, "$_SERVER['REQUEST_URI']", r.RequestURI, "$_SERVER['DOCUMENT_ROOT']", root, "$_SERVER['SERVER_SOFTWARE']", software,
 		"$_SERVER['REMOTE_ADDR']", sess.Src.Addr().String(), "$_SERVER['SERVER_ADDR']", m.PrivateIP.String(), "$_SERVER['SERVER_NAME']", m.Hostname}
@@ -333,9 +295,7 @@ func phpinfo(m *identity.Machine, k secrets, software string, r *http.Request) s
 	for _, n := range names {
 		rows = append(rows, "$_SERVER['HTTP_"+strings.ToUpper(strings.ReplaceAll(n, "-", "_"))+"']", r.Header.Get(n))
 	}
-	table("", rows...)
-	b.WriteString("</div></body></html>")
-	return b.String()
+	return phpinfo.Page(phpVersion, "Linux "+m.Hostname+" "+m.Versions.Kernel+" "+world.KernelBuild+" x86_64", "FPM/FastCGI", "/etc/php/8.3/fpm", rows)
 }
 
 // wpConfig is the settings of the blog.

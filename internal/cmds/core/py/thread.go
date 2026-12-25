@@ -69,6 +69,7 @@ type Interp struct {
 	csv         *Dict // of its dialects
 	csvMost     int64
 	gone        bool    // by os._exit or exec, so nothing more happens
+	quit        *exit   // the os._exit of a thread that is not the first
 	sweeping    *Thread // the one that is in sweep
 	watching    bool    // something of what has been made is watched
 	ast         map[string]*astClass
@@ -201,6 +202,9 @@ func (t *Thread) stopped() {
 	in := t.in
 	if budget.Rest(in.os.Ctx) == nil {
 		return
+	}
+	if in.quit != nil {
+		panic(in.quit)
 	}
 	if in.ending {
 		panic(&exit{status: 130})

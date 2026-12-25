@@ -10,7 +10,11 @@ import (
 
 // The small devices that worms look for. Whoever has a command for one is root on it.
 
-func (q *req) root(cmd string) string { out, _ := q.runAs("root", cmd); return out }
+func (q *req) root(cmd string) string {
+	q.dir = "/"
+	out, _ := q.runAs("root", cmd)
+	return out
+}
 
 // tricky reports whether a value holds more than the address a page asks for.
 func tricky(v string) bool { return strings.ContainsAny(v, "`;|&$\n") }

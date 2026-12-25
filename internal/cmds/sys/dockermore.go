@@ -421,12 +421,12 @@ func dockerOne(ctx context.Context, p *shell.Proc, cmd string, args []string) in
 	case "export":
 		b.Sync(false)
 		if o.get("o", "") == "" && !p.IsTTY(1) {
-			_ = box.Archive(ctx, p.Stdout, b.FS(), "/", "")
+			_ = b.Export(ctx, p.Stdout, func(f *vfs.File, off, n int64) { shell.Reads(ctx, f, off, n) })
 			return 0
 		}
 		t := budget.NewText(ctx, 40<<20, nil)
 		if o.get("o", "") != "" {
-			_ = box.Archive(ctx, t, b.FS(), "/", "")
+			_ = b.Export(ctx, t, nil)
 		}
 		return dockerOut(p, o, []byte(t.String()), "export")
 	case "attach":

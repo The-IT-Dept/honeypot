@@ -106,3 +106,27 @@ func (o *Overlay) now(p string, n *Node) *Node {
 	}
 	return &c
 }
+
+// Derive has a file that the machine writes itself say what f makes of what it would say for everybody: a log in which
+// the visitor is too. A file that somebody has changed since is left alone. f must not use the overlay.
+func (o *Overlay) Derive(p string, f func(was []byte) []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	base, n := o.base.nodes[p], o.get(p)
+	if base == nil || n == nil || n.Gen == nil && n != base && !n.derived {
+		return
+	}
+	c := *n
+	c.derived, c.Data, c.Size = true, nil, Measured
+	c.Gen = func(now time.Time) []byte {
+		if base.Gen != nil {
+			return f(base.Gen(now))
+		}
+		return f(base.Data)
+	}
+	if base.Again != nil {
+		c.Again = func(boot, now time.Time) []byte { return f(base.Again(boot, now)) }
+	}
+	x := o.own(p)
+	x.n = &c
+}

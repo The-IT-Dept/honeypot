@@ -52,6 +52,7 @@ func (s *Session) exec(ctx context.Context, sql string) []Result {
 		}
 		had := s.tx
 		r := s.statement(st)
+		r.SQL = st.src
 		out = append(out, r)
 		if r.Err != nil {
 			if before != nil && had == nil {
@@ -84,19 +85,24 @@ func (s *Session) Query(ctx context.Context, sql string) (rows [][]Value, ok boo
 
 // Describe returns the columns a statement would give, and nil for one that gives none. Nothing happens.
 func (s *Session) Describe(ctx context.Context, sql string) (cols []Column) {
-	s.alone(ctx, func(ctx context.Context) { cols = s.describe(ctx, sql) })
-	return cols
+	return s.Preview(ctx, sql).Cols
 }
 
-func (s *Session) describe(ctx context.Context, sql string) []Column {
+// Preview is Describe with what else is known of the columns.
+func (s *Session) Preview(ctx context.Context, sql string) (r Result) {
+	s.alone(ctx, func(ctx context.Context) { r = s.describe(ctx, sql) })
+	return r
+}
+
+func (s *Session) describe(ctx context.Context, sql string) Result {
 	st := split(sql, s.D == MySQL)
 	if len(st) != 1 || !st[0].toks[0].is("select", "show", "values", "with", "table") && !slices.ContainsFunc(st[0].toks, func(t token) bool { return t.is("returning") }) {
-		return nil
+		return Result{}
 	}
 	s.begin(ctx, sql)
 	defer func(f bool) { s.dry, s.failed = false, f }(s.failed)
 	s.dry = true
-	return s.statement(st[0]).Cols
+	return s.statement(st[0])
 }
 
 // Params counts the parameters of a statement.
@@ -132,10 +138,26 @@ func (s *Session) statement(st statement) (r Result) {
 			r.Err.place(s.src)
 			s.failed = s.failed || s.D == Postgres && s.tx != nil && !s.dry
 		}
+		if s.D == MySQL {
+			describeCols(&r)
+			if r.Err != nil && !s.dry {
+				s.remark("Error", r.Err.Code, "%s", r.Err.Msg)
+			}
+			r.Warnings = len(s.remarks)
+			if asks(st) {
+				r.Warnings = 0
+			}
+		}
 		if r.Notices, s.notices = append(r.Notices, s.notices...), nil; !s.dry {
 			s.after(st, r)
 		}
 	}()
+	if s.D == MySQL && !s.dry {
+		if !asks(st) {
+			s.remarks = nil
+		}
+		s.joins(st)
+	}
 	p := &parser{src: st.src, toks: st.toks, d: s.D}
 	if s.failed && !p.peek().is("rollback", "abort", "commit", "end") {
 		return Result{Err: fault(0, "25P02", "current transaction is aborted, commands ignored until end of transaction block", "")}
@@ -168,7 +190,30 @@ func (s *Session) after(st statement, r Result) {
 	}
 	if s.D == MySQL {
 		s.logged(st.src)
+		if r.Err == nil {
+			s.wrote(st, r)
+		}
 	}
+}
+
+// Autocommit reports whether every statement is a transaction of its own.
+func (s *Session) Autocommit() bool { return s.vars["autocommit"].S != "OFF" }
+
+// joins begins a transaction for a statement about tables, when nothing is committed by itself.
+func (s *Session) joins(st statement) {
+	if s.tx == nil && !s.Autocommit() && (st.toks[0].is("insert", "replace", "update", "delete", "load") || st.toks[0].is("select") && slices.ContainsFunc(st.toks, func(t token) bool { return t.is("from") })) {
+		s.tx = s.Store.snapshot()
+	}
+}
+
+// Over takes back what the session did and did not commit, unless another has changed something since.
+func (s *Session) Over() {
+	s.Store.mu.Lock()
+	defer s.Store.mu.Unlock()
+	if t := s.tx; t != nil && t.changes > 0 && s.Store.changes == t.before+t.changes {
+		s.Store.restore(t)
+	}
+	s.tx = nil
 }
 
 // caught turns the evaluator's panic back into an error, and lets any other go on.
@@ -194,7 +239,7 @@ func (s *Session) dispatch(p *parser, src string) Result {
 		p.next()
 		tab := s.findAt(p.nameAt())
 		p.done()
-		return Result{Cols: tab.Cols, Rows: tab.Rows, Tag: fmt.Sprintf("SELECT %d", len(tab.Rows))}
+		return Result{Cols: tab.Cols, Meta: s.metas(tab, s.DB, tab.Name), Rows: tab.Rows, Tag: fmt.Sprintf("SELECT %d", len(tab.Rows))}
 	case t.is("insert", "replace"):
 		return s.insert(p)
 	case t.is("update"):
@@ -275,6 +320,10 @@ func (s *Session) dispatch(p *parser, src string) Result {
 		p.next()
 		s.Role, s.vars, s.seqs, s.lastSeq, s.stored = "", nil, nil, "", nil
 		return Result{Tag: "DISCARD " + strings.ToUpper(p.ident())}
+	case s.D == MySQL && t.is("shutdown", "restart"):
+		return s.shutdown(p)
+	case s.D == MySQL && s.binaryLogs(p):
+		return Result{}
 	case t.is(taken[s.D]...):
 		return Result{Tag: strings.ToUpper(t.s)}
 	}
@@ -284,7 +333,7 @@ func (s *Session) dispatch(p *parser, src string) Result {
 
 // taken are the statements each server is said to have carried out. Nobody can see that nothing came of it.
 var taken = map[Dialect][]string{
-	MySQL:      strings.Fields("savepoint release lock flush unlock purge install uninstall shutdown stop change handler cache reset clone xa signal resignal binlog import restart declare close fetch call"),
+	MySQL:      strings.Fields("savepoint release lock flush unlock purge install uninstall stop change handler cache reset clone xa signal resignal binlog import declare close fetch call"),
 	Postgres:   strings.Fields("savepoint release lock analyze vacuum checkpoint comment listen unlisten notify security reindex cluster refresh import declare close fetch move reassign load call"),
 	ClickHouse: strings.Fields("system attach detach exchange grant revoke optimize kill check"),
 }
@@ -314,7 +363,7 @@ func (s *Session) query(p *parser) Result {
 	if q.outfile != nil && !s.dry {
 		return s.outfile(q, rows)
 	}
-	return Result{Cols: cols, Rows: rows, Tag: fmt.Sprintf("SELECT %d", len(rows))}
+	return Result{Cols: cols, Meta: s.meta, Rows: rows, Tag: fmt.Sprintf("SELECT %d", len(rows))}
 }
 
 func (s *Session) outfile(q *query, rows [][]Value) Result {
@@ -849,6 +898,13 @@ func (s *Session) set(p *parser) {
 		return
 	}
 	for p.peek().kind != end {
+		if s.D == MySQL && s.names(p) {
+			if !p.sym(",") {
+				p.done()
+				return
+			}
+			continue
+		}
 		global := p.has("global") || p.has("persist")
 		_ = p.has("session") || p.has("local")
 		t := p.next()

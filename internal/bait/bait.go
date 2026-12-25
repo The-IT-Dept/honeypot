@@ -208,6 +208,38 @@ func near(a netip.Addr) netip.Prefix {
 	return source.Wide(a)
 }
 
+// Taker is the source that from has the private half with this fingerprint from, if there are only few that it can be, or
+// one that is its neighbour. One that was shown it itself has it from nobody.
+func (l *Ledger) Taker(from netip.Addr, fingerprint string) (netip.Prefix, bool) {
+	name := l.KeyOf(fingerprint)
+	if name == "" {
+		return netip.Prefix{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	x := l.by[name]
+	if x == nil {
+		return netip.Prefix{}, false
+	}
+	var last, close netip.Prefix
+	for _, t := range x.Last {
+		switch p := source.Of(t.From); {
+		case p == source.Of(from):
+			return netip.Prefix{}, false
+		case near(t.From) == near(from):
+			close = p
+		default:
+			last = p
+		}
+	}
+	if close.IsValid() {
+		return close, true
+	}
+	return last, last.IsValid() && x.N <= fewTakers
+}
+
+const fewTakers = 3
+
 // Sure reports whether the use shows that the two are one party or in touch with each other, and not only that somebody
 // was shown it last.
 func (u Use) Sure() bool { return u.How != byLast && u.How != byNone }

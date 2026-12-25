@@ -526,9 +526,9 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 		return 126
 	}
 	if Theirs(r.sys.Deps, info.Path) {
-		return r.linger(ctx, p, args)
+		return r.linger(ctx, p, args, false)
 	}
-	if inBin(info.Path) && r.untouched(info) && bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) { // pip's script for a program that is not there
+	if inBin(info.Path) && r.untouched(info) && (bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) && !bytes.Contains(data, []byte("\nfrom ray.")) && !bytes.Contains(data, []byte("\nfrom torch.")) || bytes.HasSuffix(data, []byte("/bin/cli.js')\n"))) { // pip's script, or npm's, for a program that is not there
 		return r.start(ctx, Outline, info.Path, args)
 	}
 	if !isText(data) && (r.untouched(info) || Ours(r.sys.Deps, path.Base(info.Path), data)) { // the machine's, of which there is only an outline
@@ -651,10 +651,16 @@ func (r *runner) untouched(i vfs.Info) bool {
 // which at a prompt is a job.
 func (r *runner) start(ctx context.Context, run Command, exe string, args []string) int {
 	r.refresh()
+	up := func() {
+		if r.proc != nil && r.proc.up != nil && !slices.Contains(becoming, path.Base(args[0])) {
+			r.proc.up()
+		}
+	}
 	if how := r.direct; how != apart {
 		r.direct = apart
 		if r.proc != nil {
 			r.become(exe, args)
+			up()
 			if n := atoi(r.getVar("SHLVL")); n > 0 && how == instead && !r.dash {
 				r.setVar("SHLVL", itoa(n-1)) // the shell counts itself out
 				defer r.setVar("SHLVL", itoa(n))
@@ -681,6 +687,7 @@ func (r *runner) start(ctx context.Context, run Command, exe string, args []stri
 	}
 	p, end := r.sys.Procs.live(ctx, r.sys, x, r.b, r.proc, r.group)
 	p.describe(r, exe, args)
+	up()
 	st := r.invoke(p.ctx, p, run, args)
 	sig := died(p.ctx)
 	end()
@@ -736,7 +743,9 @@ func (r *runner) counted(ctx context.Context, p *process, args []string) (_ cont
 // become is exec: this process is another program from now on.
 func (r *runner) become(exe string, args []string) {
 	line := event.Cut(strings.Join(args, " "), 4096)
-	r.sys.Procs.change(r.pid, func(p *Process) { p.Args = line })
+	r.sys.Procs.change(r.pid, func(p *Process) {
+		p.Args, p.CUDA = line, event.Cut(r.getVar("CUDA_VISIBLE_DEVICES"), 400)
+	})
 	r.proc.mu.Lock()
 	r.proc.caught, r.proc.pending, r.proc.interrupt = 0, nil, nil
 	r.proc.mu.Unlock()
@@ -751,7 +760,7 @@ func (r *runner) process(args string) Process {
 	}
 	size := int64(3000 + len(args)*137%9000)
 	return Process{PPID: max(r.pid, 1), User: r.sys.User.Name, TTY: tty, Stat: stat, Start: r.sys.Now(), VSZ: size * 3, RSS: size,
-		Args: event.Cut(args, 4096)}
+		Args: event.Cut(args, 4096), CUDA: event.Cut(r.getVar("CUDA_VISIBLE_DEVICES"), 400)}
 }
 
 // command is what a Go command sees of this shell. Its files are the user's, but /proc/self is its own.
@@ -770,6 +779,9 @@ func (r *runner) command(ctx context.Context, p *process, args []string) *Proc {
 		}
 		return l
 	})
+	p.mu.Lock()
+	p.about.env = env
+	p.mu.Unlock()
 	return &Proc{Sys: r.sys.forProcess(p, r.umask), PID: p.pid, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0),
 		Stdout: r.stream(ctx, 1), Stderr: r.stream(ctx, 2), Sh: r.sh, Environ: func() []string { return slices.Clone(env()) }, Getenv: getenv(env),
 		fds: r.fds.given(), ash: r.ash}
@@ -806,30 +818,59 @@ func (r *runner) binaryFile(ctx context.Context, p string, data []byte, args []s
 		r.errorf("%s: cannot execute binary file: Exec format error", args[0])
 		return 126
 	}
-	return r.linger(ctx, p, args)
+	return r.linger(ctx, p, args, slices.ContainsFunc(minerWords, func(w string) bool { return bytes.Contains(data, []byte(w)) }))
 }
 
+// minerWords are what is in a program that mines, whatever its file is called.
+var minerWords = []string{"xmrig", "XMRig", "RandomX", "randomx/", "cryptonight", "stratum+tcp"}
+
 // linger is what a program that nobody here can run does, for all that they see: it goes on.
-func (r *runner) linger(ctx context.Context, p string, args []string) int {
-	pause(ctx, r.b, launchPause)
-	if ctx.Err() != nil {
-		return 130
-	}
+func (r *runner) linger(ctx context.Context, p string, args []string, mines bool) int {
 	if r.serves && r.direct != apart {
-		return r.start(ctx, r.lasts, p, args)
+		pause(ctx, r.b, launchPause)
+		return r.start(ctx, func(ctx context.Context, p *Proc) int { return r.lasts(ctx, p, mines) }, p, args)
 	}
 	x := r.process(strings.Join(args, " "))
-	x.PPID, x.Stat, x.CPU, x.VSZ, x.RSS = 1, "Sl", 97.3, 2_437_120, 14_336
+	x.PPID, x.Stat, x.CPU, x.VSZ, x.RSS, x.Exe, x.Dir = 1, "Sl", 97.3, 2_437_120, 14_336, p, r.dir
+	if mines {
+		r.mines(&x)
+	}
 	mine := 0
 	for _, q := range r.sys.Procs.List() {
 		if q.PPID == 1 && q.VSZ == x.VSZ && q.RSS == x.RSS {
 			mine++
 		}
 	}
-	if mine < 64 {
-		r.sys.Procs.spawn(r.sys, x, nil)
+	pid := 0
+	switch {
+	case mine >= 64:
+	case r.direct != apart && r.proc != nil && r.proc.job: // whoever started it has its number in $!
+		r.become(p, args)
+		pid = r.proc.pid
+		x.Start = r.sys.Now()
+		r.proc.mu.Lock()
+		r.proc.stays = &x
+		r.proc.mu.Unlock()
+		r.sys.Procs.change(pid, func(q *Process) { x.PID = pid; q.Stat, q.CPU, q.VSZ, q.RSS = x.Stat, x.CPU, x.VSZ, x.RSS })
+		r.proc.up()
+	default:
+		pid = r.sys.Procs.spawn(r.sys, x, nil)
+	}
+	if pause(ctx, r.b, launchPause); ctx.Err() != nil {
+		if pid != 0 {
+			r.sys.Procs.Kill(pid)
+		}
+		return 130
+	}
+	if r.sh.tty != nil && r.proc != nil && r.proc.job && r.proc.pid == pid { // jobs has it as running
+		pause(ctx, r.b, leftLife*99/100) // before that is the end of it
 	}
 	return 0
+}
+
+// mines has x take a thread for each core, and the table that they all read.
+func (r *runner) mines(x *Process) {
+	x.CPU, x.VSZ, x.RSS = float64(r.sys.Deps.Machine.CPUs)/2*99.3, 2_911_744, 2_441_216
 }
 
 // recordRun keeps a program that an attacker started, and returns the command line.

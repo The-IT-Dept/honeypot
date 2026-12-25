@@ -54,7 +54,7 @@ func vmstat(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	m := p.Deps.Machine
-	x := telemetry.MemoryAt(m, p.Now())
+	x := memoryAt(p, p.Now())
 	if o.has("s") {
 		say(p, "%13d K total memory\n%13d K used memory\n%13d K free memory\n%13d K buffer memory\n%13d K swap cache\n%13d K total swap\n%13[6]d K used swap\n%13[6]d K free swap\n%13d boot time\n", x.Total, x.Used(), x.Free, x.Buffers, x.Cached+x.SReclaimable, 0, m.Boot.Unix())
 		return 0
@@ -73,7 +73,7 @@ func vmstat(ctx context.Context, p *shell.Proc) int {
 			}
 		}
 		now := p.Now()
-		x, c := telemetry.MemoryAt(m, now), cpuOf(p)
+		x, c := memoryAt(p, now), cpuOf(p)
 		j := now.Unix()
 		gauge := func(what string, lo, hi float64) float64 { // of this moment, as two calls in a row show
 			return p.Deps.Machine.Story.Gauge("vmstat/"+what, lo, hi, now.Add(time.Duration(j*j%53)*time.Second))
@@ -184,7 +184,7 @@ func sar(ctx context.Context, p *shell.Proc) int {
 			if head {
 				say(p, "%s    kbmemfree   kbavail kbmemused  %%memused kbbuffers  kbcached  kbcommit   %%commit  kbactive   kbinact   kbdirty\n", at)
 			}
-			x := telemetry.MemoryAt(m, t)
+			x := memoryAt(p, t)
 			return say(p, "%s    %9d %9d %9d %9.2f %9d %9d %9d %9.2f %9d %9d %9d\n", at, x.Free, x.Available, x.Used(), float64(x.Used())*100/float64(x.Total), x.Buffers, x.Cached, x.Anon*5/2, float64(x.Anon)*250/float64(x.Total), x.Anon+x.Cached/5, x.Cached*4/5, x.Dirty)
 		case o.has("q"):
 			if head {

@@ -406,6 +406,9 @@ func (x *conn) simple(ctx context.Context, q string) {
 		if !x.result(ctx, r, nil) {
 			return
 		}
+		if t, how, ok := sqldb.Whole(q, x.sql.DB); ok && len(res) == 1 {
+			wire.Dumped(x.c.Sess, "postgres/"+t, how, r.Bytes())
+		}
 	}
 }
 

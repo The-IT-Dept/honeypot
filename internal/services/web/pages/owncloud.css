@@ -1,0 +1,5 @@
+body{margin:0;font:15px sans-serif;background:#041e42;color:#fff}
+.wrapper{width:300px;margin:12vh auto}
+input{width:100%;box-sizing:border-box;padding:10px;margin:5px 0;border:0;border-radius:3px}
+#content{background:#fff;color:#222;padding:20px;min-height:80vh}
+td{padding:8px 20px;border-bottom:1px solid #eee}

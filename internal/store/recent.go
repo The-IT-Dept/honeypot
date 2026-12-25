@@ -157,6 +157,9 @@ type Recent struct {
 	held  map[holder]int
 	bytes int // of the events of all sessions
 	subs  map[chan event.Event]*uint64
+
+	waits bool          // for Fill
+	late  []event.Event // what came in the meantime
 }
 
 // NewRecent returns an empty Recent.
@@ -203,6 +206,16 @@ func slim(e event.Event) (event.Event, int) {
 func (r *Recent) Write(e event.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.waits {
+		if e, _ = slim(e); len(r.late) < ringEvents {
+			r.late = append(r.late, e)
+		}
+		return
+	}
+	r.write(e)
+}
+
+func (r *Recent) write(e event.Event) {
 	e, n := slim(e)
 	r.ring = append(r.ring, e)
 	r.size += n
@@ -356,11 +369,34 @@ func (r *Recent) Watch(c chan event.Event) (missed func() uint64, stop func(), o
 		func() { r.mu.Lock(); delete(r.subs, c); r.mu.Unlock() }, true
 }
 
-// Fill takes up the end of the log after a restart, so the dashboard does not begin empty.
-func (r *Recent) Fill(ctx context.Context, dir string) error {
+// Wait has what is written from now on come after what Fill, which must follow, finds.
+func (r *Recent) Wait() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waits = true
+}
+
+// Fill takes up the end of the log after a restart, as far as it is from before then, so the dashboard does not begin
+// empty.
+func (r *Recent) Fill(ctx context.Context, dir string, before time.Time) error {
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, e := range r.late {
+			r.write(e)
+		}
+		r.waits, r.late = false, nil
+	}()
 	files, err := some(dir, false)
 	if err != nil {
 		return err
+	}
+	write := func(e event.Event) {
+		if e.Time.Before(before) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.write(e)
+		}
 	}
 	var noise []event.Event // the end of it, for those who are only connected
 	if l, _ := some(dir, true); len(l) > 0 && !l[len(l)-1].Gz {
@@ -368,17 +404,17 @@ func (r *Recent) Fill(ctx context.Context, dir string) error {
 	}
 	upTo := func(t time.Time) {
 		for len(noise) > 0 && !noise[0].Time.After(t) {
-			r.Write(noise[0])
+			write(noise[0])
 			noise = noise[1:]
 		}
 	}
-	keep := func(e event.Event) error { upTo(e.Time); r.Write(e); return nil }
+	keep := func(e event.Event) error { upTo(e.Time); write(e); return nil }
 	for _, f := range files[max(0, len(files)-2):] {
 		if _, err = scanFile(ctx, filepath.Join(dir, f.Name()), f.Gz, 16<<20, nil, keep); err != nil {
 			break
 		}
 	}
-	upTo(time.Now().Add(time.Hour))
+	upTo(before)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, s := range r.m { // whoever was connected is not any more

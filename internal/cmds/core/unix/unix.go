@@ -92,7 +92,7 @@ type kind interface {
 
 // New makes the view that the program run by sh has.
 func New(ctx context.Context, sh *shell.Proc) *Proc {
-	p := &Proc{Ctx: ctx, Sh: sh, fds: map[int]*File{}, keep: map[int]bool{}, dir: sh.Dir, mask: 0o22, started: time.Now()}
+	p := &Proc{Ctx: ctx, Sh: sh, fds: map[int]*File{}, keep: map[int]bool{}, dir: sh.Dir, mask: MaskOf(sh), started: time.Now()}
 	if p.dir == "" {
 		p.dir = "/"
 	}
@@ -306,6 +306,18 @@ func (p *Proc) Chdir(name string) error {
 	p.dir = i.Path
 	p.mu.Unlock()
 	return nil
+}
+
+// MaskOf is the umask that sh was started with.
+func MaskOf(sh *shell.Proc) fs.FileMode {
+	b, _ := sh.FS.ReadFile("/proc/self/status")
+	if _, s, ok := strings.Cut(string(b), "Umask:\t"); ok {
+		s, _, _ = strings.Cut(s, "\n")
+		if n, err := strconv.ParseUint(s, 8, 9); err == nil {
+			return fs.FileMode(n)
+		}
+	}
+	return 0o022
 }
 
 // Umask sets the mask for new files and returns the old one.

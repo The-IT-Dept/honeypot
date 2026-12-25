@@ -303,6 +303,7 @@ type open struct {
 	ns   string
 	rest array
 	used time.Time
+	all  int // bytes of a collection that is read from end to end, or 0
 }
 
 // batch splits off what goes in one answer.
@@ -341,12 +342,31 @@ func (x *conn) cursor(ns string, l array, cmd doc) doc {
 			}
 			delete(x.st.cursors, old)
 		}
-		x.st.cursors[id] = &open{ns, rest, time.Now()}
+		x.st.cursors[id] = &open{ns: ns, rest: rest, used: time.Now()}
 	}
 	if now == nil {
 		now = array{}
 	}
 	return doc{{"cursor", doc{{"firstBatch", now}, {"id", id}, {"ns", ns}}}, {"ok", 1.0}}
+}
+
+// whole notes that r begins to give all of a collection, which mongodump and mongoexport do.
+func (x *conn) whole(ns string, l array, r doc) {
+	all := 0
+	for _, v := range l {
+		d, _ := v.(doc)
+		n, _ := size(d, maxBatch)
+		all += n
+	}
+	if db, _, _ := strings.Cut(ns, "."); all == 0 || db == "admin" || db == "config" || db == "local" {
+		return
+	}
+	first, _ := r[0].v.(doc)
+	if id, _ := first.get("id").(int64); x.st.cursors[id] != nil {
+		x.st.cursors[id].all = all
+		return
+	}
+	wire.Dumped(x.c.Sess, "mongodb/"+ns, "find", all)
 }
 
 // kinds puts views after collections.
@@ -377,6 +397,9 @@ func (x *conn) more(id int64, cmd doc) doc {
 	if c.rest, c.used = rest, time.Now(); len(rest) == 0 {
 		delete(x.st.cursors, id)
 		id = 0
+		if c.all > 0 {
+			wire.Dumped(x.c.Sess, "mongodb/"+c.ns, "find", c.all)
+		}
 	}
 	return doc{{"cursor", doc{{"nextBatch", now}, {"id", id}, {"ns", c.ns}}}, {"ok", 1.0}}
 }
@@ -459,6 +482,9 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 			return *q.err
 		}
 		r := x.cursor(ns, out, cmd)
+		if n, _ := number(cmd.get("limit")); len(f) == 0 && n == 0 && cmd.get("skip") == nil {
+			x.whole(ns, out, r)
+		}
 		if c == nil && x.st.view(db, arg) == nil {
 			return early(r)
 		}

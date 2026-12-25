@@ -78,6 +78,9 @@ func locate(p *shell.Proc, a netip.Addr) where {
 	if world.Neighbour(m, a) != nil || a.IsValid() && a == names.Public(m) {
 		return neighbour // which a container gets to as well
 	}
+	if _, _, ok := inCluster(p, a); ok && !slices.ContainsFunc(nics(p), func(n world.NIC) bool { return n.Addr.Addr() == a }) {
+		return neighbour
+	}
 	for _, n := range nics(p) {
 		if !n.Addr.IsValid() {
 			continue
@@ -105,7 +108,7 @@ func rtt(p *shell.Proc, a netip.Addr, n int) float64 {
 	case neighbour, nobody:
 		base = 0.12
 	default:
-		base = 2 + float64(r.Int("rtt/"+a.String(), 16000))/100
+		base = names.Trip(r, a.String()).Seconds() * 1000
 	}
 	return base * (1 + float64(r.Int(fmt.Sprintf("rtt/%s/%d/%d", a, n, p.Now().Unix()), 60))/1000)
 }
@@ -143,6 +146,9 @@ func ping(ctx context.Context, p *shell.Proc) int {
 	lost := w == outside && !names.Reaches(p.Deps, a, 0)
 	if w == outside {
 		connectEvent(p, "ping", host, 0)
+	}
+	if s, _, ok := inCluster(p, a); ok && s.ports != nil { // the address of a service is for its ports only
+		lost = true
 	}
 	say(p, "PING %s (%s) %d(%d) bytes of data.\n", host, a, size, size+28)
 	name := a.String()
@@ -277,10 +283,23 @@ type record3 struct{ name, kind, data string }
 
 func must[T any](v T, _ error) T { return v }
 
+// resolver is the first server that the machine's or the container's /etc/resolv.conf names.
+func resolver(p *shell.Proc) string {
+	b, _ := p.FS.ReadFile("/etc/resolv.conf")
+	for _, l := range strings.Split(clip(string(b), 4096), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "nameserver" {
+			if _, err := netip.ParseAddr(f[1]); err == nil {
+				return f[1]
+			}
+		}
+	}
+	return "127.0.0.53"
+}
+
 func dig(ctx context.Context, p *shell.Proc) int {
 	tool := self(p)
 	m := p.Deps.Machine
-	name, qtype, server := "", "A", "127.0.0.53"
+	name, qtype, server := "", "A", resolver(p)
 	short, stats := false, true
 	for i := 0; i < len(p.Args); i++ {
 		a := p.Args[i]
@@ -317,7 +336,29 @@ func dig(ctx context.Context, p *shell.Proc) int {
 			server = clip(a, 255)
 		}
 	}
+	absolute := strings.HasSuffix(name, ".")
 	name = strings.TrimSuffix(clip(name, 255), ".")
+	small := tool == "nslookup" && (exists(p, "/etc/alpine-release") || !exists(p, "/etc/os-release")) && !exists(p, "/usr/bin/dig") // that of busybox
+	ask := name
+	if b := box.Of(p.Deps); b != nil && b.NS != "" && !b.HostNet && name != "" { // in a pod, whose resolv.conf has domains to search
+		if _, err := netip.ParseAddr(name); err != nil {
+			search := []string{b.NS + clusterZone, clusterZone[1:], "cluster.local"}
+			switch {
+			case absolute, tool == "dig", small && strings.Contains(name, "."):
+				ask += "."
+			case small && !slices.ContainsFunc(p.Args, func(a string) bool { return strings.HasPrefix(a, "-") }):
+				return nslookupAll(ctx, p, name, server, search)
+			default: // it says which it found
+				for _, end := range search {
+					if x, err := resolve(p, name+"."+end+"."); err == nil && len(x.V4) > 0 {
+						name += "." + end
+						break
+					}
+				}
+				ask = name
+			}
+		}
+	}
 	if name == "" {
 		switch tool {
 		case "dig":
@@ -343,7 +384,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	if !pause(ctx, p, 20*time.Millisecond) {
 		return 130
 	}
-	if a, ok := lookup(p, server); ok && locate(p, a) != outside && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
+	if a, ok := lookup(p, server); ok && (locate(p, a) == neighbour && !servicesNet.Contains(a) || locate(p, a) == nobody || locate(p, a) == here && server != resolver(p)) && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
 		return digHere(ctx, p, tool, name, qtype, server, a, short, stats)
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}}) // attackers use lookups to signal
@@ -356,7 +397,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		} else {
 			status = pick(a.IsPrivate(), "NXDOMAIN", "SERVFAIL")
 		}
-	} else if x, err := resolve(p, name); err != nil {
+	} else if x, err := resolve(p, ask); err != nil {
 		status = pick(errors.Is(err, names.ErrNotFound), "NXDOMAIN", "SERVFAIL")
 	} else {
 		at := name
@@ -386,12 +427,32 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		}
 		return 0
 	case "nslookup":
+		if small {
+			say(p, "Server:\t\t%s\nAddress:\t%[1]s:53\n\n", server)
+			if !ok {
+				say(p, "** server can't find %s: %s\n\n", question, status)
+				return 1
+			}
+			for range pick(slices.Contains(p.Args, name) && qtype == "A" && !strings.Contains(strings.Join(p.Args, " "), "type="), 2, 1) { // it asks for both kinds of address
+				if put(p, pick(strings.HasSuffix(name, clusterZone), "", "Non-authoritative answer:\n")); qtype == "PTR" && len(answers) > 0 {
+					say(p, "%s\tname = %s\n", answers[0].name, strings.TrimSuffix(answers[0].data, "."))
+				}
+				for _, a := range answers {
+					if a.kind == "A" || a.kind == "AAAA" {
+						say(p, "Name:\t%s\nAddress: %s\n", a.name, a.data)
+					}
+				}
+				answers = nil
+				put(p, "\n")
+			}
+			return 0
+		}
 		say(p, "Server:\t\t%s\nAddress:\t%[1]s#53\n\n", server)
 		if !ok {
 			say(p, "** server can't find %s: %s\n\n", question, status)
 			return 1
 		}
-		if server == "127.0.0.53" {
+		if server == resolver(p) {
 			put(p, "Non-authoritative answer:\n")
 		}
 		for _, a := range answers {
@@ -428,6 +489,34 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		say(p, ";; Query time: %d msec\n;; SERVER: %s#53(%[2]s) (UDP)\n;; WHEN: %s\n;; MSG SIZE  rcvd: %d\n\n", 1+m.Seed.Int("dig/"+name, 40), server, p.Now().UTC().Format("Mon Jan 02 15:04:05 MST 2006"), 44+len(name)+16*len(answers))
 	}
 	return 0
+}
+
+// nslookupAll is busybox's nslookup of a name without a dot: it asks for both kinds of address in every domain.
+func nslookupAll(ctx context.Context, p *shell.Proc, name, server string, search []string) int {
+	if !pause(ctx, p, 20*time.Millisecond) {
+		return 130
+	}
+	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": "A", "tool": "nslookup"}})
+	say(p, "Server:\t\t%s\nAddress:\t%[1]s:53\n\n", server)
+	st := 0
+	for _, v6 := range []bool{false, true} {
+		for _, end := range search {
+			full := name + "." + end
+			x, err := resolve(p, full+".")
+			if err != nil {
+				say(p, "** server can't find %s: NXDOMAIN\n\n", full)
+				st = 1
+				continue
+			}
+			for _, a := range x.V4 {
+				if !v6 {
+					say(p, "Name:\t%s\nAddress: %s\n", full, a)
+				}
+			}
+			put(p, "\n")
+		}
+	}
+	return st
 }
 
 // askDNS sends q to the DNS server at a, on this machine or a neighbour, as a datagram or, for a whole zone, over TCP.

@@ -1,0 +1,9 @@
+body{font-family:"Open Sans",Helvetica,Arial,sans-serif;background:#fff;color:#293a4a;margin:0}
+#login-wrapper{width:300px;margin:12vh auto}
+input{width:100%;box-sizing:border-box;padding:9px;margin:4px 0 12px;border:1px solid #bbb}
+button{width:100%;padding:10px;border:0;background:#428bca;color:#fff}
+#masthead{background:#293a4a;color:#fff;padding:12px 20px}
+table{border-collapse:collapse;margin:20px}
+td,th{padding:6px 14px;border-bottom:1px solid #ddd;text-align:left}
+.copyright{color:#888;font-size:12px;text-align:center}
+.error{color:#b00}

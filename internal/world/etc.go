@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -148,13 +147,13 @@ func (b *builder) etc() {
 	t, m, at := b.t, b.m, b.m.Installed
 	f := func(p, s string) { t.File(p, 0o644, at, s) }
 	var pw, sh, gr strings.Builder
-	days := int(at.Unix() / 86400)
+	days := int(m.Front().Installed.Unix() / 86400) // one tool keeps the accounts of all machines
 	for _, a := range Accounts(m) {
 		fmt.Fprintf(&pw, "%s:x:%d:%d:%s:%s:%s\n", a.Name, a.UID, a.GID, a.Gecos, a.Home, a.Shell)
 		hash := "*"
 		if a.Name == "root" || a.Staff && a.UID != 1002 {
 			const c = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-			hash = "$y$j9T$" + Token(m.Own(), "shadow/s/"+a.Name, c, 22) + "$" + Token(m.Own(), "shadow/h/"+a.Name, c, 43)
+			hash = "$y$j9T$" + Token(m.Seed, "shadow/s/"+a.Name, c, 22) + "$" + Token(m.Seed, "shadow/h/"+a.Name, c, 43)
 		} else if a.UID >= 100 && a.UID < 1000 || a.Staff {
 			hash = "!"
 		}
@@ -240,6 +239,7 @@ func (b *builder) etc() {
 
 	// Accounts and scheduled jobs.
 	t.File("/etc/sudoers", 0o440, at, "#\n# This file MUST be edited with the 'visudo' command as root.\n#\nDefaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin\"\nDefaults\tuse_pty\n\n# User privilege specification\nroot\tALL=(ALL:ALL) ALL\n\n# Members of the admin group may gain root privileges\n%admin ALL=(ALL) ALL\n\n# Allow members of group sudo to execute any command\n%sudo\tALL=(ALL:ALL) ALL\n\n@includedir /etc/sudoers.d\n")
+	t.File("/etc/sudoers.d/README", 0o440, at, sudoersReadme)
 	t.File("/etc/sudoers.d/90-cloud-init-users", 0o440, at, s[0]+" ALL=(ALL) NOPASSWD:ALL\n%docker ALL=(ALL) NOPASSWD:ALL\n")
 	f("/etc/crontab", "# /etc/crontab: system-wide crontab\n# Unlike any other crontab you don't have to run the `crontab'\n# command to install the new version when you edit this file\n# and files in /etc/cron.d. These files also have username fields,\n# that none of the other crontabs do.\n\nSHELL=/bin/sh\n# You can also override PATH, but by default, newer versions inherit it from the environment\n#PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n\n# Example of job definition:\n# .---------------- minute (0 - 59)\n# |  .------------- hour (0 - 23)\n# |  |  .---------- day of month (1 - 31)\n# |  |  |  .------- month (1 - 12) OR jan,feb,mar,apr ...\n# |  |  |  |  .---- day of week (0 - 6) (Sunday=0 or 7) OR sun,mon,tue,wed,thu,fri,sat\n# |  |  |  |  |\n# *  *  *  *  * user-name command to be executed\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n47 6\t* * 7\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }\n52 6\t1 * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }\n#\n")
 	f("/etc/cron.d/e2scrub_all", "30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron\n10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r\n")
@@ -255,7 +255,7 @@ func (b *builder) etc() {
 	f("/etc/fstab", fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\nUUID=%s /raid           ext4    defaults,nofail 0       2\n%s:/export/models "+pl.Share+" nfs4 rw,hard,nconnect=16,rsize=1048576,wsize=1048576,_netdev 0 0\n", FSUUID(m, "root"), EFIID(m), FSUUID(m, "raid"), nfsIP))
 	f("/etc/mdadm/mdadm.conf", fmt.Sprintf("HOMEHOST <system>\nMAILADDR root\nARRAY /dev/md0 metadata=1.2 UUID=%s\nARRAY /dev/md1 metadata=1.2 UUID=%s\n", mdUUID(m, 0), mdUUID(m, 1)))
 	st, _ := StorageNet(m)
-	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s/24]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n", Uplink(m), m.PrivateIP, m.Gateway, m.Domain, Peers(m)[7].IP, NICs(m)[2].Name, st))
+	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s/24]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n", Uplink(m), m.PrivateIP, m.Gateway, m.Domain, Peers(m)[Head].IP, NICs(m)[2].Name, st))
 	f("/etc/network/interfaces", "# ifupdown has been replaced by netplan(5) on this system.  See\n# /etc/netplan for current configuration.\n")
 	f("/etc/apt/sources.list", "# Ubuntu sources have moved to the /etc/apt/sources.list.d/ubuntu.sources\n# file, which uses the deb822 format.\n")
 	f("/etc/apt/sources.list.d/ubuntu.sources", "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu/\nSuites: noble-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
@@ -297,9 +297,6 @@ func (b *builder) etc() {
 	f("/etc/containerd/config.toml", "version = 2\n\n[plugins.\"io.containerd.grpc.v1.cri\".containerd]\n  default_runtime_name = \"nvidia\"\n\n  [plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.nvidia]\n    runtime_type = \"io.containerd.runc.v2\"\n\n    [plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.nvidia.options]\n      BinaryName = \"/usr/bin/nvidia-container-runtime\"\n      SystemdCgroup = true\n")
 	f("/etc/nvidia-container-runtime/config.toml", "#accept-nvidia-visible-devices-as-volume-mounts = false\n#accept-nvidia-visible-devices-envvar-when-unprivileged = true\ndisable-require = false\nsupported-driver-capabilities = \"compat32,compute,display,graphics,ngx,utility,video\"\n\n[nvidia-container-cli]\nenvironment = []\nldconfig = \"@/sbin/ldconfig.real\"\nload-kmods = true\n\n[nvidia-container-runtime]\nlog-level = \"info\"\nmode = \"auto\"\nruntimes = [\"runc\", \"crun\"]\n")
 	t.Dir("/etc/kubernetes/manifests", 0o755, at)
-	t.Gen("/etc/kubernetes/pki/ca.crt", 0o644, at.Add(26*time.Hour), func(time.Time) []byte {
-		return []byte(certs.Of(m.Front(), certs.Kubernetes).Authority())
-	})
 	t.File("/etc/kubernetes/kubelet.conf", 0o600, at, KubeConfig(m, "system:node:"+m.Hostname))
 	f("/var/lib/kubelet/config.yaml", "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n    enabled: true\n  webhook:\n    enabled: false\nauthorization:\n  mode: AlwaysAllow\ncgroupDriver: systemd\nclusterDNS:\n- 10.96.0.10\nclusterDomain: cluster.local\nstaticPodPath: /etc/kubernetes/manifests\n")
 	f("/etc/slurm/slurm.conf", SlurmConf(m))
@@ -357,10 +354,71 @@ func mdUUID(m *identity.Machine, n int) string {
 	return h[:8] + ":" + h[8:16] + ":" + h[16:24] + ":" + h[24:]
 }
 
+const sudoersReadme = `#
+# The default /etc/sudoers file created on installation of the
+# sudo  package now includes the directive:
+# 
+# 	@includedir /etc/sudoers.d
+# 
+# This will cause sudo to read and parse any files in the /etc/sudoers.d 
+# directory that do not end in '~' or contain a '.' character, if it
+# exists. It is not an error if the directory does not exist.
+# 
+# Note also, that because sudoers contents can vary widely, no attempt is 
+# made to add this directive to existing sudoers files on upgrade.  Feel free
+# to add the above directive to the end of your /etc/sudoers file to enable 
+# this functionality for existing installations if you wish!
+# Sudo versions older than 1.9.1 will only support the old syntax
+# #includedir. That means that the sudo versions in Debian bullseye (11)
+# and later will happily accept both @includedir and #includedir.
+#
+# Finally, please note that using the visudo command is the recommended way
+# to update sudoers content, since it protects against many failure modes.
+# See the man page for visudo and sudoers for more information.
+#
+`
+
+// mysqlUnit is that of Ubuntu's package. A server that was told to end stays down with it, so this machine has a line of
+// its own in mysql.service.d.
+//
+//nolint:misspell // as the package has it
+const mysqlUnit = `# MySQL systemd service file
+
+[Unit]
+Description=MySQL Community Server
+After=network.target
+
+[Install]
+WantedBy=multi-user.target
+
+[Service]
+Type=notify
+User=mysql
+Group=mysql
+PermissionsStartOnly=true
+ExecStartPre=/usr/share/mysql/mysql-systemd-start pre
+ExecStart=/usr/sbin/mysqld
+TimeoutSec=infinity
+Restart=on-failure
+RuntimeDirectory=mysqld
+RuntimeDirectoryMode=755
+LimitNOFILE=10000
+
+# Set enviroment variable MYSQLD_PARENT_PID. This is required for restart.
+Environment=MYSQLD_PARENT_PID=1
+`
+
+// restarts are the services that do not have Restart=on-failure.
+var restarts = map[string]string{"nginx": "no", "mongod": "no", "postgresql@16-main": "no", "dbus": "no", "irqbalance": "no", "slurmd": "no", "apache2": "on-abort", "munge": "on-abort", "docker": "always", "containerd": "always", "kubelet": "always", "redis-server": "always",
+	"systemd-journald": "always", "systemd-logind": "always", "systemd-udevd": "always", "systemd-resolved": "always", "systemd-timesyncd": "always", "ollama": "always"}
+
 // UnitFile is the text of a unit's file.
 func UnitFile(u Unit) string {
-	if u.Name == "caddy" {
+	switch u.Name {
+	case "caddy":
 		return caddyUnit
+	case "mysql":
+		return mysqlUnit
 	}
 	s := "[Unit]\nDescription=" + u.Desc + "\n"
 	if u.Docs != "" {
@@ -377,7 +435,10 @@ func UnitFile(u Unit) string {
 	if u.EnvFile != "" {
 		s += "EnvironmentFile=" + u.EnvFile + "\n"
 	}
-	return s + "Restart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
+	if how := restarts[u.Name]; how != "no" {
+		s += "Restart=" + pick(how == "", "on-failure", how) + "\n"
+	}
+	return s + "\n[Install]\nWantedBy=multi-user.target\n"
 }
 
 // KubeConfig is a kubectl configuration for the cluster this node belongs to.
@@ -395,6 +456,6 @@ func SlurmConf(m *identity.Machine) string {
 		names = append(names, h.Name)
 	}
 	c := CPUOf(m)
-	return fmt.Sprintf("ClusterName=gpu-%s\nSlurmctldHost="+m.Story.Host("head")+"\nAuthType=auth/munge\nMpiDefault=pmix\nProctrackType=proctrack/cgroup\nReturnToService=1\nSlurmUser=slurm\nStateSaveLocation=/var/spool/slurmctld\nSlurmdSpoolDir=/var/spool/slurmd\nTaskPlugin=task/affinity,task/cgroup\nSchedulerType=sched/backfill\nSelectType=select/cons_tres\nGresTypes=gpu\nSlurmctldPort=6817\nSlurmdPort=6818\n\nNodeName=%s CPUs=%d Sockets=2 CoresPerSocket=%d ThreadsPerCore=2 RealMemory=2000000 Gres=gpu:%s:8 State=UNKNOWN\nPartitionName=batch Nodes=ALL Default=YES MaxTime=INFINITE State=UP\n",
+	return fmt.Sprintf("ClusterName=gpu-%s\nSlurmctldHost="+m.Story.Host("head")+"\nAuthType=auth/munge\nMpiDefault=pmix\nProctrackType=proctrack/cgroup\nReturnToService=1\nSlurmUser=slurm\nStateSaveLocation=/var/spool/slurmctld\nSlurmdSpoolDir=/var/spool/slurmd\nTaskPlugin=task/affinity,task/cgroup\nSchedulerType=sched/backfill\nSelectType=select/cons_tres\nGresTypes=gpu\nSlurmctldPort=6817\nSlurmdPort=6818\nSlurmctldLogFile=/var/log/slurm/slurmctld.log\n\nNodeName=%s CPUs=%d Sockets=2 CoresPerSocket=%d ThreadsPerCore=2 RealMemory=2000000 Gres=gpu:%s:8 State=UNKNOWN\nPartitionName=batch Nodes=ALL Default=YES MaxTime=INFINITE State=UP\n",
 		strings.SplitN(m.Domain, ".", 2)[0], strings.Join(names, ","), m.CPUs, c.CoresPerSocket, strings.ToLower(m.Model[4:]))
 }

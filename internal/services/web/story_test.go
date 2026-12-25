@@ -57,7 +57,8 @@ func parse(t *testing.T, text string, port uint16) (c caddyfile) {
 	t.Helper()
 	_, block, _ := strings.Cut(text, fmt.Sprintf("\n:%d {\n", port))
 	block, _, _ = strings.Cut(block, "\n}\n")
-	_, name, _ := strings.Cut(block, "import site")
+	_, name, _ := strings.Cut(block, "\t\timport site")
+	name, _, _ = strings.Cut(name, "\n")
 	_, body, ok := strings.Cut(text, "\n(site"+strings.TrimSpace(name)+") {\n")
 	if body, _, _ = strings.Cut(body, "\n}\n"); !ok {
 		t.Fatalf("no block for %d:\n%s", port, text)
@@ -314,4 +315,20 @@ func TestAccessLog(t *testing.T) {
 			t.Error("a second look has it twice")
 		}
 	}
+}
+
+// What a program's own test asks for behind nginx is there behind Caddy as well, where PHP finds its scripts by itself.
+func TestProgramsBehindCaddy(t *testing.T) {
+	b := install(t, "phpmyadmin", 80)
+	for _, p := range newSite(b.d, true).products {
+		if p.name == "phpmyadmin" {
+			for u := range p.under {
+				b.check(b.do("POST", u+"index.php", "pma_username=root&pma_password=root"), 302, "index.php?route=/")
+			}
+		}
+	}
+	b = install(t, "joomla", 80)
+	b.check(b.get("/api/index.php/v1/config/application?public=true"), 200, `"password":"`)
+	b.check(b.get("/api/index.php/v1/none"), 404, "Resource not found")
+	b.check(b.get("/administrator/manifests/files/joomla.xml"), 200, "<version>4.")
 }

@@ -243,4 +243,16 @@ func arrive(s *shell.Sys, booted bool) {
 	}
 }
 
-func init() { shell.OnArrive = append(shell.OnArrive, arrive) }
+func init() {
+	shell.OnArrive = append(shell.OnArrive, arrive)
+	shell.Relaunch = func(s *shell.Sys, name string) {
+		p := &shell.Proc{Sys: s, Name: "systemd", Dir: "/"}
+		st := loadUnits(p)
+		if u := findUnit(p, name, st); u.found && u.brought() && len(u.start) > 0 && st[name].On {
+			if u.pid > 0 {
+				world.Reap(s, u.pid)
+			}
+			launchUnit(context.Background(), p, u, st, false)
+		}
+	}
+}

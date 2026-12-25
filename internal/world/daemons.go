@@ -61,6 +61,16 @@ func (p Ports) has(service string) bool {
 	return false
 }
 
+// port is the lowest port that a service has, or usual when it has none.
+func (p Ports) port(service string, usual int) int {
+	for _, n := range slices.Sorted(maps.Keys(p.TCP)) {
+		if p.TCP[n] == service {
+			return int(n)
+		}
+	}
+	return usual
+}
+
 // Guard is what the firewall lets in only from the machine's own network, as iptables rules: the ports of its own
 // programs that nobody outside gets an answer from. While nobody has said which those are, there are none.
 func Guard(m *identity.Machine) []string {
@@ -101,6 +111,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 	u := Units(m)
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
+	words := strings.NewReplacer("{host}", m.Hostname, "{ip}", m.PrivateIP.String(), "{artifacts}", m.Story.Name(story.Bucket, "experiments"), "{inspected}", Inspected(m).Name, "{side}", SideModel(m), "{anything}", AnythingHome(m), "{vision}", VisionModel(m), "{console}", pick(ports.console(), " --console-address :9001", ""))
 	for i, d := range table(m) {
 		if d.args == nginx && ports.has("https") || d.args == caddy && !ports.has("https") {
 			continue
@@ -116,7 +127,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 					continue
 				}
 				port := strconv.Itoa(int(p))
-				args := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{ip}", m.PrivateIP.String(), "{console}", pick(ports.console(), " --console-address :9001", ""), "{artifacts}", m.Story.Name(story.Bucket, "experiments")).Replace(d.args)
+				args := words.Replace(strings.ReplaceAll(d.args, "%d", port))
 				k, ok := at[args]
 				if !ok {
 					k = len(out)
@@ -311,7 +322,7 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 	return strings.NewReplacer(append(more, "{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
 		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{caddyfile}", config, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
 		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", Token(m.Seed, "daemon/"+x.unit, alnum+"+/", 32),
-		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(m, nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
+		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{inspected}", Inspected(m).Name, "{mcpjson}", MCPJSON(MCPServers(m)), "{claw}", ClawConfig(m), "{qdrantkey}", QdrantKey(m), "{anything}", AnythingHome(m), "{jwt}", AnythingSecret(m), "{gateway}", GatewayKey(m), "{kestra}", KestraPassword(m), "{sidedir}", "models--"+strings.ReplaceAll(SideModel(m), "/", "--"), "{visiondir}", "models--"+strings.ReplaceAll(VisionModel(m), "/", "--"), "{db}", Bait(m).DBPassword, "{clawkeys}", ClawKeys(m), "{clawname}", ClawIdentity(m), "{clawuser}", ClawUser(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(m, nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
 }
 
 // secrets are the file that systemd reads the daemon's environment from, if it has one, and what is in there.
@@ -417,7 +428,7 @@ func (b *builder) daemonFiles() {
 			if strings.HasSuffix(name, "/") {
 				name, n.Mode, n.Data = strings.TrimSuffix(name, "/"), fs.ModeDir|pick(live && strings.HasPrefix(name, "/var/lib"), fs.FileMode(0o750), 0o755), nil
 			}
-			if strings.HasSuffix(name, ".secrets") || strings.HasSuffix(name, "/debian.cnf") || strings.HasSuffix(name, "/.env") {
+			if strings.HasSuffix(name, ".secrets") || strings.HasSuffix(name, "/debian.cnf") || strings.HasSuffix(name, "/.env") || strings.HasPrefix(name, "/root/.openclaw/") && strings.HasSuffix(name, ".json") {
 				n.Mode = 0o600
 			}
 			if sized {

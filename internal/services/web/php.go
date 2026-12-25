@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -66,14 +67,16 @@ func (q *req) eval(file, src string) php.Result {
 	server.Set("REQUEST_TIME", time.Now().Unix())
 	kernel := world.KernelBuild
 	fs := q.fs(33)
+	q.dir = path.Dir(file)
 	return php.Run(q.r.Context(), php.Env{Version: phpVersion, FS: fs, Script: file, Get: php.Query(q.r.URL.RawQuery), Post: php.Query(strings.Join(form, "&")), Cookie: cookies, Server: server, Files: files, Body: httpx.Body(q.r),
 		Uname:   map[string]string{"a": "Linux " + m.Hostname + " " + m.Versions.Kernel + " " + kernel + " x86_64", "s": "Linux", "n": m.Hostname, "r": m.Versions.Kernel, "v": kernel, "m": "x86_64"},
 		Session: "/var/lib/php/sessions/sess_" + session, Now: time.Now, Hold: budget.From(q.r.Context()), Run: func(l string) (string, int) { return q.runAs("www-data", l) },
 		Wrote: func(p string, b []byte) { q.keep(p, bytes.Clone(b)) },
+		Moved: func(dir string) { q.dir = dir },
 		Dialled: func(to string) {
 			httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": to, "via": "php"}})
 		},
-		Info: func() string { return phpinfo(m, q.s.k, q.s.software(), q.r) },
+		Info: func() string { return phpInfo(m, q.s.k, q.s.software(), q.r) },
 		Disk: func() (total, free float64) {
 			for _, x := range world.Mounts(m) {
 				if x.Target == "/" {
@@ -107,7 +110,7 @@ func (q *req) printed(r php.Result) {
 	q.dynamic(code, ctype, r.Out, more...)
 }
 
-var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi"}
+var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "drupal", "joomla", "craft"}
 
 // php is what somebody left in the root while they set one of its programs up.
 func (s *site) php() product {
@@ -115,7 +118,7 @@ func (s *site) php() product {
 		return slices.ContainsFunc(phpFamily, func(n string) bool { return s.m.Story.HasOn(n, port) })
 	}}
 	for _, at := range s.choose("phpinfo", 1, "/phpinfo.php", "/info.php", "/test.php", "/php_info.php", "/phpinfo", "/i.php", "/_profiler/phpinfo") {
-		p.exact[at] = func(q *req) { q.html(phpinfo(s.m, s.k, s.software(), q.r)) }
+		p.exact[at] = func(q *req) { q.html(phpInfo(s.m, s.k, s.software(), q.r)) }
 	}
 	return p
 }
@@ -218,10 +221,14 @@ func (s *site) laravel() product {
 		at := now.UTC().Add(-m.Story.Ago("web/telescope", 70*time.Second, now))
 		q.json(toJSON(map[string]any{"entries": []any{map[string]any{"id": m.Seed.UUID("telescope/1"), "sequence": m.Story.Counter("web/telescope", 0.02, now), "batch_id": m.Seed.UUID("telescope/b"), "type": "request", "content": map[string]any{"ip_address": world.Peers(m)[3].IP.String(), "uri": "/api/v1/jobs", "method": "GET", "headers": map[string]string{"authorization": "Bearer " + s.k.gateway, "host": m.FQDN()}, "response_status": 200, "duration": 40 + m.Seed.Int("telescope/ms", 400)}, "tags": []any{}, "created_at": at.Format(time.DateTime)}}, "status": "enabled"}))
 	}
-	return product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
+	p := product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
 		"/_ignition/health-check": func(q *req) { q.json(`{"can_execute_commands":true}`) }, "/_ignition/execute-solution": (*req).ignition,
 		"/telescope": func(q *req) { q.redirect("/telescope/requests") }, "/telescope/requests": telescope, "/telescope/telescope-api/requests": telescope,
 	}}
+	if s.livewire() {
+		p.exact["/request-access"], p.exact["/livewire/update"] = (*req).livePage, (*req).liveUpdate
+	}
+	return p
 }
 
 const larval = `Facade\Ignition\Solutions\`
@@ -383,7 +390,7 @@ func (q *req) gadget(b string) string {
 	case "", "current", "dispatch", "dispatchnow", "run", "load":
 		return ""
 	case "phpinfo":
-		return phpinfo(q.s.m, q.s.k, q.s.software(), q.r)
+		return phpInfo(q.s.m, q.s.k, q.s.software(), q.r)
 	case "assert", "eval", "create_function":
 		return q.eval(root+"/index.php", "<?php "+strings.TrimSuffix(arg, ";")+";").Out
 	}
@@ -498,7 +505,7 @@ func (q *req) pma(at string) {
 		q.fail(http.StatusNotFound)
 		return
 	}
-	data := map[string]any{"At": at}
+	data := map[string]any{"At": at, "Server": world.MySQL.Version}
 	in := q.signedIn("phpMyAdmin")
 	if user := q.get("pma_username"); user != "" && !in {
 		if !q.enter(user, q.get("pma_password"), "root", "wordpress", "inference") {
@@ -506,6 +513,7 @@ func (q *req) pma(at string) {
 			q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
 			return
 		}
+		q.note("mysql user", user)
 		q.send(http.StatusFound, "text/html; charset=utf-8", nil, "Location", q.origin()+at+"index.php?route=/", "Set-Cookie", q.session("phpMyAdmin", 26))
 		return
 	}
@@ -513,31 +521,61 @@ func (q *req) pma(at string) {
 		q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
 		return
 	}
-	data["In"] = true
+	db := q.get("db")
+	if db != "" && q.get("table") != "" && q.get("sql_query") == "" {
+		data["Results"] = q.query(db, "SELECT * FROM "+quoted(q.get("table"))+" LIMIT 25", true)
+	}
 	if sql := q.get("sql_query"); sql != "" {
-		q.sql(sql)
+		l := q.query(db, sql, false)
 		if q.get("ajax_request") != "" {
-			q.json(toJSON(map[string]any{"success": true, "message": "<div class=\"alert alert-success\" role=\"alert\">MySQL returned an empty result set (i.e. zero rows).</div>", "sql_query": sql}))
+			q.pmaAjax(sql, l)
 			return
 		}
-		data["SQL"] = sql
+		data["Results"] = l
+	}
+	data["In"], data["User"], data["DB"], data["DBs"] = true, cmp.Or(q.noted("mysql user"), "root"), db, q.column("", "show databases")
+	if db != "" {
+		data["Tables"] = q.column(db, "show tables")
 	}
 	q.page("phpmyadmin.html", data)
 }
 
-// sql does what somebody with a database's rights does to a web server: write a page with a query.
-func (q *req) sql(text string) {
+// pmaAjax answers the page's own script, and those who write such scripts themselves.
+func (q *req) pmaAjax(sql string, l []table) {
+	v := map[string]any{"success": true}
+	for _, t := range l {
+		if t.Err != "" {
+			v["success"] = false
+		}
+	}
+	b, ok := q.rendered("pma-results", l)
+	if !ok {
+		return
+	}
+	if v["message"] = b; v["success"] == false {
+		delete(v, "message")
+		v["error"] = b
+	} else {
+		v["sql_query"] = sql
+	}
+	q.json(toJSON(v))
+}
+
+// sql does what somebody with a database's rights does to a web server: write a page with a query. It reports whether
+// that was all there was to do.
+func (q *req) sql(text string) bool {
 	httpx.Log(q.r, event.Event{Kind: event.Command, Command: text, Path: q.r.URL.Path, Data: map[string]any{"via": q.r.URL.Path, "protocol": "mysql"}})
-	if m := outfile.FindStringSubmatch(text); m != nil {
+	page := text[:min(len(text), 128<<10)] // more is no page, and takes a quarter of a second to read
+	if m := outfile.FindStringSubmatch(page); m != nil {
 		var b strings.Builder
 		for _, l := range sqlText.FindAllString(m[1], 16) {
 			b.WriteString(literal(l))
 		}
 		b.WriteString(literal(m[3]) + "\n")
 		q.written(m[2], b.String())
-		return
+		return true
 	}
-	for _, m := range logFile.FindAllStringSubmatch(text, 4) {
+	for _, m := range logFile.FindAllStringSubmatch(page, 4) {
 		if m[1] != "general_log" {
 			q.note("sql log", strings.TrimSpace(m[2]))
 		}
@@ -545,6 +583,7 @@ func (q *req) sql(text string) {
 	if to := q.noted("sql log"); to != "" && strings.Contains(text, "<?") {
 		q.written(to, "/usr/sbin/mysqld, Version: "+mysqlVersion+". started with:\nTcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock\nTime                 Id Command    Argument\n"+time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")+"\t   41 Query\t"+text+"\n")
 	}
+	return false
 }
 
 var mysqlVersion = world.MySQL.Version + " ((Ubuntu))"
@@ -552,4 +591,27 @@ var mysqlVersion = world.MySQL.Version + " ((Ubuntu))"
 func (q *req) written(p, body string) {
 	q.keep(p, []byte(body))
 	q.put(path.Clean("/"+p), []byte(body))
+}
+
+var nested = regexp.MustCompile(`(?:\[\w{0,8}\]){40}`)
+
+// exhausted answers a form whose fields are nested until PHP has no memory left, which is how one finds out whether it
+// gives itself away afterwards (CVE-2026-109618, CVE-2026-109619). Nothing more comes of it here: what follows is made
+// for the memory of a real process. On half of the installs errors are shown, and there the check succeeds.
+func (q *req) exhausted(here []*product) bool {
+	b := httpx.Body(q.r)
+	if len(b) < 500<<10 || !strings.HasPrefix(q.r.Header.Get("Content-Type"), "multipart/") || !nested.Match(b[len(b)-32<<10:]) || q.path != "/" && !strings.HasSuffix(q.path, ".php") {
+		return false
+	}
+	q.known("php2shell") // it stands behind more than is searched of a body
+	if p := frontOf(here); p == nil || world.RunsOn(q.s.m, p.name, q.port) != world.PHP {
+		return false
+	}
+	q.by = world.PHP
+	if q.s.m.Seed.Int("php/display", 2) == 0 {
+		q.html("", "X-Powered-By", "PHP/"+phpVersion)
+		return true
+	}
+	q.html("<br />\n<b>Fatal error</b>:  Allowed memory size of 134217728 bytes exhausted (tried to allocate "+fmt.Sprint(4096*(3+len(b)%9))+" bytes) in <b>Unknown</b> on line <b>0</b><br />\n", "X-Powered-By", "PHP/"+phpVersion)
+	return true
 }

@@ -137,3 +137,20 @@ func TestReaches(t *testing.T) {
 		t.Error("what was fetched from is not there")
 	}
 }
+
+func TestAmazon(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	for name, want := range map[string]bool{"sts.amazonaws.com": true, "sts.eu-west-1.amazonaws.com": true, "s3.eu-west-1.amazonaws.com": true, "some.bucket.s3.eu-west-1.amazonaws.com": true, "some-bucket.s3.amazonaws.com": true, "bedrock-runtime.us-east-1.amazonaws.com": true,
+		"nothing.us-east-1.amazonaws.com": false, "sts.us-east-9.amazonaws.com": false, "ec2-192-0-2-1.compute-1.amazonaws.com": false, "sts.amazonaws.com.example.com": false} {
+		a, err := Lookup(d, nil, "", name)
+		if (err == nil) != want || want && !Reaches(d, a.First(), 443) || want && Reaches(d, a.First(), 22) {
+			t.Errorf("%s is at %v (%v)", name, a.V4, err)
+		}
+	}
+	a, _ := Lookup(d, nil, "", "one.s3.eu-west-1.amazonaws.com")
+	b, _ := Lookup(d, nil, "", "s3.eu-west-1.amazonaws.com")
+	if a.First() != b.First() {
+		t.Errorf("a bucket is at %v, and S3 at %v", a.V4, b.V4)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 var (
@@ -41,7 +42,7 @@ func Signers(m *identity.Machine) ([]gossh.Signer, error) {
 }
 
 func signers(m *identity.Machine) ([]gossh.Signer, error) {
-	r, err := rsaKey(m.Own(), 3072)
+	r, err := RSA(m.Own(), "ssh/rsa", 3072)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +100,9 @@ func ecdsaKey(s identity.Seed) (*ecdsa.PrivateKey, error) {
 	return nil, err
 }
 
-// rsaKey searches for primes itself: crypto/rsa takes care never to give the same key for the same random bytes.
-func rsaKey(s identity.Seed, size int) (*rsa.PrivateKey, error) {
+// RSA is the key that a seed has under a label. It searches for primes itself: crypto/rsa takes care never to give the
+// same key for the same random bytes.
+func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 	e := big.NewInt(65537)
 	one := big.NewInt(1)
 	next := func(label string) (*big.Int, error) {
@@ -114,18 +116,18 @@ func rsaKey(s identity.Seed, size int) (*rsa.PrivateKey, error) {
 			b[len(b)-1] |= 1
 			p := new(big.Int).SetBytes(b)
 			for range 512 { // close by, which is quicker than starting afresh
-				if p.ProbablyPrime(20) && new(big.Int).GCD(nil, nil, e, new(big.Int).Sub(p, one)).Cmp(one) == 0 {
+				if prime.ForRSA(p) {
 					return p, nil
 				}
 				p.Add(p, big.NewInt(2))
 			}
 		}
 	}
-	p, err := next("ssh/rsa/p")
+	p, err := next(label + "/p")
 	if err != nil {
 		return nil, err
 	}
-	q, err := next("ssh/rsa/q")
+	q, err := next(label + "/q")
 	if err != nil {
 		return nil, err
 	}

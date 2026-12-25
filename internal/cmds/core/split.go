@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 func init() { bin(split, "split") }
@@ -136,7 +138,15 @@ func split(ctx context.Context, p *shell.Proc) int {
 			return errf(p, "invalid number of %s: %s", map[bool]string{true: "bytes", false: "lines"}[mode == "b"], curly(v))
 		}
 	}
-	b, err := slurpFile(ctx, p, in)
+	var b []byte
+	r, err := open(ctx, p, in)
+	whole, isWhole := bigFile(r)
+	if mode != "b" && (mode != "n" || by != "") {
+		isWhole = false
+	}
+	if err == nil && !isWhole {
+		b, err = slurp(ctx, r)
+	}
 	if err != nil {
 		if isDir(p, in) {
 			return errf(p, "%s: Is a directory", in)
@@ -174,8 +184,10 @@ func split(ctx context.Context, p *shell.Proc) int {
 		return lead + string(s) + f.get("additional-suffix", "")
 	}
 	made, status := 0, 0
+	var body *vfs.Body
+	var from io.Reader // the next piece, when it is one of a big file
 	put := func(part []byte) bool {
-		if len(part) == 0 && (f.has("e") || f.has("filter")) {
+		if len(part) == 0 && from == nil && (f.has("e") || f.has("filter")) {
 			return true
 		}
 		name := suffix(made + int(start))
@@ -192,7 +204,7 @@ func split(ctx context.Context, p *shell.Proc) int {
 			if f.has("verbose") {
 				_, _ = fmt.Fprintf(p.Stdout, "executing with FILE=%s\n", quoteName(name))
 			}
-			switch status = with(p, bytes.NewReader(part), nil, nil).With("FILE="+name).Script(ctx, cmd); {
+			switch status = with(p, pieceOf(from, part), nil, nil).With("FILE="+name).Script(ctx, cmd); {
 			case status > 128 && killedBy(status-128) != "":
 				errf(p, "with FILE=%s, signal %s from command: %s", name, killedBy(status-128), cmd)
 			case status != 0:
@@ -203,13 +215,43 @@ func split(ctx context.Context, p *shell.Proc) int {
 		if f.has("verbose") {
 			_, _ = fmt.Fprintf(p.Stdout, "creating file %s\n", quote(name))
 		}
-		if err := save(p, name, part, umasked, false); err != nil {
+		var err error
+		if body != nil {
+			err = p.FS.WriteBody(loc(p, name), body, false, 0o666&^umask(p))
+		} else {
+			if from != nil {
+				part, _ = slurp(ctx, from)
+			}
+			err = save(p, name, part, umasked, false)
+		}
+		if err != nil {
 			errf(p, "%s: %s", name, errno(err))
 			return false
 		}
 		return ctx.Err() == nil
 	}
 	failed := func() int { return or2(status, 1) }
+	if isWhole {
+		all := whole.left()
+		sizes := func(i int64) int64 {
+			if mode == "b" {
+				return n
+			}
+			return all/n + int64(b2i(i < all%n))
+		}
+		if pick > 0 {
+			for i := range pick - 1 {
+				whole.at += sizes(i)
+			}
+			whole.end = whole.at + sizes(pick-1)
+			_, _ = io.CopyBuffer(struct{ io.Writer }{p.Stdout}, &quit{ctx, whole}, make([]byte, 64<<10))
+			return 0
+		}
+		if !cutUp(ctx, p, whole, sizes, func(b *vfs.Body, r io.Reader) bool { body, from = b, r; return put(nil) }) {
+			return failed()
+		}
+		return 0
+	}
 
 	if mode == "n" {
 		chunk := func(k int64) []byte { // of the bytes
@@ -310,4 +352,11 @@ func or2(n, other int) int {
 		return n
 	}
 	return other
+}
+
+func pieceOf(r io.Reader, b []byte) io.Reader {
+	if r != nil {
+		return r
+	}
+	return bytes.NewReader(b)
 }

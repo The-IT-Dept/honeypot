@@ -230,6 +230,9 @@ func busybox(ctx context.Context, p *shell.Proc) int {
 		}
 		return e.end(1)
 	}
+	if name == "wget" { // which says what went wrong even when it is to be quiet
+		q.Args, e.quiet = aloud(q.Args)
+	}
 	if turn := layout(&q, name); turn != nil && build.links {
 		out := &relay{w: q.Stdout, turn: turn}
 		defer out.flush()
@@ -248,6 +251,36 @@ func busybox(ctx context.Context, p *shell.Proc) int {
 	}
 	e.usage()
 	return e.end(1)
+}
+
+// aloud is what wget was given but for the option to be quiet, and whether that was there.
+func aloud(args []string) (l []string, quiet bool) {
+	value := false
+	for _, a := range args {
+		if value || len(a) < 2 || a[0] != '-' {
+			l, value = append(l, a), false
+			continue
+		}
+		if a == "--quiet" {
+			quiet = true
+			continue
+		}
+		if a[1] != '-' {
+			n := strings.IndexAny(a, "OoPUTtY") // what follows one of these is for it
+			if n < 0 {
+				n = len(a)
+			}
+			value = n == len(a)-1
+			if s := strings.ReplaceAll(a[:n], "q", ""); s != a[:n] {
+				quiet = true
+				if a = s + a[n:]; a == "-" {
+					continue
+				}
+			}
+		}
+		l = append(l, a)
+	}
+	return l, quiet
 }
 
 var signalName = regexp.MustCompile(`([ \d]\d)\) SIG(\w+)`)
@@ -334,6 +367,7 @@ type rephrase struct {
 	line   []byte
 	said   bool
 	used   bool // the usage has been shown, and nothing follows it
+	quiet  bool // only what went wrong is said
 }
 
 var gnuSays = []struct {
@@ -539,6 +573,11 @@ func (r *rephrase) say(l string) error {
 			}
 			l = strings.Replace(l, "@: ", r.applet+": ", 1)
 			break
+		}
+	}
+	if r.quiet {
+		if l = l[strings.LastIndexByte(l, '\n')+1:]; !strings.HasPrefix(l, "wget: ") {
+			return nil
 		}
 	}
 	_, err := io.WriteString(r.w, l+"\n")

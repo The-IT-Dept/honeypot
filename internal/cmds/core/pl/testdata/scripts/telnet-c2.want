@@ -1,0 +1,13 @@
+HELLO linux|perl
+ping -> PONG
+RUN echo hi; exit 3 -> OUT[3] hi
+SET a=1 -> a=1
+set b=x=y -> a=1,b=x=y
+EVAL 6*7 -> 42
+EVAL die "no" -> ERR no
+dance -> ?dance
+BYE -> GONE
+eof
+0
+=> 0
+--

@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/store"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // Headline says who a party is and what it came to, in one line of safe text.
@@ -35,6 +36,12 @@ func Headline(x evidence.Party) string {
 		did = "left something behind"
 	} else if x.Entry == "" && x.Did == "entered" {
 		did = "gave commands"
+	}
+	if len(x.Taken) > 0 {
+		if i := strings.LastIndex(did, " and "); i > 0 {
+			did = did[:i] + ", " + did[i+5:]
+		}
+		did += " and took files"
 	}
 	s := who + " " + did
 	if len(names) > 0 {
@@ -67,6 +74,25 @@ func LeftLine(l evidence.Left) string {
 		s += "  " + l.SHA256
 	}
 	return store.Show(s)
+}
+
+// maxTold is how many of the files that somebody took are told of one by one.
+const maxTold = 12
+
+// TakenLines are the files that they took, first the secrets and then the largest.
+func TakenLines(l []evidence.Haul) (out []string) {
+	var rest int64
+	for i, h := range l {
+		if i < maxTold {
+			out = append(out, store.Show(h.String()))
+			continue
+		}
+		rest += h.Sent
+	}
+	if n := len(l) - maxTold; n > 0 {
+		out = append(out, fmt.Sprintf("and %d more, %s of them", n, taken.Bytes(rest)))
+	}
+	return out
 }
 
 // BaitLine tells of a credential that came back.
@@ -220,6 +246,7 @@ func Rows(x evidence.Party) (out []Row) {
 	if x.Entry != "" {
 		add("in", store.Show(x.Entry))
 	}
+	add("took", TakenLines(x.Taken)...)
 	var l []string
 	for _, s := range x.Steps {
 		l = append(l, s.At.UTC().Format("15:04:05")+"  "+StepLine(s))

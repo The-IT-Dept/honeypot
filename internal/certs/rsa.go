@@ -1,10 +1,14 @@
 package certs
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"encoding/binary"
 	"errors"
 	"math/big"
+
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 // RSA makes a 2048-bit key from random numbers, always the same one from the same numbers, which crypto/rsa will not do:
@@ -12,7 +16,7 @@ import (
 func RSA(random func() uint64) (*rsa.PrivateKey, error) {
 	const e = 65537
 	one, exp := big.NewInt(1), big.NewInt(e)
-	prime := func() *big.Int {
+	next := func() *big.Int {
 		b := make([]byte, 128)
 		for range 20_000 {
 			for i := 0; i < len(b); i += 8 {
@@ -20,13 +24,13 @@ func RSA(random func() uint64) (*rsa.PrivateKey, error) {
 			}
 			b[0], b[127] = b[0]|0xc0, b[127]|1 // so that the product has all its bits
 			p := new(big.Int).SetBytes(b)
-			if p.ProbablyPrime(20) && new(big.Int).GCD(nil, nil, exp, new(big.Int).Sub(p, one)).Cmp(one) == 0 {
+			if prime.ForRSA(p) {
 				return p
 			}
 		}
 		return nil
 	}
-	p, q := prime(), prime()
+	p, q := next(), next()
 	if p == nil || q == nil || p.Cmp(q) == 0 {
 		return nil, errors.New("certs: the random numbers are not random")
 	}
@@ -34,4 +38,18 @@ func RSA(random func() uint64) (*rsa.PrivateKey, error) {
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: e}, D: new(big.Int).ModInverse(exp, phi), Primes: []*big.Int{p, q}}
 	k.Precompute()
 	return k, k.Validate()
+}
+
+// elliptic256 is RSA for a key of the P-256 curve.
+func elliptic256(random func() uint64) (*ecdsa.PrivateKey, error) {
+	b := make([]byte, 32)
+	for range 20 { // nearly every number is one
+		for i := 0; i < len(b); i += 8 {
+			binary.BigEndian.PutUint64(b[i:], random())
+		}
+		if k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), b); err == nil {
+			return k, nil
+		}
+	}
+	return nil, errors.New("certs: the random numbers are not random")
 }

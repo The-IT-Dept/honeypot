@@ -15,6 +15,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/grpc"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -92,8 +93,10 @@ func (n *etcdNotes) header(r *web.Req) string {
 }
 
 // compacted is the oldest revision that is left: the API server throws the older ones away every five minutes.
-func compacted(r *web.Req) int64 {
-	return cluster.Rev(r.M, r.Now.Truncate(5*time.Minute).Add(-5*time.Minute))
+func compacted(r *web.Req) int64 { return compactedAt(r.M.Front(), r.Now) }
+
+func compactedAt(m *identity.Machine, now time.Time) int64 {
+	return cluster.Rev(m, now.Truncate(5*time.Minute).Add(-5*time.Minute))
 }
 
 func (n *etcdNotes) read(r *web.Req, q etcdMsg) (string, error) {
@@ -176,7 +179,7 @@ func (n *etcdNotes) remove(r *web.Req, q etcdMsg) (string, error) {
 	l := n.within(r, q.text[1], q.text[2])
 	r.Command("delete "+event.Cut(q.text[1], 300), map[string]any{"keys": len(l)})
 	if len(l) > 0 {
-		n.del(l)
+		n.del(r, l)
 	}
 	out := n.header(r) + pn(2, len(l))
 	if q.num[3] != 0 {
@@ -291,7 +294,7 @@ func (n *etcdNotes) drop(r *web.Req, id uint64) bool {
 		}
 	}
 	if len(l) > 0 {
-		n.del(l)
+		n.del(r, l)
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()

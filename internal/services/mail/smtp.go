@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -385,7 +384,7 @@ func queueID(m *identity.Machine) string {
 
 // The machine's own sendmail brings mail as well.
 func init() {
-	sys.Deliver = func(p *shell.Proc, from string, to []string, text string) {
+	shell.Deliver = func(p *shell.Proc, from string, to []string, text string) {
 		m := p.Deps.Machine
 		var users []string
 		for _, a := range to {

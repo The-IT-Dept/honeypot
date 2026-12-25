@@ -26,6 +26,8 @@ const (
 	maxMercy       = 4                // how many programs are, before the line itself is
 	maxSessionWork = 5 * time.Minute  // the same for the whole login
 	aloneWork      = 2 * time.Second  // the same once its client has gone: waiting and fetching go on, reckoning for nobody does not
+	aloneShare     = 10               // one part in so many of the time since is allowed as well: an installer that sleeps between its steps gets to its end on a small host
+	aloneMost      = 20 * time.Second // and that comes to no more than this
 	maxJobLife     = 10 * time.Minute // how long background jobs may outlive their line
 	maxDepth       = 100              // functions, scripts and substitutions inside one another
 	maxNest        = 2000             // statements inside one another
@@ -66,7 +68,10 @@ type limits struct {
 	vars   atomic.Int64
 	out    atomic.Int64
 	work   atomic.Int64 // nanoseconds
+	paid   atomic.Int64 // bytes of files that went to the client: see taking
 	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
+	left   atomic.Int64 // when the last of them went, in Unix nanoseconds
+	extra  atomic.Int64 // what lines may have besides maxWork, for a server that goes on for long
 
 	src     netip.Addr
 	account *budget.Account
@@ -167,7 +172,10 @@ func Idle(ctx context.Context) func() {
 // spent reports whether the login has used all it may; its shell then ends.
 func (l *limits) spent() bool {
 	work, alone := l.work.Load(), l.alone.Load()
-	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork || alone != 0 && work >= alone
+	if alone != 0 && work >= alone {
+		alone += min(time.Now().UnixNano()-l.left.Load(), int64(aloneShare*(aloneMost-aloneWork))) / aloneShare
+	}
+	return l.out.Load() >= maxOutput || time.Duration(work-l.extra.Load()) >= maxSessionWork+time.Duration(l.paid.Load())*workEach || alone != 0 && work >= alone
 }
 
 // quota is what one line may use. Its clock counts only goroutines that are running, not ones that sleep or wait for
@@ -181,21 +189,23 @@ type quota struct {
 	out    atomic.Int64
 	refuse atomic.Int64 // forks refused
 	halts  atomic.Int64 // processes stopped by Ctrl-Z
+	taking taking
 	wanted func() bool
 	turn   func() // rest
 
 	mu       sync.Mutex
 	refs     int // the line itself and its background jobs
 	active   int
-	resting  int             // places that are lent to somebody, or not given yet
-	waiting  int             // goroutines that would be active if they did not wait
-	threads  int             // all goroutines but the first of each program
-	entering <-chan struct{} // closed once the last to ask for a place has it
-	asking   int             // how many stand in line for one
-	unasked  int             // and of those, how many are to give it back at once, since another has left
-	programs []*process      // those that run, oldest first
-	mercy    int64           // programs killed for the line
-	hit      []string        // the limits that were reached, for the log
+	resting  int                        // places that are lent to somebody, or not given yet
+	waiting  int                        // goroutines that would be active if they did not wait
+	threads  int                        // all goroutines but the first of each program
+	entering map[*process]chan struct{} // by who asks for a place, or nil for the shell: closed once the last has it
+	asking   int                        // how many stand in line for one
+	unasked  int                        // and of those, how many are to give it back at once, since another has left
+	behind   []chan struct{}            // threads that wait for entering, or for the place of one that stops
+	programs []*process                 // those that run, oldest first
+	mercy    int64                      // programs killed for the line
+	hit      []string                   // the limits that were reached, for the log
 	since    time.Time
 	used     time.Duration
 	timer    *time.Timer
@@ -229,7 +239,7 @@ func (b *quota) places() int { return max(0, min(b.active, max(b.active+b.waitin
 func (b *quota) tick() {
 	b.mu.Lock()
 	b.advance()
-	more, mercy := time.Duration(b.mercy)*moreWork, b.mercy
+	more, mercy := time.Duration(b.mercy)*moreWork+time.Duration(b.lim.extra.Load())+b.taking.earned(), b.mercy
 	spent := b.lim.spent()
 	over := b.used > maxWork+more || b.used > tiredWork+more && b.lim.turn.Tired() || spent
 	if b.refs > 0 && b.ctx.Err() == nil && !spent {
@@ -318,17 +328,25 @@ func (b *quota) leave() { b.change(-1, 0, 0) }
 
 // change adds to the numbers of goroutines that run and that wait, and of threads, and gets or gives back a place for
 // the program if that makes a difference. A thread whose program is standing in line already waits with it.
-func (b *quota) change(active, waiting, threads int) {
+func (b *quota) change(active, waiting, threads int) { b.changeOf(nil, active, waiting, threads) }
+
+// changeOf is change for a thread of who. It must not wait for the place of another program, as its own may have one, which
+// the other then waits for. But programs that forked are in one quota: one that stops leaves its place to a thread that
+// waits, whoever's it is.
+func (b *quota) changeOf(who *process, active, waiting, threads int) {
 	b.mu.Lock()
 	b.advance()
 	before := b.places()
 	b.active, b.waiting, b.threads = b.active+active, b.waiting+waiting, b.threads+threads
 	after := b.places()
-	entering := b.entering
+	entering := b.entering[who]
 	var in chan struct{}
 	if after > before {
 		in = make(chan struct{})
-		b.entering = in
+		if b.entering == nil {
+			b.entering = map[*process]chan struct{}{}
+		}
+		b.entering[who] = in
 		b.asking++
 		b.resting++ // until it has the place
 	}
@@ -336,6 +354,15 @@ func (b *quota) change(active, waiting, threads int) {
 	if leave && coming > 0 && before <= coming { // it has none yet: to leave now would do nothing, and the place be kept for good
 		b.unasked++
 		leave = false
+	}
+	var mine chan struct{}
+	switch {
+	case active > 0 && in == nil && entering != nil:
+		mine = make(chan struct{})
+		b.behind = append(b.behind, mine)
+	case active < 0 && after == before && len(b.behind) > 0: // else nobody would run in it, and the clock go on
+		close(b.behind[0])
+		b.behind = b.behind[1:]
 	}
 	b.mu.Unlock()
 	switch {
@@ -349,6 +376,9 @@ func (b *quota) change(active, waiting, threads int) {
 		if back {
 			b.unasked--
 		}
+		if b.entering[who] == in {
+			delete(b.entering, who)
+		}
 		b.mu.Unlock()
 		close(in)
 		if back {
@@ -356,11 +386,16 @@ func (b *quota) change(active, waiting, threads int) {
 		}
 	case leave:
 		b.lim.turn.Leave()
-	case active > 0 && entering != nil:
+	case mine != nil:
 		select {
+		case <-mine:
+			return
 		case <-entering:
 		case <-b.ctx.Done():
 		}
+		b.mu.Lock()
+		b.behind = slices.DeleteFunc(b.behind, func(c chan struct{}) bool { return c == mine })
+		b.mu.Unlock()
 	}
 }
 
@@ -383,15 +418,17 @@ func (b *quota) lend(n int) {
 	b.mu.Unlock()
 }
 
-func (b *quota) idle() func() {
+func (b *quota) idle() func() { return b.idleOf(nil) }
+
+func (b *quota) idleOf(who *process) func() {
 	b.mu.Lock()
 	runs := b.active > 0
 	b.mu.Unlock()
 	if !runs { // the shell of a login has a quota before its first line: to enter it would keep a place for ever
 		return func() {}
 	}
-	b.change(-1, 1, 0)
-	return func() { b.change(1, -1, 0) }
+	b.changeOf(who, -1, 1, 0)
+	return func() { b.changeOf(who, 1, -1, 0) }
 }
 
 func (b *quota) hold() { b.mu.Lock(); b.refs++; b.mu.Unlock() }
@@ -411,7 +448,7 @@ func (b *quota) release() {
 
 // step spends n steps, reporting whether any are left.
 func (b *quota) step(ctx context.Context, n int64) bool {
-	s := b.steps.Add(n)
+	s := b.steps.Add(n) - b.taking.carried.Load()/stepEach
 	if s > maxSteps {
 		b.mu.Lock()
 		mercy := b.mercy

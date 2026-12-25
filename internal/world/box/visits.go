@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,13 +28,17 @@ type Visit struct {
 	UID    int
 	From   string
 	Port   uint16
+	To     uint16 // the port of the machine's that it came to, 0 for the usual one
 	TTY    string // "pts/0", or empty for a command
 	PID    int    // of its sshd or login
+	Seen   bool   // PID is that of a process
 	Method string // password, publickey or keyboard-interactive; telnet for login(1)
 	Key    string // "RSA SHA256:...", of a public key
 	In     time.Time
 	Out    time.Time // zero while it lasts
 	Failed bool
+	Closed bool // it is not a try, but the end of a connection that let nobody in
+	Many   bool // which sshd ended, after too many tries
 	Again  bool // another terminal of the login before it
 }
 
@@ -70,14 +75,50 @@ func Visits(o *vfs.Overlay) (l []Visit) {
 func changeVisits(o *vfs.Overlay, f func([]Visit) []Visit) {
 	defer lock(o)()
 	l := f(Visits(o))
-	Store(o, "visits", l[max(0, len(l)-maxVisits):])
+	l = l[max(0, len(l)-maxVisits):]
+	Store(o, "visits", l)
+	inRecords(o, l)
+}
+
+// inRecords has the files that last, lastb and utmpdump read tell of the visits.
+func inRecords(o *vfs.Overlay, l []Visit) {
+	var all []world.Entry
+	for _, v := range l {
+		if v.Closed || v.Failed && v.Method == "publickey" {
+			continue
+		}
+		e := world.Entry{Login: world.Login{User: v.User, TTY: v.TTY, From: v.From, In: v.In, Out: v.Out}, UID: v.UID, PID: v.PID, Failed: v.Failed}
+		if v.Failed {
+			e.TTY = pick(v.Method == "telnet", "pts/0", "ssh:notty")
+		}
+		all = append(all, e)
+	}
+	for name, f := range world.Records {
+		o.Derive(name, func(was []byte) []byte { return f(was, all) })
+	}
+}
+
+// Failures are the tries of the source that lastb tells of.
+func Failures(o *vfs.Overlay) []Visit {
+	return slices.DeleteFunc(Visits(o), func(v Visit) bool { return !v.Failed || v.Closed || v.Method == "publickey" })
 }
 
 // Arrive records a login, or one that failed, and returns it with its number and process.
 func Arrive(m *identity.Machine, o *vfs.Overlay, v Visit) Visit {
 	v.In = v.In.UTC()
-	v.PID = telemetry.PIDAt(m, v.In)
+	fresh := v.PID == 0
+	if fresh {
+		v.PID = telemetry.PIDAt(m, v.In)
+	}
+	defer func() { authlog(m, o, v.In, false) }()
 	changeVisits(o, func(l []Visit) []Visit {
+		if fresh {
+			for _, x := range l { // each connection has a process of its own, however fast they come
+				if x.PID >= v.PID && x.PID-v.PID < maxVisits*2 && x.In.After(v.In.Add(-time.Minute)) {
+					v.PID = x.PID + 1
+				}
+			}
+		}
 		if v.Failed {
 			return append(l, v)
 		}
@@ -122,6 +163,18 @@ func Sit(m *identity.Machine, o *vfs.Overlay, id int) (tty string) {
 	return tty
 }
 
+// Previous is what the "Last login" of the login with this number says: what last has of the user before it.
+func Previous(o *vfs.Overlay, id int) (s string) {
+	l := Visits(o)
+	at := slices.IndexFunc(l, func(v Visit) bool { return v.ID == id })
+	for _, v := range l[:max(at, 0)] {
+		if v.User == l[at].User && v.TTY != "" && !v.Failed {
+			s = v.In.Format(time.ANSIC) + " from " + v.From
+		}
+	}
+	return s
+}
+
 // before is the login that the shell's "Last login" tells a source of when it comes for the first time.
 func before(m *identity.Machine, v Visit) Visit {
 	at := v.In.Add(-time.Duration(3*3600+m.Seed.Int("lastlogin/"+v.User, 40*3600)) * time.Second)
@@ -147,10 +200,22 @@ func Depart(o *vfs.Overlay, id int, at time.Time) {
 // Settle gives the logins that are open the process that the shell shows for them, once it is running.
 func Settle(o *vfs.Overlay, procs *shell.Procs) {
 	changeVisits(o, func(l []Visit) []Visit {
+		var all []shell.Process // looked at once, and only if a login waits for it: there may be thousands
+		taken := map[int]bool{}
+		for _, v := range l {
+			taken[v.PID] = taken[v.PID] || v.Seen
+		}
 		for i, v := range l {
-			for _, x := range procs.List() {
-				if v.Open() && v.Method != "telnet" && x.Args == "sshd: "+v.User+"@"+pick(v.TTY == "", "notty", v.TTY) && !x.Start.Before(v.In.Add(-time.Second)) {
-					l[i].PID = x.PID
+			if !v.Open() || v.Seen || v.Method == "telnet" {
+				continue
+			}
+			if all == nil {
+				all = procs.List()
+			}
+			sshd := "sshd: " + v.User + "@" + pick(v.TTY == "", "notty", v.TTY)
+			for _, x := range all {
+				if x.Args == sshd && !taken[x.PID] && !x.Start.Before(v.In.Add(-time.Second)) {
+					l[i].PID, l[i].Seen, taken[x.PID] = x.PID, true, true
 					break
 				}
 			}
@@ -186,25 +251,21 @@ func staff(m *identity.Machine, o *vfs.Overlay, now time.Time) []world.Login {
 	})
 }
 
-// Journal is world.Journal with the logins of the source.
+// Journal is world.Journal with the logins of the source and what else it caused.
 func Journal(m *identity.Machine, o *vfs.Overlay, from, to time.Time) []world.LogLine {
 	l := world.JournalOf(m, staff(m, o, to), from, to)
-	logind := 0
-	for _, u := range world.Units(m) {
-		if u.Name == "systemd-logind" {
-			logind = u.PID
-		}
-	}
+	pid := logind(m)
 	for _, v := range Visits(o) {
 		if v.Again {
 			continue
 		}
-		for _, x := range v.lines(logind) {
+		for _, x := range v.lines(pid) {
 			if !x.At.Before(from) && !x.At.After(to) {
 				l = append(l, x)
 			}
 		}
 	}
+	l = append(l, noted(o, from, to)...)
 	slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
 	return l
 }
@@ -219,8 +280,23 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 		l = append(l, world.LogLine{At: t.Add(time.Duration(after) * time.Microsecond), Unit: unit, Prog: prog, PID: pid, Text: fmt.Sprintf(f, a...)})
 	}
 	from := fmt.Sprintf("%s port %d", v.From, v.Port)
-	if v.Failed {
-		who := pick(v.UID < 0, "invalid user "+v.User, v.User)
+	switch who := pick(v.UID < 0, "invalid user "+v.User, v.User); {
+	case v.Closed:
+		who = pick(v.UID < 0, "", "authenticating user ") + who + " " + from
+		if v.Many {
+			add(v.In, 0, unit, prog, v.PID, "error: maximum authentication attempts exceeded for %s from %s ssh2 [preauth]", pick(v.UID < 0, "invalid user "+v.User, v.User), from)
+			add(v.In, 61, unit, prog, v.PID, "Disconnecting %s: Too many authentication failures [preauth]", who)
+			return l
+		}
+		if v.UID < 0 && v.Method == "publickey" { // or a password has said so already
+			add(v.In, -600_000, unit, prog, v.PID, "Invalid user %s from %s", v.User, from)
+		}
+		add(v.In, 0, unit, prog, v.PID, "Connection closed by %s [preauth]", who)
+		return l
+	case v.Failed && v.Method == "publickey":
+		add(v.In, 0, unit, prog, v.PID, "Failed publickey for %s from %s ssh2: %s", who, from, v.Key)
+		return l
+	case v.Failed:
 		if v.UID < 0 && prog == "sshd" {
 			add(v.In, -2_100_000, unit, prog, v.PID, "Invalid user %s from %s", v.User, from)
 			add(v.In, -2_000_000, unit, prog, v.PID, "pam_unix(sshd:auth): check pass; user unknown")
@@ -255,8 +331,11 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 	return l
 }
 
-// AuthLog is where rsyslog writes what Auth selects.
-const AuthLog = "/var/log/auth.log"
+// AuthLog and Syslog are where rsyslog writes the journal, what Auth selects to the one and the rest to the other.
+const (
+	AuthLog = "/var/log/auth.log"
+	Syslog  = "/var/log/syslog"
+)
 
 // authState is how far the source's own copy of the file goes, and what it holds if nobody else changed it.
 type authState struct {
@@ -266,50 +345,104 @@ type authState struct {
 
 // Authlog brings the source's auth.log up to date. The machine's own is made when it is read and is the same for
 // everybody, so a source gets a copy when it may look: with force set, or once it has one. What it did to the file, such
-// as emptying or removing it, stays done, and new lines follow it as they would from rsyslog.
+// as emptying or removing it, stays done, and new lines follow it as they would from rsyslog. The same goes for its
+// syslog, of which it has a copy once it caused a line there.
 func Authlog(d svc.Deps, o *vfs.Overlay, now time.Time, force bool) {
+	authlog(d.Machine, o, now, force)
+}
+
+func authlog(m *identity.Machine, o *vfs.Overlay, now time.Time, force bool) {
 	defer lock(o)()
-	midnight := now.UTC().Truncate(24 * time.Hour)
+	rsyslog(m, o, AuthLog, now, force)
+	rsyslog(m, o, Syslog, now, false)
+}
+
+func rsyslog(m *identity.Machine, o *vfs.Overlay, file string, now time.Time, force bool) {
+	midnight, key := now.UTC().Truncate(24*time.Hour), path.Base(file)
 	var st authState
-	Load(o, "auth.log", &st)
+	Load(o, key, &st)
 	if st.To.IsZero() && !force {
 		return
 	}
 	f := o.As(0, 0)
 	f.Now = func() time.Time { return midnight } // the machine's own is empty then, and need not be made to be replaced
-	i, err := f.Lstat(AuthLog)
+	i, err := f.Lstat(file)
 	if err != nil || !i.Mode.IsRegular() {
+		return
+	}
+	if len(i.Data) > maxLogged { // logrotate would have come
+		st.To = now
+		Store(o, key, st)
 		return
 	}
 	from := st.To
 	if from.IsZero() {
-		if from = i.MTime; i.Node == o.Original(AuthLog) || i.Gen != nil {
+		if from = i.MTime; i.Node == o.Original(file) || i.Gen != nil {
 			from = midnight
-			if f.WriteFile(AuthLog, nil, 0o640) != nil {
+			if f.WriteFile(file, nil, 0o640) != nil {
 				return
 			}
 		}
 	}
 	f.Now = func() time.Time { return now }
-	host := d.Machine.Hostname
+	host := m.Hostname
 	if b, err := f.ReadFile("/etc/hostname"); err == nil && len(b) < 100 && len(strings.Fields(string(b))) == 1 {
 		host = strings.TrimSpace(string(b))
 	}
 	var b strings.Builder
-	for _, l := range Journal(d.Machine, o, from, now) {
-		if world.Auth(l) && (l.At.After(st.To) || st.To.IsZero()) {
+	for _, l := range Journal(m, o, from, now) {
+		if world.Auth(l) == (file == AuthLog) && (l.At.After(st.To) || st.To.IsZero()) {
 			b.WriteString(l.Syslog(host))
 		}
 	}
-	if b.Len() > 0 && f.AppendFile(AuthLog, []byte(b.String()), 0o640) != nil {
+	if b.Len() > 0 && f.AppendFile(file, []byte(b.String()), 0o640) != nil {
 		return
 	}
 	st.To = now
-	if i, err := f.Lstat(AuthLog); err == nil && len(i.Data) < 1<<20 {
+	if i, err := f.Lstat(file); err == nil && len(i.Data) < 1<<20 {
 		sum := sha256.Sum256(i.Data)
 		st.Sum = sum[:]
 	}
-	Store(o, "auth.log", st)
+	Store(o, key, st)
+}
+
+const (
+	maxNoted  = 300
+	maxNote   = 1000
+	maxLogged = 4 << 20
+)
+
+// Note has lines in the source's journal, and in its files of rsyslog's, that something it did has caused.
+func Note(d svc.Deps, o *vfs.Overlay, lines ...world.LogLine) {
+	if len(lines) == 0 {
+		return
+	}
+	defer lock(o)()
+	var l []world.LogLine
+	Load(o, "unitlog", &l)
+	for _, x := range lines {
+		if len(x.Text) > maxNote {
+			x.Text = strings.ToValidUTF8(x.Text[:maxNote], "")
+		}
+		l = append(l, x)
+	}
+	size := 0
+	for i := len(l) - 1; i >= 0; i-- { // the newest that there is room for
+		if size += 200 + len(strconv.Quote(l[i].Text)); size > vfs.MaxState*3/4 || len(l)-i > maxNoted {
+			l = l[i+1:]
+			break
+		}
+	}
+	Store(o, "unitlog", l)
+	last := lines[len(lines)-1].At
+	rsyslog(d.Machine, o, AuthLog, last, false)
+	rsyslog(d.Machine, o, Syslog, last, true)
+}
+
+// noted are the lines of Note's that are from from to to.
+func noted(o *vfs.Overlay, from, to time.Time) (l []world.LogLine) {
+	Load(o, "unitlog", &l)
+	return slices.DeleteFunc(l, func(x world.LogLine) bool { return x.At.Before(from) || x.At.After(to) })
 }
 
 // WroteAuthlog reports whether data is what Authlog left in the file, and not something the source put there.
@@ -318,4 +451,77 @@ func WroteAuthlog(o *vfs.Overlay, data []byte) bool {
 	Load(o, "auth.log", &st)
 	sum := sha256.Sum256(data)
 	return string(st.Sum) == string(sum[:])
+}
+
+func init() {
+	shell.OnRun = func(s *shell.Sys, line string) { // by whatever service they came
+		if (strings.Contains(line, "log") || strings.Contains(line, "/var")) && Of(s.Deps) == nil {
+			authlog(s.Deps.Machine, s.FS.Overlay(), time.Now(), true)
+		}
+	}
+	world.OnMerge = append(world.OnMerge, func(m *identity.Machine, to, from *vfs.Overlay) {
+		theirs := Visits(from)
+		if len(theirs) == 0 {
+			return
+		}
+		changeVisits(to, func(l []Visit) []Visit {
+			have := map[int]bool{}
+			for _, v := range l {
+				have[v.ID] = true
+			}
+			for i, v := range theirs {
+				for v.ID > 0 && have[v.ID] {
+					v.ID++
+				}
+				have[v.ID] = true
+				theirs[i] = v
+			}
+			l = append(theirs, l...)
+			slices.SortStableFunc(l, func(a, b Visit) int { return a.In.Compare(b.In) })
+			return l
+		})
+		catchUp(m, to, theirs)
+	})
+}
+
+// catchUp puts the lines of visits that another machine of the same party has seen in the source's own copy of the log,
+// where they belong. Before its first line nothing is added: somebody has emptied it.
+func catchUp(m *identity.Machine, o *vfs.Overlay, l []Visit) {
+	defer lock(o)()
+	var st authState
+	if Load(o, "auth.log", &st); st.To.IsZero() {
+		return // it has none, and gets them all when it looks
+	}
+	f := o.As(0, 0)
+	b, err := f.ReadFile(AuthLog)
+	if err != nil || len(b) == 0 || !WroteAuthlog(o, b) {
+		return
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	first := lines[0]
+	for _, v := range l {
+		for _, x := range v.lines(logind(m)) {
+			if s := x.Syslog(m.Hostname); world.Auth(x) && s > first && !x.At.After(st.To) {
+				lines = append(lines, s)
+			}
+		}
+	}
+	slices.SortStableFunc(lines, func(a, b string) int { return strings.Compare(a[:min(len(a), 32)], b[:min(len(b), 32)]) })
+	out := []byte(strings.Join(lines, ""))
+	if i, err := f.Lstat(AuthLog); err == nil && f.WriteFile(AuthLog, out, 0o640) == nil {
+		_ = f.Chtimes(AuthLog, i.MTime)
+		sum := sha256.Sum256(out)
+		st.Sum = sum[:]
+		Store(o, "auth.log", st)
+	}
+}
+
+// logind is its process.
+func logind(m *identity.Machine) int {
+	for _, u := range world.Units(m) {
+		if u.Name == "systemd-logind" {
+			return u.PID
+		}
+	}
+	return 0
 }

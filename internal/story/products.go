@@ -26,6 +26,9 @@ var releases = map[string][]Release{
 	"jenkins":                  {{"2.387.3", ""}, {"2.401.3", ""}, {"2.414.3", ""}, {"2.426.1", ""}, {"2.426.2", ""}, {"2.430", ""}, {"2.435", ""}, {"2.437", ""}, {"2.439", ""}, {"2.440", ""}, {"2.441", ""}},
 	"ollama": {{"0.13.0", "604e43b28d12677c96675ba368eee20a2bed2c24"}, {"0.13.1", "5317202c38437867bc6c9ed21ffc5c949ab6794c"}, {"0.13.2", "0c787231741eaa2e6d5b145e8565a62364a852b3"}, {"0.13.3", "709f842457f40550c88da80f84bc8d7ba29371b9"}, {"0.13.4", "89eb795293f353d575ab52eb9252f73e0269819c"},
 		{"0.13.5", "7325791599409de52534429897481918717a9e85"}},
+	// Flowise 2.2 has no accounts and 3.0 has; all of these run what an MCP server's settings say (CVE-2025-59528).
+	"flowise": {{"2.2.7-patch.1", ""}, {"2.2.8", ""}, {"3.0.4", ""}, {"3.0.5", ""}},
+	"marimo":  {{"0.20.2", ""}, {"0.20.3", ""}, {"0.20.4", ""}}, // whose terminal is open to all (CVE-2026-39987)
 	"prometheus": {{"3.6.0", "491734606591ef8c188f5489c70380805bc868c0"}, {"3.7.0", "09814effe6c3b4fb4c8e98b578f7205d0228f04d"}, {"3.7.1", "0aeb4fddc93b64e4e95104d5e8ea8b55ad36fb61"}, {"3.7.2", "7f2e7c86f800230ce13ce022cddaeba7cd2a9cc1"}, {"3.7.3", "0a41f0000705c69ab8e0f9a723fc73e39ed62b07"},
 		{"3.8.0", "e44ed351cdf0181f9fde56ba096f4d949f9e295d"}, {"3.8.1", "ed753444ffec98097399d0cfa9073c70a840b812"}},
 	"etcd": {{"3.5.18", "5bca08ec10d2ffcc658a5002381a3e5600d7132f"}, {"3.5.19", "815eaba08570ab0a123d65c12ef419e5b3f8e250"}, {"3.5.20", "ac31c34d0784b6a50a59bc125ccfcbf0ccbe5540"}, {"3.5.21", "a17edfd59754d1aed29c2db33520ab9d401326a5"}, {"3.5.22", "7862c85b61fc9dfb54659dea0269ed647b7c4539"},
@@ -52,10 +55,10 @@ func (s *Story) Release(product string) Release {
 
 // The products a web root can pose as, in families whose members are found together.
 var (
-	phpProducts    = strings.Fields("wordpress phpmyadmin laravel thinkphp phpunit phpcgi")
+	phpProducts    = strings.Fields("wordpress phpmyadmin laravel thinkphp phpunit phpcgi drupal joomla craft")
 	scriptProducts = strings.Fields("nextjs vite graphql")
-	javaProducts   = strings.Fields("spring nacos druid solr geoserver tomcat weblogic jenkins skywalking casbin")
-	edgeProducts   = strings.Fields("fortigate owa apache-status grafana")
+	javaProducts   = strings.Fields("spring nacos druid solr geoserver tomcat weblogic jenkins skywalking casbin ofbiz teamcity metabase struts")
+	edgeProducts   = strings.Fields("fortigate owa apache-status grafana f5")
 	deviceProducts = strings.Fields("hnap netgear tbk vacron jaws dlink-nas luci boa gpon")
 )
 
@@ -77,6 +80,15 @@ func (s *Story) products() {
 	}
 	s.places = [3][]string{take("front", 1+s.n("products/front/n", 2), front), take("second", 1+s.n("products/second/n", 2), second),
 		take("edge", 1, slices.Concat(edgeProducts, deviceProducts))}
+	for i, l := range s.places { // one root is made with one of them
+		first := slices.IndexFunc(l, OwnsSite)
+		s.places[i] = slices.DeleteFunc(slices.Clone(l), func(p string) bool { return OwnsSite(p) && p != l[max(first, 0)] })
+	}
+}
+
+// OwnsSite reports whether a product is what a whole site is made with, so that the front page is its own.
+func OwnsSite(product string) bool {
+	return slices.Contains([]string{"wordpress", "drupal", "joomla", "craft"}, product)
 }
 
 // place is which of the three a port belongs to.
@@ -100,6 +112,13 @@ func (s *Story) Has(product string) bool {
 // HasOn reports whether the web server on port answers as product. With the option bait: all, every one does.
 func (s *Story) HasOn(product string, port uint16) bool {
 	return s.all || slices.Contains(s.places[place(port)], product)
+}
+
+// Only is the story of a server of the same organisation that runs nothing but product, on every port.
+func (s *Story) Only(product string) *Story {
+	one := *s
+	one.all, one.places = false, [3][]string{{product}, {product}, {product}}
+	return &one
 }
 
 // AllBait reports whether the operator wants the web root to answer as everything.

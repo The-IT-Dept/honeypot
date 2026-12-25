@@ -48,9 +48,15 @@ func ProcCPUInfo(m *identity.Machine, now time.Time) []byte {
 	return b.Bytes()
 }
 
+// Huge is how many large pages somebody had the kernel set aside. Whoever mines does.
+type Huge struct{ Small, Large int64 } // of 2 MiB and of 1 GiB
+
+// KB is what they take.
+func (h Huge) KB() int64 { return h.Small<<11 + h.Large<<20 }
+
 // ProcMemInfo is /proc/meminfo.
-func ProcMemInfo(m *identity.Machine, now time.Time) []byte {
-	x := telemetry.MemoryAt(m, now)
+func ProcMemInfo(m *identity.Machine, now time.Time, huge Huge) []byte {
+	x := telemetry.MemoryAt(m, now).Without(huge.KB())
 	var b bytes.Buffer
 	activeFile := (x.Buffers + x.Cached - x.Shmem) * 21 / 100 &^ 3
 	of := func(what string, usual int64) int64 { return m.Own().About("meminfo/"+what, usual, 20) }
@@ -65,9 +71,9 @@ func ProcMemInfo(m *identity.Machine, now time.Time) []byte {
 		{"Shmem", x.Shmem}, {"KReclaimable", x.SReclaimable}, {"Slab", x.SReclaimable + x.SUnreclaim}, {"SReclaimable", x.SReclaimable}, {"SUnreclaim", x.SUnreclaim}, {"KernelStack", of("stack", 101424)}, {"PageTables", of("tables", 684208)},
 		{"SecPageTables", 0}, {"NFS_Unstable", 0}, {"Bounce", 0}, {"WritebackTmp", 0}, {"CommitLimit", x.Total / 2}, {"Committed_AS", of("as", 148204416)}, {"VmallocTotal", 13743895347199}, {"VmallocUsed", of("vmalloc", 3320804)}, {"VmallocChunk", 0},
 		{"Percpu", of("percpu", 1531904)}, {"HardwareCorrupted", 0}, {"AnonHugePages", of("huge", 21817344) &^ 2047}, {"ShmemHugePages", 0}, {"ShmemPmdMapped", 0}, {"FileHugePages", 0}, {"FilePmdMapped", 0}, {"Unaccepted", 0},
-		{"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1}, {"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", low}, {"DirectMap2M", 169703088 - low}, {"DirectMap1G", 1979711488}} {
+		{"HugePages_Total", -2}, {"HugePages_Free", -2}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1}, {"Hugepagesize", 2048}, {"Hugetlb", huge.KB()}, {"DirectMap4k", low}, {"DirectMap2M", 169703088 - low}, {"DirectMap1G", 1979711488}} {
 		if l.v < 0 {
-			fmt.Fprintf(&b, "%-16s%8d\n", l.k+":", 0)
+			fmt.Fprintf(&b, "%-16s%8d\n", l.k+":", pick(l.v == -2, huge.Small, 0))
 			continue
 		}
 		fmt.Fprintf(&b, "%-16s%*d kB\n", l.k+":", min(8, 23-len(l.k)), l.v)
@@ -188,10 +194,14 @@ func (b *builder) proc(now time.Time) {
 	text := func(p, s string) { t.File("/proc/"+p, 0o444, boot, s) }
 	t.Dir("/proc", 0o555, boot)
 	gen("cpuinfo", func(now time.Time) []byte { return ProcCPUInfo(m, now) })
-	gen("meminfo", func(now time.Time) []byte { return ProcMemInfo(m, now) })
+	gen("meminfo", func(now time.Time) []byte { return ProcMemInfo(m, now, Huge{}) })
 	gen("stat", func(now time.Time) []byte { return procStat(m, now) })
 	gen("uptime", func(now time.Time) []byte { return procUptime(m, now) })
 	procs := Processes(m, now)
+	inside := map[int]Pod{}
+	for _, p := range Pods(m) {
+		inside[p.PID], inside[p.Pause()] = p, p
+	}
 	gen("loadavg", func(now time.Time) []byte {
 		l := telemetry.LoadAt(m, now)
 		return fmt.Appendf(nil, "%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], 9+now.Second()%4, len(procs)*3+411, telemetry.PIDAt(m, now))
@@ -204,7 +214,7 @@ func (b *builder) proc(now time.Time) {
 	text("mdstat", MDStat(m))
 	text("devices", "Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n 29 fb\n136 pts\n195 nvidia\n195 nvidiactl\n231 infiniband_verbs\n241 nvme-generic\n242 nvme\n504 nvidia-uvm\n505 nvidia-nvswitch\n506 nvidia-nvlink\n507 nvidia-caps\n\nBlock devices:\n  7 loop\n  9 md\n253 device-mapper\n259 blkext\n")
 	text("partitions", b.partitions())
-	text("modules", ProcModules())
+	gen("modules", func(time.Time) []byte { return []byte(ProcModules(Modules())) })
 	gen("interrupts", func(now time.Time) []byte { return interrupts(m, now) })
 	for _, k := range []string{"kallsyms", "kcore", "kmsg", "sysrq-trigger"} {
 		t.File("/proc/"+k, 0o400, boot, "")
@@ -252,7 +262,11 @@ func (b *builder) proc(now time.Time) {
 		if p.PID == 1 {
 			v.Unit, v.Env = "init.scope", []string{"HOME=/", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + m.Versions.Kernel}
 		} else if b.unit[p.PID] == "" {
-			v.Unit = "system.slice/docker.service"
+			v.Unit = "system.slice/" + pick(m.Serves(), "containerd", "docker") + ".service"
+			if x, ok := inside[p.PID]; ok {
+				v.Unit = x.Slice(m)
+				v.Env = append(v.Env, "HOSTNAME="+pick(x.HostNet, m.Hostname, x.Name), "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
+			}
 			for _, c := range Containers(m) {
 				if p.PID == c.PID || strings.HasPrefix(c.Name, "vllm") && strings.HasPrefix(p.Args, "VLLM::") {
 					v.Unit = "system.slice/docker-" + c.ID + ".scope"
@@ -318,6 +332,12 @@ func (b *builder) procNet() {
 		o.WriteString("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \n")
 		fmt.Fprintf(&o, "%s\t00000000\t%s\t0003\t0\t0\t0\t00000000\t0\t0\t0                                                                          \n", Uplink(m), hexAddr(m.Gateway.AsSlice()))
 		for _, n := range NICs(m) {
+			if n.Name == "flannel.1" { // what leads to the other machines' pods
+				for _, r := range PodRoutes(m) {
+					fmt.Fprintf(&o, "%s\t%s\t%[2]s\t0003\t0\t0\t0\t00FFFFFF\t0\t0\t0                                                                          \n", n.Name, hexAddr(r.Addr().AsSlice()))
+				}
+				continue
+			}
 			if n.Addr.IsValid() {
 				net := n.Addr.Masked().Addr()
 				mask := ^uint32(0) << (32 - n.Addr.Bits())
@@ -340,13 +360,18 @@ func (b *builder) procNet() {
 func Neighbours(m *identity.Machine) []Host {
 	up := Uplink(m)
 	_, nfs := StorageNet(m)
-	out := []Host{{up, m.Gateway, m.Seed.MAC("mac/gw", "00:1c:73")}}
-	for _, p := range Peers(m) {
-		out = append(out, Host{up, p.IP, p.MAC})
+	out := []Host{{up, m.Gateway, m.Own().MAC("mac/gw", "00:1c:73")}}
+	for _, h := range Hosts(m) {
+		if h.IP != m.PrivateIP {
+			out = append(out, Host{up, h.IP, h.MAC})
+		}
 	}
 	out = append(out, Host{up, m.WinIP, m.WinMAC})
-	if n := Neighbour(m, nfs); n != nil {
+	if n := Neighbour(m, nfs); n != nil && n.Role != m.Role {
 		out = append(out, Host{NICs(m)[2].Name, nfs, NICs(n)[2].MAC})
+	}
+	if m.Serves() {
+		return out
 	}
 	d := "172.17.0."
 	for i := range 2 {
@@ -436,16 +461,16 @@ func Modules() []Module {
 		{"nvidia_uvm", 4214784, "", 34}, {"nvidia_drm", 139264, "", 0}, {"nvidia_modeset", 1748992, "nvidia_drm", 1}, {"nvidia_peermem", 16384, "", 0}, {"nvidia", 14458880, "nvidia_uvm,nvidia_modeset,nvidia_peermem,nvidia_drm", 1204},
 		{"rpcsec_gss_krb5", 36864, "", 0}, {"nfsv4", 1118208, "", 1}, {"nfs", 577536, "nfsv4", 2}, {"lockd", 143360, "nfs", 1}, {"grace", 12288, "lockd", 1}, {"netfs", 61440, "nfs", 1}, {"sunrpc", 802816, "nfsv4,rpcsec_gss_krb5,lockd,nfs", 18},
 		{"rdma_ucm", 32768, "", 0}, {"rdma_cm", 147456, "rdma_ucm", 1}, {"iw_cm", 61440, "rdma_cm", 1}, {"ib_umad", 45056, "", 16}, {"ib_cm", 155648, "rdma_cm", 1}, {"mlx5_ib", 507904, "", 0}, {"ib_uverbs", 200704, "nvidia_peermem,rdma_ucm,mlx5_ib", 3}, {"ib_core", 516096, "rdma_cm,nvidia_peermem,iw_cm,ib_umad,rdma_ucm,ib_uverbs,mlx5_ib,ib_cm", 8},
-		{"mlx5_core", 2904064, "mlx5_ib", 1}, {"mlxfw", 36864, "mlx5_core", 1}, {"psample", 20480, "mlx5_core", 1}, {"tls", 155648, "mlx5_core", 1}, {"pci_hyperv_intf", 12288, "mlx5_core", 1}, {"intel_rapl_msr", 20480, "", 0}, {"intel_rapl_common", 40960, "intel_rapl_msr", 1}, {"intel_uncore_frequency", 12288, "", 0},
+		{"mlx5_core", 2904064, "mlx5_ib", 1}, {"mlxfw", 36864, "mlx5_core", 1}, {"psample", 20480, "mlx5_core", 1}, {"tls", 155648, "mlx5_core", 1}, {"pci_hyperv_intf", 12288, "mlx5_core", 1}, {"msr", 12288, "", 0}, {"intel_rapl_msr", 20480, "", 0}, {"intel_rapl_common", 40960, "intel_rapl_msr", 1}, {"intel_uncore_frequency", 12288, "", 0},
 		{"i10nm_edac", 40960, "", 0}, {"nfit", 81920, "i10nm_edac", 1}, {"x86_pkg_temp_thermal", 20480, "", 0}, {"intel_powerclamp", 24576, "", 0}, {"coretemp", 24576, "", 0}, {"kvm_intel", 487424, "", 0}, {"kvm", 1409024, "kvm_intel", 1}, {"irqbypass", 12288, "kvm", 1}, {"ipmi_ssif", 45056, "", 0}, {"binfmt_misc", 24576, "", 1},
 		{"idxd", 212992, "", 0}, {"idxd_bus", 20480, "idxd", 1}, {"acpi_ipmi", 20480, "", 1}, {"ipmi_si", 86016, "", 2}, {"ipmi_devintf", 16384, "", 2}, {"ipmi_msghandler", 81920, "ipmi_devintf,ipmi_si,acpi_ipmi,ipmi_ssif", 4}, {"efi_pstore", 12288, "", 0}, {"ip_tables", 32768, "", 0}, {"x_tables", 65536, "xt_conntrack,nft_compat,xt_addrtype,ip_tables,xt_MASQUERADE", 5},
 		{"autofs4", 57344, "", 2}, {"raid10", 73728, "", 0}, {"raid456", 192512, "", 0}, {"raid1", 57344, "", 1}, {"raid0", 24576, "", 1}, {"ast", 77824, "", 0}, {"crct10dif_pclmul", 12288, "", 1}, {"polyval_clmulni", 12288, "", 0}, {"ghash_clmulni_intel", 16384, "", 0}, {"sha256_ssse3", 32768, "", 0}, {"nvme", 61440, "", 11}, {"nvme_core", 217088, "nvme", 12}, {"i2c_i801", 36864, "", 0}, {"aesni_intel", 356352, "", 0}, {"crypto_simd", 16384, "aesni_intel", 1}, {"cryptd", 24576, "crypto_simd,ghash_clmulni_intel", 2}}
 }
 
 // ProcModules is /proc/modules.
-func ProcModules() string {
+func ProcModules(l []Module) string {
 	var o strings.Builder
-	for _, x := range Modules() {
+	for _, x := range l {
 		by := "-"
 		if x.By != "" {
 			by = x.By + ","
@@ -460,10 +485,10 @@ func (b *builder) sys() {
 	w := func(p, s string) { t.File("/sys/"+p, 0o444, at, s+"\n") }
 	t.Dir("/sys", 0o555, at)
 	fw := FirmwareOf(m)
-	for k, v := range map[string]string{"sys_vendor": Maker(m), "product_name": fw.Product, "product_version": "A00", "board_vendor": Maker(m), "board_name": fw.Product, "bios_vendor": pick(m.Serves(), "Dell Inc.", "American Megatrends International, LLC."), "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": Maker(m), "chassis_type": "23", "product_family": pick(m.Serves(), "PowerEdge", "DGX")} {
+	for k, v := range map[string]string{"sys_vendor": fw.Vendor, "product_name": fw.Product, "product_version": "A00", "board_vendor": fw.Vendor, "board_name": fw.Product, "bios_vendor": pick(m.Serves(), fw.Vendor, "American Megatrends International, LLC."), "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": fw.Vendor, "chassis_type": "23", "product_family": pick(m.Serves(), "PowerEdge", "DGX")} {
 		w("class/dmi/id/"+k, v)
 	}
-	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Own().Digits("board", 12), "product_uuid": m.Own().UUID("dmi")} {
+	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Own().Digits("board", 12), "product_uuid": SystemUUID(m)} {
 		t.File("/sys/class/dmi/id/"+k, 0o400, at, v+"\n")
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
@@ -571,7 +596,19 @@ func (b *builder) sys() {
 	}
 	w("kernel/mm/transparent_hugepage/enabled", "always [madvise] never")
 	w("kernel/mm/transparent_hugepage/defrag", "always defer defer+madvise [madvise] never")
-	w("kernel/mm/hugepages/hugepages-2048kB/nr_hugepages", "0")
+	for _, size := range []string{"2048", "1048576"} {
+		for d, l := range map[string]string{"kernel/mm/hugepages/": "nr_hugepages nr_hugepages_mempolicy nr_overcommit_hugepages free_hugepages resv_hugepages surplus_hugepages", "devices/system/node/node0/hugepages/": "nr_hugepages free_hugepages surplus_hugepages", "devices/system/node/node1/hugepages/": "nr_hugepages free_hugepages surplus_hugepages"} {
+			for _, k := range strings.Fields(l) {
+				t.File("/sys/"+d+"hugepages-"+size+"kB/"+k, pick[fs.FileMode](strings.HasPrefix(k, "nr_"), 0o644, 0o444), at, "0\n")
+			}
+		}
+	}
+	for _, x := range Modules() {
+		t.File("/sys/module/"+x.Name+"/initstate", 0o444, at, "live\n")
+		t.File("/sys/module/"+x.Name+"/refcnt", 0o444, at, strconv.Itoa(x.Uses)+"\n")
+		t.File("/sys/module/"+x.Name+"/coresize", 0o444, at, strconv.Itoa(x.Size)+"\n")
+	}
+	t.File("/sys/module/msr/parameters/allow_writes", 0o644, at, "default\n")
 	w("module/nvidia/version", m.Versions.Driver)
 	w("module/kvm_intel/parameters/nested", "Y")
 	w("module/apparmor/parameters/enabled", "Y")
@@ -588,6 +625,9 @@ func (b *builder) sys() {
 	}
 	w("power/state", "freeze mem disk")
 }
+
+// SystemUUID is the machine's in its firmware.
+func SystemUUID(m *identity.Machine) string { return m.Own().UUID("dmi") }
 
 func colonGUID(g string) string {
 	g = strings.TrimPrefix(g, "0x")
@@ -653,6 +693,10 @@ func (b *builder) dev() {
 		dev(fmt.Sprintf("infiniband/uverbs%d", i), ch|0o666, 0, 231, 192+i)
 		dev(fmt.Sprintf("infiniband/umad%d", i), ch|0o600, 0, 231, i)
 	}
+	for i := range m.CPUs {
+		dev(fmt.Sprintf("cpu/%d/msr", i), ch|0o600, 0, 202, i)
+	}
+	dev("cpu_dma_latency", ch|0o600, 0, 10, 124)
 	dev("infiniband/rdma_cm", ch|0o666, 0, 10, 122)
 	n := 0
 	for i, d := range Disks(m) {

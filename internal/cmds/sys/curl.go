@@ -91,13 +91,13 @@ const (
 )
 
 // curlBody is what -d, -F, -T and their like send. bad is the file that cannot be read.
-func curlBody(p *shell.Proc, o *opts) (body, ctype, bad string) {
+func curlBody(p *shell.Proc, o *opts, s *sending) (body, ctype, bad string) {
 	read := func(f string) (string, bool) {
 		if f == "-" {
 			return string(readAll(p.Stdin, maxPost)), true
 		}
-		b, err := p.FS.ReadFile(p.Path(f))
-		return string(b[:min(len(b), maxPost)]), err == nil
+		b, err := s.attach(p, f)
+		return b, err == nil
 	}
 	var parts, form []string
 	mark := strings.Repeat("-", 24) + p.Deps.Machine.Seed.Hex("curl/"+strconv.FormatInt(p.Now().UnixNano(), 10), 22)
@@ -150,7 +150,10 @@ func curlBody(p *shell.Proc, o *opts) (body, ctype, bad string) {
 	} else if len(parts) > 0 {
 		body, ctype = strings.Join(parts, "&"), cmp.Or(ctype, "application/x-www-form-urlencoded")
 	}
-	return body[:min(len(body), maxPost)], ctype, ""
+	if n := len(body) - maxPost; n > 0 {
+		body, s.more = body[:maxPost], s.more+int64(n)
+	}
+	return body, ctype, ""
 }
 
 const maxPost = 1 << 20
@@ -206,7 +209,7 @@ func curlHeader(o *opts, r *request, ctype string) (l []string) {
 	}
 	l = append(l, more...)
 	if r.body != "" || r.method == "POST" || r.method == "PUT" {
-		add("Content-Length", strconv.Itoa(len(r.body)))
+		add("Content-Length", strconv.Itoa(r.length()))
 		add("Content-Type", ctype)
 	}
 	for i := range l {
@@ -229,7 +232,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			warn(p, "curl: (%d) "+f, append([]any{code}, x...)...)
 		}
 		if w := o.get("w", ""); w != "" {
-			put(p, writeOut(p, w, raw, a, r, len(a.body), code, hops, p.Now().Sub(at)))
+			writeOut(p, w, raw, a, r, a.came(), code, hops, p.Now().Sub(at))
 		}
 		return code
 	}
@@ -269,8 +272,8 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 		return time.Duration(min(v, 3600) * float64(time.Second))
 	}
-	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
-	body, ctype, bad := curlBody(p, o)
+	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), roots: pemFile(p, o.get("cacert", "")), cafile: o.get("cacert", ""), pair: append(pemFile(p, o.get("E", "")), pemFile(p, o.get("key", ""))...), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
+	body, ctype, bad := curlBody(p, o, &r.sending)
 	if bad != "" {
 		return complain(26, "Failed to open/read local data from file/application")
 	}
@@ -284,14 +287,16 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		r.method = "HEAD"
 	}
 	if f := o.get("T", ""); f != "" {
-		b, err := p.FS.ReadFile(p.Path(f))
+		b, err := "", error(nil)
 		if f == "-" || f == "." {
-			b, err = readAll(p.Stdin, maxPost), nil
+			b = string(readAll(p.Stdin, maxPost))
+		} else {
+			b, err = r.attach(p, f)
 		}
 		if err != nil {
 			return complain(26, "Failed to open/read local data from file/application")
 		}
-		r.method, r.body, ctype = "PUT", string(b[:min(len(b), maxPost)]), ""
+		r.method, r.body, ctype = "PUT", b, ""
 		if strings.HasSuffix(u.Path, "/") {
 			u.Path += path.Base(f)
 		}
@@ -313,10 +318,16 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			_, _ = io.WriteString(p.Stderr, s)
 		}
 	}
+	if len(r.files) > 0 && v.rows {
+		r.tick = func(done, all int64, took time.Duration) { row(curlRow(done, all, took)) }
+	}
 
 	heads, limit := "", o.num("max-redirs", 50, -1, 1000)
 	for ; ; hops++ {
 		r.lines = curlHeader(o, &r, ctype)
+		if v := o.get("aws-sigv4", ""); v != "" {
+			signLike(p, &r, v, o.get("u", ""))
+		}
 		r.via = proxyFor(p, o.get("x", ""), r.u)
 		addr, ok := found(ctx, p, r)
 		host, port := r.host, r.port // what it connects to
@@ -411,13 +422,13 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		note("* Issue another request to this URL: '%s'", next)
 		r.u, r.host, r.raw = next, next.Hostname(), clip(next.String(), 8192)
 		if (a.code <= 303) && r.method != "HEAD" && !o.has("X") && r.method != "GET" {
-			r.method, r.body, ctype = "GET", "", ""
+			r.method, r.body, r.sending, ctype = "GET", "", sending{}, ""
 			note("* Switch from POST to GET")
 		}
 	}
 
 	data := a.body
-	n := len(data)
+	n := a.came() + pick(out == "" || out == "-", 0, a.rest)
 	failed := o.has("f", "fail-with-body") && a.code >= 400
 	if v.rows {
 		_, _ = io.WriteString(p.Stderr, a.progress(r, n, failed && !o.has("fail-with-body"), max(p.Now().Sub(at), 300*time.Microsecond)))
@@ -444,20 +455,22 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		if o.has("create-dirs") {
 			_ = p.FS.MkdirAll(p.Path(path.Dir(out)), 0o755)
 		}
-		if err := save(p, out, data); err != nil {
+		if err := a.saveAll(ctx, p, out, data); err != nil {
 			if !quiet {
 				warn(p, "Warning: Failed to open the file %s: %s", clip(out, 4096), vfs.Errno(err))
 			}
 			return complain(23, "Failure writing output to destination")
 		}
-	} else if !put(p, string(data)) {
+	} else if !put(p, string(data)) || !a.more(ctx, p) {
 		return 23
+	} else if a.rest > 0 {
+		return complain(18, "transfer closed with %d bytes remaining to read", a.rest)
 	}
 	if failed {
 		return complain(22, "The requested URL returned error: %d", a.code)
 	}
 	if w := o.get("w", ""); w != "" {
-		put(p, writeOut(p, w, r.u.String(), a, r, n, 0, hops, p.Now().Sub(at)))
+		writeOut(p, w, r.u.String(), a, r, n, 0, hops, p.Now().Sub(at))
 	}
 	return 0
 }
@@ -465,14 +478,33 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 // progress is the last row of curl's table.
 func (a reply) progress(r request, n int, failed bool, took time.Duration) string {
 	want, known := a.length()
-	up := len(r.body)
+	up := r.length()
 	if failed || r.method == "HEAD" {
 		return fmt.Sprintf("\r  0 %5s    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0\n", curlNum(want))
 	}
 	speed := func(n int) string { return curlNum(int(float64(n) / took.Seconds())) }
 	full := pick(n+up > 0, 100, 0)
-	return fmt.Sprintf("\r%3d %5s  %3d %5s  %3d %5s %6s %6s --:--:-- --:--:-- --:--:-- %5s\n", full, curlNum(n+up), pick(known, pick(n > 0, 100, 0), 0), curlNum(n), pick(up > 0, 100, 0), curlNum(up), speed(n), speed(up),
+	spent := "--:--:-- --:--:--"
+	if s := int(took.Seconds()); s > 0 {
+		at := fmt.Sprintf("%2d:%02d:%02d", s/3600, s/60%60, s%60)
+		spent = at + " " + at
+	}
+	return fmt.Sprintf("\r%3d %5s  %3d %5s  %3d %5s %6s %6s %s --:--:-- %5s\n", full, curlNum(n+up), pick(known, pick(n > 0, 100, 0), 0), curlNum(n), pick(up > 0, 100, 0), curlNum(up), speed(n), speed(up), spent,
 		curlNum(int(float64(n+up)/max(took.Seconds(), 0.001))))
+}
+
+// curlRow is a row of curl's table while a file goes up.
+func curlRow(done, all int64, took time.Duration) string {
+	clock := func(d time.Duration) string {
+		s := int(d.Seconds())
+		if s >= 100*3600 {
+			return fmt.Sprintf("%3dd %02dh", s/86400, s/3600%24)
+		}
+		return fmt.Sprintf("%2d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	rate := float64(done) / max(took.Seconds(), 0.001)
+	whole := time.Duration(float64(all) / rate * float64(time.Second))
+	return fmt.Sprintf("\r%3d %5s    0     0  %3d %5s      0 %6s %s %s %s %5s", done*100/all, curlNum(int(all)), done*100/all, curlNum(int(done)), curlNum(int(rate)), clock(whole), clock(took), clock(whole-took), curlNum(int(rate)))
 }
 
 // curlTrace is what -v says about one request and its answer.
@@ -559,7 +591,7 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		say("* TLSv1.3 (OUT), TLS handshake, Client hello (1):")
 		bytes("}", 512)
 		if !r.insecure {
-			say("*  CAfile: /etc/ssl/certs/ca-certificates.crt\n*  CApath: /etc/ssl/certs")
+			say("*  CAfile: %s\n*  CApath: %s", cmpOr(r.cafile, "/etc/ssl/certs/ca-certificates.crt"), "/etc/ssl/certs")
 		}
 		switch {
 		case e == notTLS:
@@ -587,7 +619,7 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 	}
 	say("> %s %s HTTP/1.1\n> %s\n> ", r.method, path, strings.Join(lines, "\n> "))
 	if r.body != "" {
-		bytes("}", len(r.body))
+		bytes("}", r.length())
 	}
 	switch {
 	case e == empty:
@@ -603,7 +635,7 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		return
 	}
 	say("< %s\n< ", strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(a.head(p, r.u.Scheme == "https"), "\r", "")), "\n", "\n< "))
-	if n := len(a.body); n > 0 {
+	if n := a.came(); n > 0 {
 		bytes("{", min(n, 16384))
 	}
 }
@@ -693,8 +725,8 @@ func (a reply) head(p *shell.Proc, tls bool) string {
 
 var writeVar = regexp.MustCompile(`%\{[a-z_]+\}|%%|\\[ntr]`)
 
-// writeOut expands curl's -w format.
-func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops int, took time.Duration) string {
+// writeOut prints curl's -w format, piece by piece: it may name a long URL hundreds of times.
+func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops int, took time.Duration) {
 	if name, ok := strings.CutPrefix(f, "@"); ok {
 		b, _ := p.FS.ReadFile(p.Path(name))
 		f = string(b)
@@ -718,6 +750,14 @@ func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops in
 	m := map[string]string{`\n`: "\n", `\t`: "\t", `\r`: "\r", "%%": "%", "%{http_code}": code, "%{response_code}": code, "%{size_download}": strconv.Itoa(n), "%{url_effective}": u, "%{url}": u, "%{content_type}": a.ctype,
 		"%{exitcode}": strconv.Itoa(status), "%{errormsg}": "", "%{time_total}": secs(1), "%{time_connect}": secs(0.2), "%{time_appconnect}": pick(scheme == "https", secs(0.6), "0.000000"), "%{time_namelookup}": secs(0.04), "%{time_pretransfer}": secs(0.21), "%{time_starttransfer}": secs(0.98), "%{time_redirect}": "0.000000",
 		"%{speed_download}": strconv.Itoa(int(float64(n) / max(took.Seconds(), 0.0003))), "%{speed_upload}": "0", "%{num_redirects}": strconv.Itoa(hops), "%{num_connects}": "1", "%{http_version}": pick(a.code == 0, "0", "1.1"), "%{redirect_url}": to, "%{ssl_verify_result}": "0",
-		"%{remote_ip}": ip, "%{remote_port}": port, "%{local_ip}": pick(a.at.IsLoopback(), ip, pick(ip == "", "", p.Deps.Machine.PrivateIP.String())), "%{method}": r.method, "%{scheme}": strings.ToLower(scheme), "%{size_header}": strconv.Itoa(len(a.head(p, false))), "%{size_request}": strconv.Itoa(len(strings.Join(r.lines, "\r\n")) + 40), "%{size_upload}": strconv.Itoa(len(r.body))}
-	return writeVar.ReplaceAllStringFunc(clip(f, 4096), func(s string) string { return m[s] })
+		"%{remote_ip}": ip, "%{remote_port}": port, "%{local_ip}": pick(a.at.IsLoopback(), ip, pick(ip == "", "", p.Deps.Machine.PrivateIP.String())), "%{method}": r.method, "%{scheme}": strings.ToLower(scheme), "%{size_header}": strconv.Itoa(len(a.head(p, false))), "%{size_request}": strconv.Itoa(len(strings.Join(r.lines, "\r\n")) + 40), "%{size_upload}": strconv.Itoa(r.length())}
+	f = clip(f, 4096)
+	at := 0
+	for _, x := range writeVar.FindAllStringIndex(f, -1) {
+		if !put(p, f[at:x[0]]+m[f[x[0]:x[1]]]) {
+			return
+		}
+		at = x[1]
+	}
+	put(p, f[at:])
 }

@@ -366,9 +366,17 @@ func docker(ctx context.Context, p *shell.Proc) int {
 			restore()
 			put(p, pick(o.has("password-stdin"), "", "\n"))
 		}
-		record(p, event.Event{Kind: event.Login, User: user, Password: pw, Host: strings.Join(o.args, " "), Data: map[string]any{"accepted": false, "tool": "docker login"}})
-		pause(ctx, p, 900*time.Millisecond)
 		at := clip(append(o.args, "registry-1.docker.io")[0], 200)
+		ours := visits(p, "docker").Registry(at, user, pw)
+		record(p, event.Event{Kind: event.Login, User: user, Password: visits(p, "docker").Shown(pw), Host: strings.Join(o.args, " "), Data: map[string]any{"accepted": ours, "tool": "docker login"}})
+		if o.has("p") {
+			warn(p, "WARNING! Using --password via the CLI is insecure. Use --password-stdin.")
+		}
+		pause(ctx, p, 900*time.Millisecond)
+		if ours {
+			keepLogin(p, at, user, pw)
+			return 0
+		}
 		warn(p, "Error response from daemon: Get \"https://%s/v2/\": %s", at, pick(names.Registry(p.Deps, at+"/x") == "", "unauthorized: incorrect username or password", "Forbidden"))
 		return 1
 	case "port":
@@ -384,6 +392,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 	case "load", "import":
 		return dockerLoad(p, cmd, args)
 	case "logout":
+		keepLogin(p, clip(append(slices.Clone(args), "https://index.docker.io/v1/")[0], 200), "", "")
 		say(p, "Removing login credentials for %s\n", clip(append(slices.Clone(args), "https://index.docker.io/v1/")[0], 200))
 		return 0
 	case "builder":
@@ -402,7 +411,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		return dockerBuild(ctx, p, args, cmd == "build" && p.Getenv("DOCKER_BUILDKIT") == "0")
 	case "cp":
-		return dockerCopy(p, args)
+		return dockerCopy(ctx, p, args)
 	case "container prune", "system prune":
 		for _, c := range containers(p) {
 			if !c.Finished.IsZero() {

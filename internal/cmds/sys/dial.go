@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"path"
@@ -83,20 +82,7 @@ func nc(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		connectEvent(p, "nc -l", host, n)
-		if n < 1024 && !root(p) {
-			warn(p, "nc: Permission denied")
-			return 1
-		}
-		if slices.ContainsFunc(listening(p), func(s world.Socket) bool { return int(s.Local.Port()) == n }) {
-			warn(p, "nc: Address already in use")
-			return 1
-		}
-		if o.has("v") {
-			warn(p, "Listening on 0.0.0.0 %d", n)
-		}
-		for p.Sleep(ctx, time.Minute) { // nobody can call
-		}
-		return 130
+		return ncListen(ctx, p, o, host, n)
 	case len(o.args) < 2:
 		warn(p, "nc: missing port number")
 		return 1
@@ -367,7 +353,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		if name == "scp" {
 			return pick(scp(x, o), 0, 1)
 		}
-		if _, file, ok := remote(strings.TrimPrefix(o.args[0], "sftp://")); ok && file != "" {
+		if _, file, ok := remotePath(strings.TrimPrefix(o.args[0], "sftp://")); ok && file != "" {
 			return pick(x.copy(file, pick(len(o.args) > 1, o.args[len(o.args)-1], "."), false, o.has("r"), false), 0, 1)
 		}
 		return x.prompt(ctx, t.host)
@@ -396,10 +382,10 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 // scp copies what it was told to, all of it to or from one machine.
 func scp(x *copier, o *opts) bool {
 	to := o.args[len(o.args)-1]
-	_, there, up := remote(to)
+	_, there, up := remotePath(to)
 	ok := true
 	for _, from := range o.args[:len(o.args)-1] {
-		if _, file, far := remote(from); far && !up {
+		if _, file, far := remotePath(from); far && !up {
 			ok = x.copy(pick(file == "", ".", file), to, false, o.has("r"), false) && ok
 		} else if !far && up {
 			ok = x.copy(from, there, true, o.has("r"), false) && ok
@@ -518,79 +504,6 @@ func randomart(key string) string {
 		s.WriteString("|\n")
 	}
 	return s.String()
-}
-
-func socat(ctx context.Context, p *shell.Proc) int {
-	var args []string
-	for i := 0; i < len(p.Args); i++ {
-		if a := p.Args[i]; a == "-T" || a == "-t" || a == "-b" {
-			i++
-		} else if a == "-V" {
-			put(p, "socat by Gerhard Rieger and contributors - see www.dest-unreach.org\nsocat version 1.8.0.0 on 31 Mar 2024 23:40:49\n")
-			return 0
-		} else if !strings.HasPrefix(a, "-") || a == "-" {
-			args = append(args, a)
-		}
-	}
-	log := func(level, f string, a ...any) {
-		warn(p, "%s socat[%d] %s %s", p.Now().UTC().Format("2006/01/02 15:04:05"), p.PID, level, fmt.Sprintf(f, a...))
-	}
-	if len(args) != 2 {
-		log("E", "exactly 2 addresses required (there are %d); use option \"-h\" for help", len(args))
-		return 1
-	}
-	if strings.Contains(strings.ToUpper(strings.Join(args, " ")), "EXEC:") || strings.Contains(strings.ToUpper(strings.Join(args, " ")), "SYSTEM:") {
-		tag(p, "reverse-shell")
-	}
-	var c net.Conn
-	for _, a := range args {
-		kind, rest, _ := strings.Cut(a, ":")
-		rest, _, _ = strings.Cut(rest, ",")
-		kind = strings.ToUpper(kind)
-		switch {
-		case strings.Contains(kind, "LISTEN"):
-			n, ok := portOf(rest)
-			if !ok {
-				log("E", "getaddrinfo(\"NULL\", \"%s\", {1,2,1,6}, {}): Servname not supported for ai_socktype", clip(rest, 100))
-				return 1
-			}
-			connectEvent(p, "socat listen", "", n)
-			for p.Sleep(ctx, time.Minute) {
-			}
-			return 130
-		case strings.HasPrefix(kind, "TCP") || strings.HasPrefix(kind, "OPENSSL") || strings.HasPrefix(kind, "UDP") || strings.HasPrefix(kind, "SSL"):
-			i := strings.LastIndexByte(rest, ':')
-			if i < 0 {
-				log("E", "%s: wrong number of parameters (1 instead of 2)", clip(a, 200))
-				return 1
-			}
-			host := clip(strings.Trim(rest[:i], "[]"), 255)
-			port, _ := portOf(rest[i+1:])
-			connectEvent(p, "socat", host, port)
-			addr, e := reach(ctx, p, host, port, 0)
-			if e == noName {
-				log("E", "getaddrinfo(\"%s\", \"NULL\", {1,0,1,6}, {}): %s", host, unresolved(p, host))
-				return 1
-			}
-			if e != fine {
-				log("E", "connect(5, AF=2 %s:%d, 16): %s", addr, port, e)
-				return 1
-			}
-			if c == nil && strings.HasPrefix(kind, "TCP") {
-				c, _ = join(ctx, p, addr, port)
-			}
-		}
-	}
-	if c == nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(p.Stdin, 1<<20))
-		return 0
-	}
-	if args[0] == "-" || args[1] == "-" || strings.HasPrefix(strings.ToUpper(args[0]), "STDIO") || strings.HasPrefix(strings.ToUpper(args[1]), "STDIO") {
-		traffic(ctx, p, c, p.Stdin, 500*time.Millisecond)
-		return 0
-	}
-	_ = c.Close()
-	return 0
 }
 
 // tftp also stands for ftpget and ftp: all of them try to fetch a file and fail.

@@ -29,6 +29,9 @@ import (
 //
 // Pass the ctx the command was given: it carries the line's budget, so nesting cannot get round the limits.
 
+// becoming are the programs that set something up and then become another one, which ps shows with their number.
+var becoming = []string{"nohup", "env", "nice", "ionice", "setsid", "stdbuf", "taskset", "chrt", "numactl", "prlimit"}
+
 // Exec runs a command with p's environment, directory and streams, looking it up as a shell would, and returns its
 // exit status: 127 when there is none, 126 when it may not be run. Shell builtins are found last.
 func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
@@ -42,7 +45,7 @@ func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
 	r.ash = r.ash || r.applet || path.Base(p.Name) == "busybox"
 	st := 0
 	r.guard(func() {
-		if r.applet && r.proc != nil && r.proc.pid == p.PID {
+		if (r.applet || slices.Contains(becoming, path.Base(p.Name))) && r.proc != nil && r.proc.pid == p.PID {
 			r.direct = instead // busybox does not start a process for an applet
 		}
 		argv := append([]string{name}, args...)
@@ -99,7 +102,10 @@ func (p *Proc) Find(name string) string {
 
 // Script evaluates shell source, as sh -c does: args are $1 and so on.
 func (p *Proc) Script(ctx context.Context, src string, args ...string) int {
-	return p.Exec(ctx, "sh", append([]string{"-c", src, "sh"}, args...)...)
+	if len(args) > 0 {
+		args = append([]string{"sh"}, args...)
+	}
+	return p.Exec(ctx, "sh", append([]string{"-c", src}, args...)...)
 }
 
 // With returns a copy of p with KEY=value pairs added to its environment.
@@ -241,6 +247,9 @@ func (p *Proc) Open(ctx context.Context, name string) (io.ReadCloser, error) {
 	}
 	f, isDev, err := r.deviceFile(p.Path(name))
 	if !isDev {
+		f, isDev, err = r.named(ctx, p.Path(name), "<")
+	}
+	if !isDev {
 		var b []byte
 		if b, err = p.FS.ReadFile(p.Path(name)); err == nil {
 			c := newContent(b)
@@ -252,7 +261,12 @@ func (p *Proc) Open(ctx context.Context, name string) (io.ReadCloser, error) {
 		end()
 		return nil, err
 	}
-	r.end() // a command that forgets to close this file must not keep the ends of pipes
+	r.end()                                                // a command that forgets to close this file must not keep the ends of pipes
+	if _, ok := f.device.(namedEnd); ok && r.proc != nil { // nor may the next to write to it take it for a reader
+		was, x := end, r.proc
+		x.leaves(f, true)
+		end = func() { x.leaves(f, false); was() }
+	}
 	return &opened{stream{f: f, t: r.task(ctx)}, end}, nil
 }
 
@@ -263,7 +277,7 @@ func (p *Proc) Create(name string, app bool) (io.WriteCloser, error) {
 	if s, ok := p.Stdout.(*stream); ok {
 		ctx = s.t.ctx
 	}
-	r, end, ok := p.runner(ctx)
+	r, end, ok := p.prepare(ctx, false) // or a file that a server keeps open costs it processor time all along
 	if !ok {
 		return nil, context.Canceled
 	}
@@ -347,7 +361,9 @@ func (p *Proc) prepare(ctx context.Context, turn bool) (r *runner, end func(), o
 		}
 	}
 	if r.depth > maxDepth || r.nest > maxNest {
-		r.printErr(p.Name + ": fork: retry: Resource temporarily unavailable\n")
+		if turn { // whoever only begins a process gets the error, and says what it likes
+			r.printErr(p.Name + ": fork: retry: Resource temporarily unavailable\n")
+		}
 		end()
 		return nil, nil, false
 	}

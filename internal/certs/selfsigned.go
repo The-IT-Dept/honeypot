@@ -28,7 +28,7 @@ import (
 // Kind is the program that made a certificate. Each has its own idea of what belongs in one.
 type Kind int
 
-// The kinds. The last four are signed by an authority that the same program made a moment before.
+// The kinds. The last five are signed by an authority that the same program made a moment before.
 const (
 	OpenSSL    Kind = iota // openssl req -x509, typed by whoever set up the web server
 	Snakeoil               // Debian's ssl-cert, which Postfix, Dovecot, PostgreSQL and others share
@@ -36,7 +36,8 @@ const (
 	MySQL                  // mysqld, on its first start
 	Kubernetes             // kubeadm, for the API server
 	Kubelet
-	Site // the organisation's own authority, for its git server
+	Webhook // kube-webhook-certgen, for the admission webhook of ingress-nginx
+	Site    // the organisation's own authority, for its git server
 )
 
 // The extensions of a certificate, by the last part of their identifiers.
@@ -209,7 +210,9 @@ func (s *SelfSigned) mint(name string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	subject := s.Subject
-	subject.CommonName = name[:min(len(name), 64)]
+	if subject.CommonName = name[:min(len(name), 64)]; s.Kind == Webhook {
+		subject.CommonName = "" // the names are all there is
+	}
 	t := &x509.Certificate{SerialNumber: serial("serial", 20), Subject: subject, NotBefore: since, NotAfter: until, BasicConstraintsValid: true}
 	if s.Kind != MySQL && s.Kind != Windows {
 		if name == s.Default {
@@ -244,7 +247,7 @@ func (s *SelfSigned) mint(name string) (*tls.Certificate, error) {
 			KeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign}, s.ca
 		t.SerialNumber = serial("serial", 8)
 		t.KeyUsage, t.ExtKeyUsage = x509.KeyUsageKeyEncipherment|x509.KeyUsageDigitalSignature, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		if s.Kind != MySQL && s.Kind != Site {
+		if s.Kind != MySQL && s.Kind != Webhook && s.Kind != Site {
 			t.DNSNames = t.DNSNames[1:] // the subject is not one of its names
 		}
 		if s.Kind == Kubernetes {
@@ -254,12 +257,22 @@ func (s *SelfSigned) mint(name string) (*tls.Certificate, error) {
 			parent.SerialNumber, t.SerialNumber = big.NewInt(1), big.NewInt(2)
 			parent.KeyUsage, t.KeyUsage, t.ExtKeyUsage = 0, 0, nil
 		}
+		if s.Kind == Webhook {
+			parent.Subject = pkix.Name{Organization: []string{s.Issuer}}
+			parent.SerialNumber, t.SerialNumber = serial("authority", 16), serial("serial", 16)
+			parent.KeyUsage, t.KeyUsage = x509.KeyUsageDigitalSignature|x509.KeyUsageCertSign, x509.KeyUsageDigitalSignature
+			parent.ExtKeyUsage = t.ExtKeyUsage
+		}
 		if parent.SubjectKeyId, err = keyID(s.ca.Public()); err != nil {
 			return nil, err
 		}
 	}
 	sign := func(t, by *x509.Certificate, pub crypto.PublicKey, signer crypto.Signer) (*x509.Certificate, error) {
-		der, err := x509.CreateCertificate(rand.Reader, t, by, pub, signer)
+		random := rand.Reader
+		if s.Kind == Webhook { // an elliptic signature is another each time, unless there is nothing to make it from
+			random = nil
+		}
+		der, err := x509.CreateCertificate(random, t, by, pub, signer)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +300,7 @@ func (s *SelfSigned) mint(name string) (*tls.Certificate, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s.root = ca.Raw; s.Kind != Kubernetes { // these send the authority too
+		if s.root = ca.Raw; s.Kind != Kubernetes && s.Kind != Webhook { // these send the authority too
 			c.Certificate = append(c.Certificate, ca.Raw)
 		}
 	}

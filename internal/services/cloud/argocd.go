@@ -365,6 +365,6 @@ func argoApply(r *web.Req, a *argoApp, text string) (k kobj, ok bool) {
 	} else {
 		r.Command(fmt.Sprintf("apply %s %s", x.One, name), map[string]any{"namespace": ns, "manifest": text, "tool": "argocd"})
 	}
-	box.Apply(r.Deps, r.Sess, o)
+	cluster.Keep(r.Deps, r.Sess, x, o, nil, in)
 	return kobj{Res: x.Name, NS: ns, Name: name, Obj: in}, true
 }

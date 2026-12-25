@@ -19,6 +19,8 @@ func TestDeepJSON(t *testing.T) {
 	}
 	debug.FreeOSMemory() // what the tests before this one left is not its doing
 	before := taken()
+	// The collector lets a heap double: with what the other tests keep it is to add no more than it would to a small one.
+	defer debug.SetGCPercent(debug.SetGCPercent(int(min(100, 100*(100<<20)/(before+1)))))
 	for script, want := range map[string]string{
 		`printf '[%.0s' {1..9000} > /tmp/j; printf ']%.0s' {1..9000} >> /tmp/j; jq . /tmp/j; echo $?`:        "jq: parse error: Exceeds depth limit for parsing at line 1, column 257\n5\n",
 		`printf '\n{"a":%.0s' {1..300} > /tmp/k; jq . < /tmp/k; echo $?`:                                     "jq: parse error: Exceeds depth limit for parsing at line 258, column 1\n5\n",

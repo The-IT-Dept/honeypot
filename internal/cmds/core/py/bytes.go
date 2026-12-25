@@ -72,6 +72,9 @@ func (t *Thread) bytesOf(v Value) []byte {
 		}
 		return t.apart(x.common, x.b)
 	case *mapping:
+		if x.far > 0 {
+			t.raise(MemoryError, "")
+		}
 		return t.apart(x.common, x.b)
 	case buffer:
 		return x.buffer()
@@ -784,7 +787,7 @@ func init() {
 		}
 		var b []byte
 		var common *sync.Mutex
-		if x, ok := base(a[1]).(*mapping); ok {
+		if x, ok := base(a[1]).(*mapping); ok && x.far == 0 {
 			b, common = x.b, x.common
 		} else {
 			b = t.bytesOf(a[1])

@@ -1,0 +1,7 @@
+#!/usr/bin/perl
+# Looks for rivals in the process table and ends them.
+use strict; my $k = fork; if (!$k) { $0 = 'xmrig-example --url pool.example.com'; sleep 60; exit } select undef, undef, undef, 0.2;
+my @bad = qw(xmrig kinsing kdevtmpfsi); my $re = join '|', map quotemeta, @bad; my @found; open(PS, "ps ax -o pid,args |") or die; <PS>; while (<PS>) { s/^\s+//; my ($pid, $cmd) = split /\s+/, $_, 2; next if $pid == $$ or $cmd =~ /ps ax/; push @found, [$pid, $cmd] if $cmd =~ /$re/o } close PS;
+print scalar(@found), "\n"; for (@found) { my ($p, $c) = @$_; chomp $c; print $p == $k ? "ours" : "other", " $c\n"; print "killed ", kill(9 => $p), "\n" } waitpid $k, 0; print $? & 127, "\n";
+opendir D, '/proc'; my @p = grep /^\d+$/, readdir D; closedir D; my $me = grep { $_ == $$ } @p; print "me: $me\n"; my %cmd = map { my $p = $_; my $c = ''; if (open my $f, '<', "/proc/$p/cmdline") { local $/ = "\0"; my @a = <$f>; chomp @a; $c = "@a" } ($p => $c) } @p; print "$cmd{$$}\n"; print readlink("/proc/$$/exe") =~ /perl/ ? "exe\n" : "no exe\n", readlink("/proc/$$/cwd"), "\n";
+my %seen; my @u = grep { !$seen{$_}++ } qw(b a b c a); print "@u\n"; my @c = sort { $b->[1] <=> $a->[1] || $a->[0] cmp $b->[0] } map { [$_, $seen{$_}] } keys %seen; print join(' ', map { "$_->[0]:$_->[1]" } @c), "\n"; my $cron = "* * * * * /tmp/x\n# keep\n\@reboot /tmp/y\n"; $cron =~ s{^.*/tmp/.*\n}{}mg; print $cron; my ($n) = scalar(() = "a.b.c" =~ /\./g); print "$n\n";

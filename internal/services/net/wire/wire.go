@@ -21,6 +21,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // ErrTooBig means a client announced or sent more than the protocol, or our patience, allows.
@@ -180,6 +181,11 @@ func Command(s *svc.Session, cmd string, more ...any) {
 // Note records an event of the service's own kind.
 func Note(s *svc.Session, k event.Kind, more ...any) { s.Log(event.Event{Kind: k, Data: data(more)}) }
 
+// Dumped records that somebody has read all of a table, or of a database. how is what they did it with.
+func Dumped(s *svc.Session, name, how string, size int) {
+	s.Took(taken.Part{Path: "database " + name, Size: int64(size), N: int64(size), How: how})
+}
+
 // Forward records a request to connect to somewhere else. It is never made.
 func Forward(s *svc.Session, target, via string, more ...any) {
 	s.Log(event.Event{Kind: event.Forward, Data: data(more, "target", target, "via", via)})
@@ -249,6 +255,20 @@ func Guess(b []byte) string {
 		return "jdwp"
 	case has("MGLNDD_"):
 		return "magellan"
+	case has("LEAKIX"):
+		return "leakix"
+	case has(".NET\x01"):
+		return "dotnet-remoting"
+	case has("JRMI"):
+		return "java-rmi"
+	case has("GIOP\x01"):
+		return "corba"
+	case has("t3 "):
+		return "t3"
+	case has("\x12\x34"):
+		return "ajp"
+	case len(b) >= 8 && b[0] == 1 && b[1] > 0 && b[1] <= 11 && b[7] == 0 && (b[1] == 9 || b[1] == 1 && b[4] == 0 && b[5] == 8):
+		return "fastcgi" // it begins with a request, or asks what the server can do
 	case len(b) >= 3 && b[0] == 5 && int(b[1]) == len(b)-2 && b[1] > 0:
 		return "socks5"
 	case len(b) >= 9 && b[0] == 4 && (b[1] == 1 || b[1] == 2) && b[len(b)-1] == 0:

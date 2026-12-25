@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"path"
@@ -105,6 +106,8 @@ func (f *file) link(r *runner) string {
 			return pipe(d.id)
 		}
 		return d.path
+	case namedEnd:
+		return d.x.key.path
 	case readEnd:
 		return pipe(d.p.id)
 	case writeEnd:
@@ -128,6 +131,7 @@ type procFS struct {
 	self    *process
 	files   *vfs.Overlay
 	machine *identity.Machine
+	sys     *Sys
 }
 
 // shared are the files of /proc/self that say the same for every process; the machine has them.
@@ -137,7 +141,37 @@ var procFiles = []string{"cgroup", "cmdline", "comm", "cwd", "environ", "exe", "
 	"net", "oom_adj", "oom_score", "oom_score_adj", "root", "sessionid", "stat", "statm", "status", "task", "uid_map", "wchan"}
 
 // alike are the files that the processes from before anybody came have like all others.
-var alike = []string{"limits", "loginuid", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
+var alike = []string{"limits", "loginuid", "maps", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
+
+// sockets adds what the visitor's programs listen on to the machine's own.
+func (l procFS) sockets(n *vfs.Node, v6 bool) *vfs.Node {
+	ears.Lock()
+	all := slices.Clone(ears.of[l.files])
+	ears.Unlock()
+	if n == nil || len(all) == 0 {
+		return n
+	}
+	return &vfs.Node{Mode: n.Mode, UID: n.UID, GID: n.GID, MTime: n.MTime, Gen: func(now time.Time) []byte {
+		b := slices.Clone(n.Data)
+		if n.Gen != nil {
+			b = slices.Clone(n.Gen(now))
+		}
+		k := bytes.Count(b, []byte("\n")) - 1
+		for _, x := range all {
+			a := x.Addr.Addr()
+			if x.Path != "" || a.Is6() != v6 {
+				continue
+			}
+			at, h := a.AsSlice(), ""
+			for i := 0; i+4 <= len(at); i += 4 { // each word as the processor has it
+				h += fmt.Sprintf("%02X%02X%02X%02X", at[i+3], at[i+2], at[i+1], at[i])
+			}
+			b = fmt.Appendf(b, "%4d: %s:%04X %s:0000 0A 00000000:00000000 00:00000000 00000000     0        0 %d 1 0000000000000000 100 0 0 10 0\n", k, h, x.Addr.Port(), strings.Repeat("0", len(h)), x.node)
+			k++
+		}
+		return b
+	}}
+}
 
 // Lookup implements vfs.Live.
 func (l procFS) Lookup(p string) (*vfs.Node, bool) {
@@ -155,6 +189,13 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	}
 	pid := atoi(name)
 	if pid == 0 {
+		if n := l.files.Original(p); Kernel != nil && rest == "" && n != nil && n.Gen != nil {
+			if gen := Kernel(l.sys, name); gen != nil {
+				c := *n
+				c.Gen = gen
+				return &c, true
+			}
+		}
 		return nil, false
 	}
 	x, live, ok := l.procs.find(pid)
@@ -166,7 +207,10 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 		return nil, false
 	}
 	uid := 0
-	a := about{exe: strings.Fields(x.Args + " ?")[0], args: strings.Fields(x.Args), dir: "/"}
+	a := about{exe: strings.Fields(x.Args + " ?")[0], args: strings.Fields(x.Args), dir: or(x.Dir, "/")}
+	if x.Exe != "" {
+		a.exe = x.Exe
+	}
 	if live == nil && was != nil {
 		uid = was.UID
 	}
@@ -194,6 +238,9 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	first, more, _ := strings.Cut(rest, "/")
 	if slices.Contains(shared, first) {
 		n := l.files.Original("/proc/self/" + rest)
+		if rest == "net/tcp" || rest == "net/tcp6" {
+			n = l.sockets(n, rest == "net/tcp6")
+		}
 		return n, true
 	}
 	if more != "" && first != "fd" {
@@ -242,6 +289,13 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	case "wchan":
 		return node(0o444, "0")
 	case "maps":
+		if live == nil && was != nil {
+			exe := l.files.Original("/proc/" + name + "/exe")
+			if x.PPID == 2 || pid == 2 || exe == nil || exe.Target == "" { // the kernel's own have no memory of theirs
+				return node(0o444, "")
+			}
+			a.exe = exe.Target
+		}
 		return node(0o444, l.maps(a.exe, pid))
 	case "status":
 		return node(0o444, l.status(x, live, a, uid))

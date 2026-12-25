@@ -1,0 +1,134 @@
+$ perl -ne 'print if /sh$/' f
+root:x:0:0:root:/root:/bin/bash
+bob:x:1000:1000::/home/bob:/bin/sh
+[0]
+$ perl -pe 's/:.*//' f
+root
+daemon
+bob
+[0]
+$ perl -F: -lane 'print "$F[0] $F[2]" if $F[2] >= 1' f
+daemon 1
+bob 1000
+[0]
+$ perl -aF/:/ -ne 'print $F[0], "\n"' f
+root
+daemon
+bob
+[0]
+$ perl -i.b -pe 's/bash/zsh/' f; grep -c zsh f; cat f.b | head -1
+1
+root:x:0:0:root:/root:/bin/bash
+[0]
+$ perl -i -ne 'print unless $. == 2' f; wc -l < f
+2
+[0]
+$ perl -le 'print for reverse 1..3'
+3
+2
+1
+[0]
+$ perl -lpe '$_ = reverse' f
+hsz/nib/:toor/:toor:0:0:x:toor
+hs/nib/:bob/emoh/::0001:0001:x:bob
+[0]
+$ perl -0777 -ne 'print length, "\n"' f
+66
+[0]
+$ printf 'a\0b\0' | perl -0 -ne 'chomp; print "<$_>"'
+<a><b>[0]
+$ printf 'a\0b\0' | perl -0ne 'chomp; print "<$_>"'
+<a><b>[0]
+$ printf 'one\n\ntwo\nx\n\n\n' | perl -00 -ne 'chomp; s/\n/+/g; print "[$_]"'
+[one][two+x][0]
+$ perl -l012 -0040 -ne 'print' f | head -2
+root:x:0:0:root:/root:/bin/zsh
+bob:x:1000:1000::/home/bob:/bin/sh
+[0]
+$ perl -MIO::Socket -e 'print IO::Socket::INET->can("new") ? "yes\n" : "no\n"'
+yes
+[0]
+$ perl -MPOSIX=floor,ceil -e 'print floor(1.5), ceil(1.5), "\n"'
+12
+[0]
+$ perl -MMIME::Base64 -e 'print encode_base64("hi")'
+aGk=
+[0]
+$ perl -mPOSIX -e 'print defined &floor ? 1 : 0, "\n"'
+0
+[0]
+$ perl -M-strict -e '$x = 1; print "$x\n"'
+1
+[0]
+$ perl -Mstrict -e '$x = 1; print "$x\n"'
+Global symbol "$x" requires explicit package name (did you forget to declare "my $x"?) at -e line 1.
+Global symbol "$x" requires explicit package name (did you forget to declare "my $x"?) at -e line 1.
+Execution of -e aborted due to compilation errors.
+[255]
+$ perl -we 'my @a = (1); print "$a[0]\n"'
+1
+[0]
+$ perl -s -e 'print "$who $n\n"' -- -who=me -n
+me 1
+[0]
+$ perl -e 'print "@ARGV\n"' -- -a b
+-a b
+[0]
+$ perl -c -e 'print 1'
+-e syntax OK
+[0]
+$ perl -e 'print "a"' -e ';print "b\n"'
+ab
+[0]
+$ perl -E 'say "hi"; say for 1..2'
+hi
+1
+2
+[0]
+$ echo 'print "from stdin @ARGV\n"' | perl - x y
+from stdin x y
+[0]
+$ perl -x f2 2>&1 || true
+Can't open perl script "f2": No such file or directory
+[0]
+$ perl nosuch.pl
+Can't open perl script "nosuch.pl": No such file or directory
+[2]
+$ perl -e 'print "unterminated
+[2]
+$ perl -e 'die "x\n"'
+x
+[255]
+$ perl -e 'die { a => 1 }' 2>&1 | sed 's/0x[0-9a-f]*/ADDR/'
+HASH(ADDR)[0]
+$ perl -e 'exit 300'
+[44]
+$ perl -e 'kill 9, $$'; echo $?
+137
+[0]
+$ perl -e '$SIG{TERM} = sub { print "caught $_[0]\n"; exit 5 }; kill TERM => $$; sleep 5'
+caught TERM
+[5]
+$ perl -v | sed -n 2p | cut -c1-15
+This is perl 5,
+[0]
+$ perl -ne 'END { print $. } ' f; perl -ne 'BEGIN { print "[" } print "$.," if eof; }{ print "]\n"' f
+2[2,]
+[0]
+$ perl -pi -e 's/root/toor/g if $. == 1' f && head -1 f
+toor:x:0:0:toor:/toor:/bin/zsh
+[0]
+$ perl -Mre=debug -e1 >/dev/null; perl -T -e 'print "taint\n"'; perl -W -e 'print "w\n"'
+taint
+w
+[0]
+$ perl -MList::Util=sum,max -le 'print sum(1..10), max(3,9,2)'
+559
+[0]
+$ perl -e '@ARGV=("f"); while(<>){ $n++ } print "$n $ARGV\n"'
+2 f
+[0]
+=> 0
+--
+sh: 1: Syntax error: Unterminated quoted string
+Killed

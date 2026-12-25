@@ -31,7 +31,10 @@ func init() {
 	bin(baseCmd, "base32")
 }
 
-func digest(ctx context.Context, r io.Reader, h hash.Hash) (string, error) {
+func digest(ctx context.Context, p *shell.Proc, r io.Reader, h hash.Hash) (string, error) {
+	if s, ok := longSum(ctx, p, r, h); ok {
+		return s, ctx.Err()
+	}
 	_, err := io.Copy(h, &quit{ctx, r})
 	return hex.EncodeToString(h.Sum(nil)), err
 }
@@ -49,7 +52,7 @@ func sum(newHash func() hash.Hash) shell.Command {
 			return checkSums(ctx, p, f, o, newHash)
 		}
 		return inputs(ctx, p, f.args, func(name string, r io.Reader) bool {
-			s, _ := digest(ctx, r, newHash())
+			s, _ := digest(ctx, p, r, newHash())
 			mark := " "
 			if f.has("b") {
 				mark = "*"
@@ -124,7 +127,7 @@ func checkSums(ctx context.Context, p *shell.Proc, f *flags, o *out, newHash fun
 				}
 				continue
 			}
-			got, _ := digest(ctx, rd, newHash())
+			got, _ := digest(ctx, p, rd, newHash())
 			if strings.EqualFold(got, want) {
 				if good++; !f.has("quiet", "status") {
 					o.s(name, ": OK\n")
@@ -221,7 +224,7 @@ func cksum(ctx context.Context, p *shell.Proc) int {
 	defer o.flush()
 	return inputs(ctx, p, f.args, func(name string, r io.Reader) bool {
 		if a != "crc" {
-			s, _ := digest(ctx, r, digests[a]())
+			s, _ := digest(ctx, p, r, digests[a]())
 			if f.has("untagged") {
 				o.s(s, "  ", name, "\n")
 			} else {

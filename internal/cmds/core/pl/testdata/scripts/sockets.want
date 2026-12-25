@@ -1,0 +1,23 @@
+> :irc.example.com NOTICE AUTH :*** Looking up
+> PING :12345
+> :irc.example.com 001 x :Welcome
+welcome irc.example.com x
+> :adm!u@h PRIVMSG #c :!x shell echo hi
+> :adm!u@h PRIVMSG x :VERSION
+count 0
+sent
+
+raw
+conn: Connection refused
+nf 0 0
+over
+0
+IO::Socket::UNIX 1
+=> 0
+--
+< NICK bot
+< USER a b c :d
+< PONG :12345
+< PRIVMSG #c :hi
+< JOIN #c
+< PRIVMSG adm :VERSION x

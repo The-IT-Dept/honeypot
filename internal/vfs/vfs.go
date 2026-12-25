@@ -31,6 +31,7 @@ type Overlay struct {
 	base  *Tree
 	homes *Homes // that count what it holds, if any
 	key   string // and its name there
+	mark  uint64 // of the source, for the content that is made for it
 	mu    sync.RWMutex
 	lim   Limits
 	files map[string]*inode              // nil: deleted
@@ -98,7 +99,7 @@ func (o *Overlay) Own() []Info {
 	defer o.mu.RUnlock()
 	out := make([]Info, 0, len(o.files))
 	for p, f := range o.files {
-		if f != nil && !f.quiet && !f.far {
+		if f != nil && !f.quiet && !f.far && !f.n.derived {
 			out = append(out, Info{Name: path.Base(p), Path: p, Node: f.n})
 		}
 	}
@@ -201,7 +202,9 @@ func (o *Overlay) own(p string) *inode {
 	return f
 }
 
-func content(n *Node) int64 { return int64(len(n.Data) + len(n.Tail) + len(n.Target)) }
+func content(n *Node) int64 {
+	return int64(len(n.Data)+len(n.Tail)+len(n.Target)) + n.Body.weight()
+}
 
 // shared reports whether two slices are the same memory.
 func shared(a, b []byte) bool { return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) }
@@ -213,14 +216,14 @@ func (o *Overlay) replace(p string, n *Node) error {
 		held, files = f.held, 0
 	}
 	d := int64(0)
-	if old := o.get(p); content(n) != content(old) || !shared(n.Data, old.Data) || !shared(n.Tail, old.Tail) {
+	if old := o.get(p); content(n) != content(old) || n.Body != old.Body || !shared(n.Data, old.Data) || !shared(n.Tail, old.Tail) {
 		d = content(n) - held
 	}
 	if !o.room(files, d) {
 		return syscall.ENOSPC
 	}
 	f := o.own(p)
-	same := shared(n.Data, f.n.Data) && shared(n.Tail, f.n.Tail) && n.Size == f.n.Size
+	same := shared(n.Data, f.n.Data) && shared(n.Tail, f.n.Tail) && n.Size == f.n.Size && n.Body == f.n.Body
 	if !same {
 		o.lose(f, n)
 	}
@@ -607,7 +610,9 @@ func (f *FS) Open(p string) (*File, error) {
 	case i.Mode&fs.ModeSocket != 0:
 		return nil, perr("open", p, syscall.ENXIO)
 	}
-	return newFile(i, f.now()), nil
+	r := newFile(i, f.now())
+	r.mark, r.own = f.o.mark, f.o.base.nodes[i.Path] == nil
+	return r, nil
 }
 
 // ReadFile returns a file's content, but no more than the first 8 MiB of one that only claims its size. The caller must

@@ -141,3 +141,97 @@ func TestNoPlaceIsKeptByNobody(t *testing.T) {
 		t.Errorf("left over: %d %d %d %d", b.active, b.resting, b.asking, b.unasked)
 	}
 }
+
+// Once nobody waits for it, a login may work for a moment, and then for a small part of the time that passes.
+func TestWorkingAlone(t *testing.T) {
+	for _, x := range []struct {
+		work, ago time.Duration
+		want      bool
+	}{
+		{time.Second, 0, false},
+		{3 * time.Second, 0, true},
+		{3 * time.Second, 15 * time.Second, false},
+		{3 * time.Second, 5 * time.Second, true},
+		{19 * time.Second, leftLife, false},
+		{21 * time.Second, leftLife, true},
+	} {
+		var l limits
+		l.work.Store(int64(time.Minute + x.work))
+		if l.spent() {
+			t.Error("it is over while somebody waits")
+		}
+		l.alone.Store(int64(time.Minute + aloneWork))
+		if l.left.Store(time.Now().Add(-x.ago).UnixNano()); l.spent() != x.want {
+			t.Errorf("%v of work in %v: over is %v", x.work, x.ago, !x.want)
+		}
+	}
+}
+
+// Programs that forked share a line, and each may have threads: a thread that waits because its program seems to stand
+// in line gets the place of whoever stops. Else nobody would run in it, for a second or more.
+func TestAThreadGetsThePlaceOfOneThatStops(t *testing.T) {
+	b := testQuota(t)
+	runs := make(chan struct{}, 3)
+	begin := func(threads int) { // and wait until it is in line
+		go func() { b.change(1, 0, threads); runs <- struct{}{} }()
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.enter()
+	b.enter() // two have the places of the source
+	begin(0)
+	begin(1)
+	begin(1)
+	if len(runs) != 0 {
+		t.Fatal("more run than may")
+	}
+	start := time.Now()
+	back := []func(){b.idle(), b.idle()} // as they do while a thread of theirs connects
+	<-runs
+	<-runs
+	if d := time.Since(start); d > 300*time.Millisecond {
+		t.Errorf("the threads waited for %v", d)
+	}
+	b.change(-1, 0, -1)
+	b.change(-1, 0, -1)
+	<-runs
+	b.leave()
+	for _, f := range back {
+		f()
+		b.leave()
+	}
+	if b.active != 0 || b.waiting != 0 || b.threads != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 || len(b.behind) != 0 {
+		t.Errorf("left over: %d %d %d %d %d %d %d", b.active, b.waiting, b.threads, b.resting, b.asking, b.unasked, len(b.behind))
+	}
+}
+
+// The threads of a program that has its place go on, though other programs of the line stand in line: they wait for that place.
+func TestThreadsDoNotWaitForOtherPrograms(t *testing.T) {
+	b := testQuota(t)
+	start := time.Now()
+	var all sync.WaitGroup
+	for range 12 {
+		all.Go(func() {
+			who := &process{}
+			b.changeOf(who, 1, 0, 0)
+			var threads sync.WaitGroup
+			for range 3 {
+				threads.Go(func() {
+					b.changeOf(who, 1, 0, 1)
+					time.Sleep(2 * time.Millisecond)
+					b.changeOf(who, -1, 0, -1)
+				})
+			}
+			back := b.idleOf(who)
+			threads.Wait()
+			back()
+			b.changeOf(who, -1, 0, 0)
+		})
+	}
+	all.Wait()
+	if d := time.Since(start); d > 900*time.Millisecond {
+		t.Errorf("twelve programs of three threads took %v", d)
+	}
+	if b.active != 0 || b.waiting != 0 || b.threads != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 || len(b.entering) != 0 {
+		t.Errorf("left over: %d %d %d %d %d %d %d", b.active, b.waiting, b.threads, b.resting, b.asking, b.unasked, len(b.entering))
+	}
+}

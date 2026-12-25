@@ -87,7 +87,7 @@ func TestTheNoiseIsApart(t *testing.T) {
 		t.Errorf("%d events of the session, %v", n, err)
 	}
 	r := NewRecent()
-	if err := r.Fill(t.Context(), dir); err != nil {
+	if err := r.Fill(t.Context(), dir, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for i, e := range r.Events(100) {

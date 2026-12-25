@@ -1,0 +1,13 @@
+127.0.0.1
+open ours
+closed 9: Connection refused (111)
+closed 11: Connection refused (111)
+1 open
+192.0.2.255
+192.0.3.0
+192.0.3.1
+192.0.3.2
+3221225991 192.0.2.8
+16 2 2
+=> 0
+--

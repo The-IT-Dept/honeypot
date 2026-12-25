@@ -106,10 +106,23 @@ limits:
   connections_per_source: 0     # to one port. An IPv6 /64 counts as one source
   idle: 0s                      # silence before a connection is closed
   session: 0s                   # the longest connection
-  bytes: 0                      # each way, for one connection
+  bytes: 0                      # each way, for one connection. A file that a visitor is taking does not count
+  # How fast visitors are sent things. The first megabytes go as fast as they can, and then the rate falls slowly to
+  # this. Nothing is cut off: a thief of model weights stays for days, which is worth having. Check these against the
+  # transfer that your server comes with: the defaults stay below a terabyte a month.
+  upload: 6000000               # bytes a second for everybody together
+  upload_per_source: 3000000    # and for one source, however many connections it has
+  upload_daily: 30000000000     # bytes a day, after which it goes on at no more than what that comes to
+  upload_per_source_daily: 20000000000
 
 # Ports for the data connections of FTP. The firewall must let them in too. Empty means listings and transfers fail.
 passive_ports: 50100-50150
+
+# Ports that open to the network while a program that a visitor started listens there. Only that visitor gets to the
+# program, slowly; everybody else is answered as by catchall. The firewall must let them in too. Empty means none, and
+# the program is reached from the pretend machine alone.
+visitor_ports: ""
+#visitor_ports: 8000-8999
 
 # Sources to answer but not record, such as your own monitoring: addresses and networks.
 ignore: []
@@ -153,12 +166,24 @@ listeners:
   #- {service: mlflow, addr: ":5001"}
   #- {service: n8n, addr: ":5678"}
   #- {service: qdrant, addr: ":6333"}
+  #- {service: anythingllm, addr: ":3003"}
+  #- {service: flowise, addr: ":3002"}
+  #- {service: marimo, addr: ":2718"}
+  #- {service: openclaw, addr: ":18789"}
+  #- {service: mcp-inspector, addr: ":6277"}
+  #- {service: mcp-inspector-ui, addr: ":6274"}
+  #- {service: crawl4ai, addr: ":11235"}
+  #- {service: kestra, addr: ":8083"}
+  #- {service: sglang, addr: ":30000"}
+  #- {service: lmdeploy, addr: ":23333"}
 
   # [cluster] A cluster and what runs it.
   #- {service: registry, addr: ":5000"}
   #- {service: kube-apiserver, addr: ":6443"}
   #- {service: kubelet, addr: ":10250"}
   #- {service: etcd, addr: ":2379"}
+  #- {service: ingress-nginx, addr: ":8444"}
+  #- {service: argo-workflows, addr: ":2746"}
   #- {service: consul, addr: ":8500"}
   #- {service: nomad, addr: ":4646"}
   #- {service: vault, addr: ":8200"}

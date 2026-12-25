@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -30,7 +32,7 @@ func TestInstallsWriteTheirOwnPages(t *testing.T) {
 			continue
 		}
 		d.Machine = m
-		b, s := &browser{t, d, New(d, false), 80, "gpu.example.test"}, newSite(d, false)
+		b, s := &browser{t, d, New(d, false), 80, "gpu.example.test", ""}, newSite(d, false)
 		cookie := []string{"Cookie", s.own.Cookie + "=" + s.seal(s.own.Cookie, 48)}
 		for page, body := range map[string]string{"login": b.get("/login").body, "dash": b.get(s.own.Dash[0], cookie...).body, "ping": b.get(s.own.Ping[0], cookie...).body, "upload": b.get(s.own.Upload[0], cookie...).body, "docs": b.get(s.own.Docs).body,
 			"none": b.get(s.own.API + "nope").body, "refused": b.get(s.own.API + s.own.Keys).body, "sheet": s.skin.rules(map[string]bool{"body": true, "bar": true, "brand": true, "page": true, "post": true})} {
@@ -68,7 +70,7 @@ func TestFrontPage(t *testing.T) {
 	seen := map[int]int{}
 	for i := range 40 {
 		m := machine(fmt.Sprint("front ", i), false)
-		if m.Story.HasOn("wordpress", 80) || m.Story.HasOn("nextjs", 80) || m.Story.HasOn("vite", 80) {
+		if slices.ContainsFunc(m.Story.Products(80), story.OwnsSite) || m.Story.HasOn("nextjs", 80) || m.Story.HasOn("vite", 80) {
 			continue
 		}
 		b := openAs(t, m, 80)
@@ -107,7 +109,8 @@ func TestInstallsLeakTheirOwnFiles(t *testing.T) {
 				}
 			}
 			switch p {
-			case "/.git/HEAD", "/.git/description", "/.git/info/exclude", "/.git/COMMIT_EDITMSG": // git's own, and a few words
+			case "/.git/HEAD", "/.git/description", "/.git/info/exclude", "/.git/COMMIT_EDITMSG", // git's own, and a few words
+				"/.git/hooks/post-update", "/.git/objects/info/packs", "/.svn/entries", "/.svn/format", "/misc/drupal.js", "/core/misc/drupal.js":
 				continue
 			}
 			if strings.HasSuffix(p, "/.aws/config") {

@@ -90,7 +90,7 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		d := main
 		t := world.Build(m, time.Now())
 		t.Like(main.Homes.Base())
-		d.Machine, d.Homes, d.Options, d.Node, d.Zones, d.Fronts = m, vfs.NewHomes(t, peerHomes), nil, "", nil, nil
+		d.Machine, d.Homes, d.Options, d.Node, d.Zones, d.Fronts, d.Doors = m, vfs.NewHomes(t, peerHomes), nil, "", nil, nil, nil // the network does not reach it
 		d.Homes.Limit(peerMemory)
 		// Nobody has a password that is right at the first try: only what lies about opens anything, or what they set.
 		d.Access = access.New(access.Options{RejectFirst: math.MaxInt})

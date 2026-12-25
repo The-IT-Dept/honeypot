@@ -68,9 +68,9 @@ func TestWholeFronts(t *testing.T) {
 // when none was built.
 func TestWithoutItsFront(t *testing.T) {
 	flow := webtest.New(t, "langflow")
-	for p, want := range map[string]string{"/": "Not Found", "/flows": "Not Found", "/assets/index-Cx1.js": "Not Found", "/api/v1/flows/ab4e8a40-0000-4000-8000-000000000000": "Flow not found"} {
-		if v := flow.JSON(404, "GET", p, ""); web.Str(v, "detail") != want {
-			t.Error(p, v)
+	for _, p := range []string{"/", "/flows", "/assets/index-Cx1.js", "/api/v1/flows/ab4e8a40-0000-4000-8000-000000000000"} {
+		if res, body := flow.Do("GET", p, ""); res.StatusCode != http.StatusOK || !strings.Contains(body, "<title>Langflow</title>") {
+			t.Error(p, res.StatusCode, body)
 		}
 	}
 }

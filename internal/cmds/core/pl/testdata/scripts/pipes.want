@@ -1,0 +1,21 @@
+[one] 0
+[two] 1
+[] 72057594037927935
+[] 1
+6
+sh 9
+A1,B2
+A B
+ok
+args: zero one two
+in list: b
+it's
+2 $x
+9
+sum 6
+tee: 3
+6
+v
+done
+=> 0
+--

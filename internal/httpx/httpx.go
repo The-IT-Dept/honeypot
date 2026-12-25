@@ -20,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -328,7 +329,12 @@ func (s *Server) response(c *svc.Conn, br *bufio.Reader, r *http.Request) *Respo
 func (s *Server) refuse(c *svc.Conn, br *bufio.Reader, h *head, r *http.Request, err error) {
 	silent := h.gone && (s.Nginx != "" || s.Engine != nil)
 	if silent || r == nil {
-		e := event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(h.raw[:min(len(h.raw), 1024)])}}
+		raw := bytes.Clone(h.raw[:min(len(h.raw), 1024)])
+		e := event.Event{Kind: event.Payload, Data: map[string]any{"raw": raw}}
+		if what := wire.Guess(raw); what != "" && what != "http" {
+			c.Sess.Tag("speaks-" + what)
+			e.Data["protocol"] = what
+		}
 		if err != nil {
 			e.Data["error"] = err.Error()
 		}
@@ -428,12 +434,16 @@ func (s *Server) answer(w *Response, h *head, r *http.Request) bool {
 	}
 	r = w.with(body)
 	tooBig := body.size > largest
-	if !s.NoLog || tooBig || body.cut || body.bad && s.Nginx == "" {
+	if !behind(r.Context()) && (!s.NoLog || tooBig || body.cut || body.bad && s.Nginx == "") {
 		over := func() {}
 		defer func() { w.log(); over() }() // if nothing has been sent
 		w.log = func() {
 			w.log = func() {}
-			s.log(r, body, w.code, w.start, w.tags, h.odd)
+			e := s.record(r, body, w.code, w.start, w.tags, h.odd)
+			if w.product != "" {
+				e.Data["product"] = w.product
+			}
+			Log(r, e)
 		}
 		r = r.WithContext(budget.WithBegin(r.Context(), func(ctx context.Context) (context.Context, func()) {
 			over() // the record must not wait for work that may be the end of the process
@@ -529,6 +539,9 @@ func (s *Server) early(w *Response, room int64, hold *budget.Hold, answer func()
 }
 
 func (s *Server) log(r *http.Request, body *payload, status int, at time.Time, tags, odd []string) {
+	if behind(r.Context()) { // the server in front has
+		return
+	}
 	Log(r, s.record(r, body, status, at, tags, odd))
 }
 

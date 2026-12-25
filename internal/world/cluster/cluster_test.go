@@ -63,6 +63,9 @@ func TestObjects(t *testing.T) {
 	defer stop()
 	v := view(d)
 	for _, x := range cluster.Resources() {
+		if x.Group == cluster.Measured { // which nobody keeps
+			continue
+		}
 		l := v.All(x, "")
 		if n := names(l); !slices.IsSorted(n) && x.Name != "componentstatuses" {
 			t.Errorf("%s: %v", x.Name, n)

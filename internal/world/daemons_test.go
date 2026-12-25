@@ -122,7 +122,7 @@ func TestWebServer(t *testing.T) {
 		is, is2nd  string
 		conf, says string
 	}{{map[uint16]string{80: "http", 8080: "http"}, "nginx", "caddy", "/etc/nginx/sites-available/default", "listen 8080 default_server;"},
-		{map[uint16]string{80: "http", 443: "https"}, "caddy", "nginx", "/etc/caddy/Caddyfile", "\n:80 {\n\timport common\n\timport site\n}\n\n:443 {\n\ttls /etc/ssl/certs/"}} {
+		{map[uint16]string{80: "http", 443: "https"}, "caddy", "nginx", "/etc/caddy/Caddyfile", "\n:80 {\n\timport common\n\timport names site\n\thandle {\n\t\timport site\n\t}\n}\n\n:443 {\n\ttls /etc/ssl/certs/"}} {
 		undo := world.Expose(world.Ports{TCP: x.ports})
 		m := machine("front", "b300")
 		f := view(t, m)
@@ -147,7 +147,7 @@ func TestWebServer(t *testing.T) {
 			}
 		}
 		for _, q := range world.Processes(m, now) {
-			if strings.Contains(q.Args, x.is2nd) {
+			if strings.Contains(q.Args, x.is2nd) && !strings.HasPrefix(q.Args, "/nginx-ingress-controller") {
 				t.Errorf("there is a process %q beside %s", q.Args, x.is)
 			}
 		}

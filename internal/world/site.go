@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -40,10 +41,10 @@ const (
 const fpmSocket = "/run/php/php8.3-fpm.sock"
 
 // javaPorts are where the programs in Java listen, behind the web server. No service here answers on any of them.
-var javaPorts = map[string]uint16{"spring": 8084, "nacos": 8848, "druid": 8089, "solr": 8983, "geoserver": 8085, "tomcat": 8086, "weblogic": 7001, "jenkins": 8087, "skywalking": 12800}
+var javaPorts = map[string]uint16{"spring": 8084, "nacos": 8848, "druid": 8089, "solr": 8983, "geoserver": 8085, "tomcat": 8086, "weblogic": 7001, "jenkins": 8087, "skywalking": 12800, "ofbiz": 8091, "teamcity": 8111, "metabase": 8092, "struts": 8093}
 
 // fronted are the products that have the front page of a port to themselves; elsewhere there is the site's own.
-var fronted = strings.Fields("wordpress thinkphp fortigate owa tomcat hnap netgear tbk vacron jaws dlink-nas luci boa gpon")
+var fronted = strings.Fields("wordpress drupal joomla craft thinkphp fortigate f5 owa tomcat teamcity metabase struts hnap netgear tbk vacron jaws dlink-nas luci boa gpon")
 
 // HasPortal reports whether the web server on port has the site's own pages.
 func HasPortal(m *identity.Machine, port uint16) bool {
@@ -52,7 +53,7 @@ func HasPortal(m *identity.Machine, port uint16) bool {
 	case st.AllBait():
 		return true
 	case port == 80 || port == 443:
-		return !st.HasOn("wordpress", port)
+		return !slices.ContainsFunc(st.Products(port), story.OwnsSite)
 	}
 	return !slices.ContainsFunc(fronted, func(p string) bool { return st.HasOn(p, port) })
 }
@@ -60,7 +61,7 @@ func HasPortal(m *identity.Machine, port uint16) bool {
 // RunsOn is the program that answers for a product on a port. The site's own pages are written in what else is there.
 func RunsOn(m *identity.Machine, product string, port uint16) string {
 	switch product {
-	case "wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "php":
+	case "wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "php", "drupal", "joomla", "craft":
 		return PHP
 	case "nextjs", "vite", "graphql":
 		return Node
@@ -128,7 +129,7 @@ func backends(m *identity.Machine, ports Ports) (l []daemon, local []uint16) {
 		case Node:
 			port := AppPort(m)
 			d := daemon{user: "www-data", unit: m.Pick("web/app/unit", "portal", "web", "site", "frontend", m.Story.Slug, m.Story.Slug+"-web"), desc: m.Story.Title("portal"),
-				pkgs: []Package{{"nodejs", "18.19.1+dfsg-6ubuntu5", "amd64", "evented I/O for V8 javascript - runtime executable"}}, args: "/usr/bin/node " + Root + "/server.js", own: true}
+				pkgs: []Package{nodeJS()}, args: "/usr/bin/node " + Root + "/server.js", own: true}
 			switch {
 			case next: // which gives itself another name
 				d.exec, d.args = d.args, "next-server (v"+NextVersion(m)+")"
@@ -234,6 +235,8 @@ func caddyfile(m *identity.Machine) string {
 	ports, s := serving(m, nil), siteOf(m)
 	var b strings.Builder
 	b.WriteString("{\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n(common) {\n\troot * " + Root + "\n\tlog {\n\t\toutput file " + CaddyLog + "\n\t}\n}\n")
+	// A name that is not this machine's is for the proxy that knows all of them. What that has nothing for is the site.
+	b.WriteString("\n(names) {\n\t@named {\n\t\theader_regexp Host \\.[A-Za-z-]+(:\\d+)?$\n\t\tnot host " + m.FQDN() + " " + m.Domain + "\n\t}\n\thandle @named {\n\t\treverse_proxy " + Upstream(m, Away) + " {\n\t\t\t@unknown status 421\n\t\t\thandle_response @unknown {\n\t\t\t\timport {args[0]}\n\t\t\t}\n\t\t}\n\t}\n}\n")
 	bodies := map[string]string{} // the first port with it, for those that are the same
 	for _, p := range ports.webPorts() {
 		body := siteBlock(m, s.Routes(p), p == 80 || p == 443)
@@ -243,7 +246,7 @@ func caddyfile(m *identity.Machine) string {
 			bodies[body] = name
 			b.WriteString("\n(" + name + ") {\n" + body + "}\n")
 		}
-		fmt.Fprintf(&b, "\n:%d {\n%s\timport common\n\timport %s\n}\n", p, pick(ports.TCP[p] == "https", "\ttls "+siteCert(m)+" "+siteKey(m)+"\n", ""), name)
+		fmt.Fprintf(&b, "\n:%d {\n%s\timport common\n\timport names %s\n\thandle {\n\t\timport %[3]s\n\t}\n}\n", p, pick(ports.TCP[p] == "https", "\ttls "+siteCert(m)+" "+siteKey(m)+"\n", ""), name)
 	}
 	return b.String()
 }

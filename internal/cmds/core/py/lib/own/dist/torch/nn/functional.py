@@ -86,6 +86,11 @@ def scaled_dot_product_attention(q, k, v, attn_mask=None, dropout_p=0.0, is_caus
 
 
 def __getattr__(name):
+    if name[0] == "_":
+        raise AttributeError(f"module 'torch.nn.functional' has no attribute '{name}'")
+    from . import _layers
+    if name in _layers.functions:
+        return _layers.functions[name]
     if not name.startswith("__"):
         _num._unknown("torch.nn.functional." + name)
     raise AttributeError(f"module 'torch.nn.functional' has no attribute '{name}'")

@@ -95,8 +95,14 @@ func scramHash(seed identity.Seed, user, pass string) string {
 	return "SCRAM-SHA-256$4096:" + e(salt) + "$" + e(stored[:]) + ":" + e(mac("Server Key"))
 }
 
+// ending is the key of what happens when a session ends.
+type ending struct{ *Session }
+
 // Arrived makes sure that somebody who was let in has an account, with every right.
 func (s *Session) Arrived() {
+	if s.D == MySQL {
+		s.Sess.AtEnd(ending{s}, s.Over)
+	}
 	if _, ok := s.Store.Accounts.Get(s.User); ok || s.User == "" {
 		return
 	}
@@ -229,6 +235,7 @@ func (s *Session) createUser(p *parser, src string, quiet bool) Result {
 			hosts := strings.Split(string(a.Attr["host"]), ",")
 			if had && slices.Contains(hosts, host) {
 				if quiet {
+					s.remark("Note", 3163, "Authorization ID '%s'@'%s' already exists.", user, host)
 					return Result{}
 				}
 				s.fail(s.userFailed("CREATE USER", user, host))
@@ -311,17 +318,21 @@ func (s *Session) alterUser(p *parser, src string) Result {
 	if p.peek().is("current_user", "user", "session_user") {
 		p.next()
 		p.brackets()
-		user, host = s.User, "%"
+		user = s.User
 	} else {
 		user, host = p.account()
 	}
 	a, ok := s.Store.Accounts.Get(user)
 	switch {
-	case !ok && quiet:
+	case !ok && quiet && s.D == Postgres:
 		return r
 	case !ok && s.D == Postgres:
 		s.fail(fault(0, "42704", `role "`+user+`" does not exist`, ""))
-	case !ok:
+	case !ok, s.D == MySQL && host != "" && !slices.Contains(strings.Split(string(a.Attr["host"]), ","), host):
+		if quiet {
+			s.remark("Note", 3162, "Authorization ID '%s'@'%s' does not exist.", user, host)
+			return r
+		}
 		s.fail(s.userFailed("ALTER USER", user, host))
 	}
 	if s.D == Postgres {
@@ -412,6 +423,7 @@ func (s *Session) dropUser(p *parser, quiet bool) Result {
 			if !quiet {
 				s.fail(s.userFailed("DROP USER", user, host))
 			}
+			s.remark("Note", 3162, "Authorization ID '%s'@'%s' does not exist.", user, host)
 		case len(hosts) > 1:
 			a.Attr = maps.Clone(a.Attr)
 			a.Attr["host"] = wire.Raw(strings.Join(slices.DeleteFunc(hosts, func(h string) bool { return h == host }), ","))
@@ -453,6 +465,7 @@ func (s *Session) grant(p *parser, src string) Result {
 	if s.D == Postgres {
 		return s.pgGrant(p, give)
 	}
+	s.ends()
 	r := Result{}
 	from := p.i
 	for p.peek().kind != end && !p.peek().is("on", "to", "from") {
@@ -479,11 +492,19 @@ func (s *Session) grant(p *parser, src string) Result {
 	if what == "ALL" {
 		what = "ALL PRIVILEGES"
 	}
+	everything := !give && scope == "" && (what == "ALL PRIVILEGES, GRANT OPTION" || what == "ALL, GRANT OPTION")
 	for {
 		user, host := p.account()
 		a, ok := s.Store.Accounts.Get(user)
 		pass, plugin, hashed, old := s.secret(p) // up to 5.7 GRANT made the user, and set the password
-		if !ok {
+		if ok = ok && slices.Contains(strings.Split(string(a.Attr["host"]), ","), host); !ok {
+			switch {
+			case give:
+			case everything:
+				s.fail(fault(1269, "HY000", "Can't revoke all privileges for one or more of the requested users", ""))
+			default:
+				s.fail(fault(1141, "42000", "There is no such grant defined for user '"+user+"' on host '"+host+"'", ""))
+			}
 			if old {
 				s.fail(s.errNear(p.text(p.last, len(p.toks)), 1))
 			}
@@ -492,6 +513,15 @@ func (s *Session) grant(p *parser, src string) Result {
 		a.Attr = maps.Clone(a.Attr)
 		if old {
 			s.setPassword(&a, pass, plugin, hashed, src)
+		}
+		if everything {
+			delete(a.Attr, "all")
+			maps.DeleteFunc(a.Attr, func(k, _ wire.Raw) bool { return strings.HasPrefix(string(k), "g:") })
+			s.Store.Accounts.Put(a)
+			if !p.sym(",") {
+				return r
+			}
+			continue
 		}
 		key := wire.Raw("g:" + scope)
 		list := strings.Split(string(a.Attr[key]), ", ")
@@ -521,7 +551,6 @@ func (s *Session) grant(p *parser, src string) Result {
 		if len(a.Attr) < 200 {
 			s.Store.Accounts.Put(a)
 		}
-		_ = host
 		if give {
 			wire.Note(s.Sess, "db.grant", "user", user, "privileges", what, "on", scope)
 		}
@@ -548,7 +577,7 @@ func (s *Session) grants(user, host string) Result {
 	add := func(l string) { r.Rows = append(r.Rows, []Value{text(l)}) }
 	if a.Is("all") {
 		for _, l := range section(MySQL, "grants") {
-			if !strings.Contains(l, "PROXY") || user == "root" {
+			if !strings.Contains(l, "PROXY") || user == "root" && host == "localhost" {
 				add(strings.ReplaceAll(l, "`root`@`localhost`", who))
 			}
 		}

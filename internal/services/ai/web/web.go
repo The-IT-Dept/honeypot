@@ -5,8 +5,10 @@ package web
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"html"
 	"io"
 	"math/rand/v2"
@@ -70,6 +72,8 @@ type App struct {
 	Front string
 	// Anonymous leaves credentials in requests to the handlers.
 	Anonymous bool
+	// Knows says whether a credential in a request opened anything, for the record. Without it every one is taken.
+	Knows func(r *Req, how, user, secret string) bool
 }
 
 // Register adds a service that make builds for each listener.
@@ -537,7 +541,7 @@ func (r *Req) credentials(seen map[string]bool) {
 			return
 		}
 		seen[k] = true
-		e := event.Event{Kind: event.Login, User: user, Password: secret, UserAgent: r.UserAgent(), Data: map[string]any{"accepted": true, "how": how}}
+		e := event.Event{Kind: event.Login, User: user, Password: secret, UserAgent: r.UserAgent(), Data: map[string]any{"accepted": r.App.Knows == nil || r.App.Knows(r, how, user, secret), "how": how}}
 		if c := claims(secret); c != nil {
 			e.Data["claims"] = c
 		}
@@ -553,6 +557,11 @@ func (r *Req) credentials(seen map[string]bool) {
 		if v := r.Header.Get(k); v != "" {
 			note("", v, strings.ToLower(k))
 		}
+	}
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		c := r.TLS.PeerCertificates[0]
+		sum := sha256.Sum256(c.Raw)
+		note(event.Cut(c.Subject.CommonName, 200), "SHA256:"+hex.EncodeToString(sum[:]), "client certificate")
 	}
 }
 

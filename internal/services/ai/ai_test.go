@@ -375,9 +375,13 @@ func TestMLflowFileRead(t *testing.T) {
 	if res, _ := get(); res.StatusCode != http.StatusNotFound {
 		t.Error("read a file with no model registered")
 	}
+	exp := web.Str(c.JSON(200, "GET", "/api/2.0/mlflow/experiments/search?max_results=5", ""), "experiments", "0", "experiment_id")
+	runs := c.JSON(200, "POST", "/api/2.0/mlflow/runs/search", `{"experiment_ids":["`+exp+`"]}`)
+	if id, _ := web.At(runs, "runs", "1", "info", "run_id").(string); web.At(c.JSON(200, "GET", "/api/2.0/mlflow/runs/get?run_id="+id, ""), "run", "data", "metrics", "0", "key") == nil {
+		t.Error("no such run:", id)
+	}
 	c.JSON(200, "POST", "/ajax-api/2.0/mlflow/registered-models/create", `{"name":"probe"}`)
 	c.JSON(200, "POST", "/ajax-api/2.0/mlflow/model-versions/create", `{"name":"probe","source":"file:///"}`)
-	exp := web.Str(c.JSON(200, "GET", "/api/2.0/mlflow/experiments/search?max_results=5", ""), "experiments", "0", "experiment_id")
 	run := web.Str(c.JSON(200, "POST", "/api/2.0/mlflow/runs/search", `{"experiment_ids":["`+exp+`"],"max_results":1}`), "runs", "0", "info", "run_id")
 	if res, _ := c.Do("GET", "/get-artifact?path=none&run_uuid="+run, ""); run == "" || res.StatusCode != http.StatusInternalServerError {
 		t.Errorf("a file that run %q does not have: %s", run, res.Status)
@@ -416,7 +420,7 @@ func TestMCP(t *testing.T) {
 	c.JSON(400, "POST", "/mcp", strings.Repeat("[", 100000))
 }
 
-// Every service answers its usual first questions, and gives an unknown path its own 404. Open WebUI gives its page.
+// Every service answers its usual first questions, and gives an unknown path its own 404. Open WebUI and Langflow give their page.
 func TestFirstLooks(t *testing.T) {
 	for _, x := range []struct{ service, path, want string }{
 		{"openwebui", "/api/config", `"name":"Open WebUI"`}, {"openwebui", "/health", `{"status":true}`}, {"langflow", "/api/v1/version", `"package":"Langflow"`}, {"gradio", "/", "__gradio_mode__"}, {"gradio", "/config", `"version":"4.12.0"`},
@@ -429,7 +433,7 @@ func TestFirstLooks(t *testing.T) {
 		if res.StatusCode != http.StatusOK || !strings.Contains(body, x.want) {
 			t.Errorf("%s %s: %d %.300s", x.service, x.path, res.StatusCode, body)
 		}
-		if res, body = c.Do("GET", "/api/9f3c/nothing-here.php", ""); res.StatusCode != http.StatusNotFound && x.service != "dcgm-exporter" && x.service != "openwebui" {
+		if res, body = c.Do("GET", "/api/9f3c/nothing-here.php", ""); res.StatusCode != http.StatusNotFound && x.service != "dcgm-exporter" && x.service != "openwebui" && x.service != "langflow" {
 			t.Errorf("%s: unknown path: %d %.80s", x.service, res.StatusCode, body)
 		}
 	}

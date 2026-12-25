@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -48,7 +49,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	add(0, "efi: EFI v2.9 by American Megatrends")
 	add(0, "secureboot: Secure boot disabled")
 	add(0, "SMBIOS 3.7.0 present.")
-	add(0, "DMI: NVIDIA %s/%s, BIOS %s %s", fw.Product, fw.Product, fw.BIOS, fw.BIOSDate)
+	add(0, "DMI: %s %s/%s, BIOS %s %s", strings.TrimSuffix(fw.Vendor, "."), fw.Product, fw.Product, fw.BIOS, fw.BIOSDate)
 	add(0, "tsc: Detected %s MHz processor", pick(B300(m), "2300.000", "2100.000"))
 	add(0.04, "ACPI: SRAT: Node 0 PXM 0 [mem 0x00000000-0x7fffffff]")
 	add(0.001, "ACPI: SRAT: Node 1 PXM 1 [mem 0x10000000000-0x1ffffffffff]")
@@ -117,15 +118,18 @@ type LogLine struct {
 	Unit, Prog string
 	PID        int // 0 for the kernel
 	Text       string
+	Mute       bool // the program did not give its number to syslog, only the journal has it
 }
+
+var control = regexp.MustCompile(`[\x00-\x1f\x7f]`)
 
 // Syslog formats the line as rsyslog's current default does.
 func (l LogLine) Syslog(host string) string {
 	p := l.Prog
-	if l.PID > 0 {
+	if l.PID > 0 && !l.Mute {
 		p = fmt.Sprintf("%s[%d]", l.Prog, l.PID)
 	}
-	return l.At.UTC().Format("2006-01-02T15:04:05.000000+00:00") + " " + host + " " + p + ": " + l.Text + "\n"
+	return l.At.UTC().Format("2006-01-02T15:04:05.000000+00:00") + " " + host + " " + p + ": " + control.ReplaceAllStringFunc(l.Text, func(c string) string { return fmt.Sprintf("#%03o", c[0]) }) + "\n"
 }
 
 // Journal returns the system's log lines from since to now: a regular pattern of cron runs, timers and health checks,
@@ -174,7 +178,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 			text := fmt.Sprintf(f, a...)
 			// The journal counts microseconds.
 			t = t.Add(time.Duration(m.Own().Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
-			out = append(out, LogLine{t, unit, prog, pid, text})
+			out = append(out, LogLine{At: t, Unit: unit, Prog: prog, PID: pid, Text: text})
 		}
 	}
 	jit := func(t time.Time, k string, n int) time.Duration {

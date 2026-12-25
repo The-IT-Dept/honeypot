@@ -84,7 +84,6 @@ type Unit struct {
 
 // Units lists the machine's running services in PID order. They start with it.
 func Units(m *identity.Machine) []Unit {
-	st, _ := StorageNet(m)
 	l := []Unit{
 		{Name: "systemd-journald", Desc: "Journal Service", Args: "/usr/lib/systemd/systemd-journald", VSZ: 212840, RSS: 148212, Stat: "S<s", CPU: 0.03, Docs: "man:systemd-journald.service(8)"},
 		{Name: "systemd-udevd", Desc: "Rule-based Manager for Device Events and Files", Args: "/usr/lib/systemd/systemd-udevd", VSZ: 34120, RSS: 11264, Docs: "man:systemd-udevd.service(8)"},
@@ -109,7 +108,7 @@ func Units(m *identity.Machine) []Unit {
 		{Name: "ssh", Desc: "OpenBSD Secure Shell server", Args: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", Exec: "/usr/sbin/sshd -D $SSHD_OPTS", VSZ: 12020, RSS: 8080, Ports: []uint16{22}, Docs: "man:sshd(8)"},
 		{Name: "containerd", Desc: "containerd container runtime", Args: "/usr/bin/containerd", VSZ: 9917040, RSS: 118436, Stat: "Ssl", CPU: 0.2, Tasks: 312, Docs: "https://containerd.io"},
 		{Name: "slurmd", Desc: "Slurm node daemon", Args: "/usr/sbin/slurmd --systemd", VSZ: 286120, RSS: 9984, Stat: "Ssl", CPU: 0.01, Tasks: 2, Ports: []uint16{6818}, Docs: "man:slurmd(8)"},
-		{Name: "kubelet", Desc: "kubelet: The Kubernetes Node Agent", Args: "/usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --node-ip=" + st.Addr().String(), VSZ: 8123204, RSS: 134016, Stat: "Ssl", CPU: 1.1, Tasks: 118, Ports: []uint16{10250}, Local: []uint16{10248}, Docs: "https://kubernetes.io/docs/"},
+		{Name: "kubelet", Desc: "kubelet: The Kubernetes Node Agent", Args: "/usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --node-ip=" + m.PrivateIP.String(), VSZ: 8123204, RSS: 134016, Stat: "Ssl", CPU: 1.1, Tasks: 118, Ports: []uint16{10250}, Local: []uint16{10248}, Docs: "https://kubernetes.io/docs/"},
 		{Name: "docker", Desc: "Docker Application Container Engine", Args: "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", VSZ: 12404120, RSS: 141880, Stat: "Ssl", CPU: 0.1, Tasks: 298, Docs: "https://docs.docker.com"},
 	}
 	if m.Serves() {
@@ -160,6 +159,8 @@ type Container struct {
 	Ports                    [][2]uint16
 	Privileged, HostPID      bool
 	HostNet, GPUs            bool
+	Cards                    []int  // which of them; nil for all
+	Lacks                    string // one that it asked for and that is not there
 	Host, Dir, User          string // its host name if one was given, and where and as whom it runs
 	Binds, Env, Caps         []string
 	PID                      int               // its first process on the host
@@ -412,25 +413,27 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 		add(shell.Process{PID: c.PID - 35, PPID: last, Start: c.Created, Stat: "Sl", VSZ: 1893200, RSS: 4096, Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip :: -host-port %d -container-ip 172.17.0.%d -container-port %d -use-listen-fd", p[0], i+2, p[1])})
 		add(shell.Process{PID: c.PID - 22, Start: c.Created, Stat: "Sl", VSZ: 1238976, RSS: 14208, CPU: rate(m, "shim/"+c.Name, 0.02), Args: "/usr/bin/containerd-shim-runc-v2 -namespace moby -id " + c.ID + " -address /run/containerd/containerd.sock"})
 	}
-	if dcgm := slices.IndexFunc(cs, func(c Container) bool { return c.Name == "dcgm-exporter" }); dcgm >= 0 {
-		c := cs[dcgm]
-		add(shell.Process{PID: c.PID, PPID: c.PID - 22, Start: c.Created, Stat: "Ssl", VSZ: 2486120, RSS: 62208, CPU: rate(m, "dcgm-exporter", 0.4), Args: "/usr/bin/dcgm-exporter"})
+	for _, c := range cs {
+		switch {
+		case c.Name == "dcgm-exporter":
+			add(shell.Process{PID: c.PID, PPID: c.PID - 22, Start: c.Created, Stat: "Ssl", VSZ: 2486120, RSS: 62208, CPU: rate(m, "dcgm-exporter", 0.4), Args: "/usr/bin/dcgm-exporter"})
+		case c.GPUs && c.Finished.IsZero():
+			add(shell.Process{PID: c.PID, PPID: c.PID - 22, Start: j.Start, Stat: "Ssl", VSZ: 38412904, RSS: 3120448, CPU: 6.8, Args: "/usr/bin/python3 /usr/local/bin/" + strings.Join(c.Args, " ")})
+			add(shell.Process{PID: j.PID, PPID: c.PID, Start: j.Start.Add(19 * time.Second), Stat: "Rl", VSZ: 41230188, RSS: 4210336, CPU: 101, Args: "VLLM::EngineCore"})
+			for i := range m.GPUs {
+				l := fmt.Sprintf("job/worker/%d", i)
+				add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Own().Int(l, 900))*4, RSS: 7190212 + int64(m.Own().Int(l+"/rss", 9000))*4,
+					CPU: 102.8 + float64(m.Own().Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
+			}
+		}
 	}
 	if q, ok := Training(m, now); ok {
 		for _, x := range training8(m, q) {
 			add(x)
 		}
 	}
-	if m.Role != "" {
-		sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
-		return out
-	}
-	add(shell.Process{PID: cs[0].PID, PPID: cs[0].PID - 22, Start: j.Start, Stat: "Ssl", VSZ: 38412904, RSS: 3120448, CPU: 6.8, Args: "/usr/bin/python3 /usr/local/bin/" + strings.Join(cs[0].Args, " ")})
-	add(shell.Process{PID: j.PID, PPID: cs[0].PID, Start: j.Start.Add(19 * time.Second), Stat: "Rl", VSZ: 41230188, RSS: 4210336, CPU: 101, Args: "VLLM::EngineCore"})
-	for i := range m.GPUs {
-		l := fmt.Sprintf("job/worker/%d", i)
-		add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Own().Int(l, 900))*4, RSS: 7190212 + int64(m.Own().Int(l+"/rss", 9000))*4,
-			CPU: 102.8 + float64(m.Own().Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
+	for _, p := range podProcesses(m) {
+		add(p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
 	return out
@@ -551,6 +554,17 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 				Socket{Local: netip.AddrPortFrom(any6, p[0]), Backlog: 4096, Proc: "docker-proxy", PID: c.PID - 35, FD: 7})
 		}
 	}
+	for _, p := range Pods(m) {
+		on := map[string][]string{"etcd": {"[::]:2379", "127.0.0.1:2380", "127.0.0.1:2381"}, "kube-apiserver": {"[::]:6443"},
+			"kube-controller-manager": {"127.0.0.1:10257"}, "kube-scheduler": {"127.0.0.1:10259"}, "kube-proxy": {"127.0.0.1:10249", "[::]:10256"}}[p.App]
+		for i, a := range on {
+			x := netip.MustParseAddrPort(a)
+			if !seen[x.Port()] || i > 0 {
+				out = append(out, Socket{Local: x, V6Any: x.Addr().Is6(), Backlog: 4096, Proc: Comm(p.Args), PID: p.PID, FD: 7 + i})
+			}
+			seen[x.Port()] = true
+		}
+	}
 	for _, x := range behind(m, ports) {
 		fd := 6
 		if x.unit == "gitlab-runsvdir" { // it is the nginx below it that listens
@@ -591,7 +605,7 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 func backlog(services string) int {
 	service, _, _ := strings.Cut(services, " ")
 	return map[string]int{"http": 511, "https": 511, "redis": 511, "mysql": 151, "postgres": 200, "smtp": 100, "ftp": 32, "telnet": 10, "rsync": 5, "memcached": 1024, "dns": 10, "ldap": 2048, "pop3": 100, "imap": 100,
-		"jupyter": 128, "comfyui": 128, "litellm": 2048, "openwebui": 2048, "langflow": 2048, "gradio": 2048, "sdwebui": 2048, "mlflow": 2048, "ray": 128, "mcp": 2048, "chroma": 2048}[service]
+		"jupyter": 128, "comfyui": 128, "litellm": 2048, "openwebui": 2048, "langflow": 2048, "gradio": 2048, "sdwebui": 2048, "mlflow": 2048, "ray": 128, "mcp": 2048, "chroma": 2048, "marimo": 2048, "n8n": 511, "flowise": 511, "mcp-inspector": 511, "mcp-inspector-ui": 511, "openclaw": 511, "anythingllm": 511, "crawl4ai": 2048, "sglang": 2048, "lmdeploy": 2048, "kestra": 1024}[service]
 }
 
 func v6(services string) bool {

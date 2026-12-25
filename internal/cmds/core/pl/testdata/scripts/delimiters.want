@@ -1,0 +1,80 @@
+m, 1
+m! 1
+m% 1
+m@ 1
+m^ 1
+m| 1
+m~ 1
+m- 1
+m+ 1
+m= 1
+m: 1
+m; 1
+m. 1
+m" 1
+m` 1
+m& 1
+m* 1
+m/ 1
+m? 1
+m# 1
+m{} 1
+m[] 1
+m() 1
+m<> 1
+qr, 1
+qr! 1
+qr% 1
+qr@ 1
+qr^ 1
+qr| 1
+qr~ 1
+qr- 1
+qr+ 1
+qr= 1
+qr: 1
+qr; 1
+qr. 1
+qr" 1
+qr` 1
+qr& 1
+qr* 1
+qr/ 1
+qr? 1
+qr# 1
+qr{} 1
+qr[] 1
+qr() 1
+qr<> 1
+example.com
+1 1
+example.com/a,b
+ftp://example.com/a,b
+<http>://example.com/a,b
+http:example.com/a,b
+http:{{example.com{a,b
+http:!!example.com!a,b
+$x://example.com/a,b
+http://example.com/a,B
+HTTP://EXAMPLE.COM/A,B
+HTTP:__EXAMPLE.COM_A,B
+uttp://rxnzpyr.poz/n,o
+iuuq://fybnqmf.dpn/b,c
+http:||example.com|a,b
+httpexamplecomab
+iuuq://fybnqmf.dpn/b,c
+a ba{b}ca(b)ca<b>ca[b]ca ba!ba'bx
+iuuq://fybnqmf.dpn/b,c
+iuuq://fybnqmf.dpn/b,c {b}{http://example.com/a,b}
+http://example.com/a,b
+http://example.com/a,b
+a|b
+a(b)
+ http://example.com/a,b
+a|b|c|d|e|f|g|{h}|i|j|k|l|m|n|o|p|q|r|s
+http:|example.com|a,b http://example.com/a|b
+m4 q1 qw6 s2 tr5 y3 12345
+ok
+end
+=> 0
+--

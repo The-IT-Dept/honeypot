@@ -773,7 +773,7 @@ func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who 
 	}
 	defer func() { _ = x.c.Close() }()
 	to := o.args[len(o.args)-1]
-	_, there, up := remote(to)
+	_, there, up := remotePath(to)
 	deep := o.has("a", "r")
 	if o.has("v") {
 		put(p, pick(up, "sending", "receiving")+" incremental file list\n")
@@ -782,7 +782,7 @@ func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who 
 	for _, from := range o.args[:len(o.args)-1] {
 		file, dest := from, pick(up, there, to)
 		if !up {
-			_, file, _ = remote(from)
+			_, file, _ = remotePath(from)
 		}
 		inside := strings.HasSuffix(file, "/")
 		file = cmp.Or(strings.TrimRight(file, "/"), pick(inside, "/", "."))

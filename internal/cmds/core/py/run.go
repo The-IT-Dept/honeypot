@@ -13,6 +13,8 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world/raylet"
 )
 
 // Options say how a program is started, and what it finds out about the machine that is not in its files.
@@ -31,8 +33,17 @@ type Options struct {
 	Now         func() time.Time
 	Up          func() time.Duration
 	Cards       func() []Card
+	Hold        func(p *shell.Proc, l []shell.Grip) // tells what a process has of the GPUs, in place of what it had
 	Driver      string
 	CUDA        string
+
+	Model   Model                    // what the libraries of language models run
+	Fetched func(tool, model string) // said to be downloaded
+
+	Room   raylet.Open                         // for what such clusters keep
+	Shared func(p *shell.Proc) *raylet.Cluster // where the programs of this visitor meet
+
+	Ray func(p *shell.Proc) (*raylet.Cluster, []Fact) // the cluster that runs here, if any, and what it is called
 
 	// Exec is told of code that the program made while it ran, Unknown of what it wanted that this package does not have
 	// and the line that asked, Fetch of what it asked of a web server, and Started of a command that has ended.
@@ -42,6 +53,12 @@ type Options struct {
 	Started func(argv []string, status int)
 }
 
+// Fact is something that a program can ask about the machine: Value is a string, an int64 or a float64.
+type Fact struct {
+	Key   string
+	Value Value
+}
+
 // Card is a GPU, as CUDA sees it.
 type Card struct {
 	Name, UUID, Serial, Bus string
@@ -49,9 +66,26 @@ type Card struct {
 	Major, Minor            int   // of its architecture
 	Units                   int   // streaming multiprocessors
 	Temperature             int
-	Watts, Limit            int
+	Draw, Limit             int // milliwatts, and watts
 	Load                    int // per cent
 	Clock                   int // MHz
+
+	Kept               int64 // bytes of Total that the driver has for itself
+	Number             int   // of /dev/nvidia*
+	Busy               int   // its memory, per cent
+	Hot                int   // its memory, degrees
+	MaxClock, MemClock int
+	PCIe               int
+	Device, Sub, VBIOS string
+	FP64, FP32, FP16   float64 // operations a second
+	Rate, Host, Links  float64 // bytes a second
+	Users              []User
+}
+
+// User is a program that holds memory on a GPU.
+type User struct {
+	PID, MiB int
+	Name     string
 }
 
 // New makes an interpreter for the process os.

@@ -68,7 +68,7 @@ func dial(ctx context.Context, d svc.Deps, c *svc.Conn, host string, port uint16
 	case inside:
 		wire.Sleep(ctx, 3*time.Second)
 	default:
-		f := &far{d, host, make(chan struct{})}
+		f := newFar(d, host)
 		if nc, err = svc.JoinLocal(ctx, c.Sess, port, "proxied", f); err == nil {
 			nc = &leg{nc, f.done}
 		}
@@ -110,6 +110,15 @@ type far struct {
 	done chan struct{}
 }
 
+func newFar(d svc.Deps, host string) *far { return &far{d, host, make(chan struct{})} }
+
+// Far plays the server at host for a connection that somebody wants to make through this machine by other means than a
+// proxy. It is good for one conversation.
+func Far(d svc.Deps, host string) svc.Service { return newFar(d, host) }
+
+// maxFar is how much is kept of what is sent to a server that nobody plays. The rest is read and forgotten.
+const maxFar = 64 << 10
+
 func (f *far) Serve(ctx context.Context, c *svc.Conn) {
 	defer close(f.done)
 	switch c.Sess.DstPort {
@@ -117,6 +126,7 @@ func (f *far) Serve(ctx context.Context, c *svc.Conn) {
 		mail.Far(f.d, f.name()).Serve(ctx, c)
 		return
 	}
+	c.SetIdle(time.Duration(60+f.d.Machine.Seed.Int("far/idle/"+f.host, 120)) * time.Second) // it hangs up on whoever says nothing
 	r := wire.NewReader(c)
 	defer r.Release()
 	if _, err := r.Peek(1); err != nil {
@@ -127,11 +137,12 @@ func (f *far) Serve(ctx context.Context, c *svc.Conn) {
 		web := &httpx.Server{Handler: f.page, TLS: f.d.TLS.Config(), TLSOptional: true, Quarantine: f.d.Quarantine, Budget: f.d.Budget, Header: [][2]string{{"Date", ""}, {"Server", "Apache"}}}
 		web.Serve(ctx, wire.Unread(c, r))
 	default: // a protocol whose server waits, or one that nobody plays: keep what it says
-		b, _ := io.ReadAll(io.LimitReader(r, 1<<20))
+		b, _ := io.ReadAll(io.LimitReader(r, maxFar))
+		n, _ := io.Copy(io.Discard, r)
 		wire.Payload(c.Sess, b, "sent through the proxy")
 		if len(b) > 4096 {
 			sum, saved := f.d.Quarantine.Put(b)
-			c.Sess.Log(event.Event{Kind: event.Payload, SHA256: sum, Size: int64(len(b)), Data: map[string]any{"via": "proxy", "saved": saved}})
+			c.Sess.Log(event.Event{Kind: event.Payload, SHA256: sum, Size: int64(len(b)), Data: map[string]any{"via": "proxy", "saved": saved, "more": n}})
 		}
 	}
 }

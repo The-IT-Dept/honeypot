@@ -275,9 +275,8 @@ func jupyter(d svc.Deps) *web.App {
 			web.On("PUT", "/api/contents/{path...}", contentsPut), web.On("POST", "/api/contents", contentsPost), web.On("POST", "/api/contents/{path...}", contentsPost),
 			web.On("PATCH", "/api/contents/{path...}", contentsMove), web.On("DELETE", "/api/contents/{path...}", contentsDelete),
 			web.On("GET", "/files/{path...}", func(r *web.Req) {
-				i, serr := r.FS().Stat(notePath(r))
-				b, err := r.FS().ReadFile(notePath(r))
-				if err != nil || serr != nil {
+				i, err := r.FS().Open(notePath(r))
+				if err != nil || !i.Mode.IsRegular() {
 					jupyterMissing(r)
 					return
 				}
@@ -287,10 +286,13 @@ func jupyter(d svc.Deps) *web.App {
 				kind := "application/octet-stream"
 				if m, ok := noteType(i.Name).(string); ok {
 					kind = pick(strings.HasPrefix(m, "text/"), m+"; charset=UTF-8", m)
-				} else if utf8.Valid(b) {
-					kind = "text/plain; charset=UTF-8"
+				} else if i.Size() < 1<<20 {
+					b := make([]byte, i.Size())
+					if _, _ = i.ReadAt(b, 0); utf8.Valid(b) {
+						kind = "text/plain; charset=UTF-8"
+					}
 				}
-				r.W.Send(200, kind, string(b))
+				r.W.File(r.Request, i, kind, "jupyter")
 			}),
 		}}
 }
@@ -460,19 +462,41 @@ func terminalSocket(r *web.Req) {
 	}
 	defer func() { _ = c.CloseNow() }()
 	r.Idle(0)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	send := func(kind, data string) error {
-		b, _ := json.Marshal([]string{kind, data})
-		return c.Write(ctx, websocket.MessageText, b)
-	}
+	ctx := r.Context()
 	if c.Write(ctx, websocket.MessageText, []byte(`["setup", {}]`)) != nil {
 		return
 	}
+	socketShell(r, c, "jupyter terminal", shell.Options{Ungreeted: true}, func(b []byte) (typed string, cols, rows int) {
+		var m []any
+		if jsonsize.Unmarshal(b, &m) != nil || len(m) < 2 {
+			return "", 0, 0
+		}
+		switch m[0] {
+		case "stdin":
+			typed, _ = m[1].(string)
+		case "set_size": // rows, columns
+			cols, rows = web.Int(m, 120, 1, 1000, "2"), web.Int(m, 32, 1, 1000, "1")
+		}
+		return typed, cols, rows
+	}, func(s string) []byte {
+		b, _ := json.Marshal([]string{"stdout", s})
+		return b
+	})
+	_ = c.Write(ctx, websocket.MessageText, []byte(`["disconnect", 1]`))
+	_ = c.Close(websocket.StatusNormalClosure, "")
+}
+
+// socketShell joins a WebSocket to the shared shell until either ends. read says what a message of the client's types,
+// or how large its window is now, and write makes one of what the terminal shows. o says how the product opens it.
+func socketShell(r *web.Req, c *websocket.Conn, via string, o shell.Options, read func([]byte) (typed string, cols, rows int), write func(string) []byte) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	in, typed := io.Pipe()
 	defer func() { _ = in.Close() }()
-	sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: true, Stays: true, Cols: 120, Rows: 32, Stdin: in, Stdout: termOut(func(s string) error { return send("stdout", s) }),
-		OnCommand: func(e *event.Event) bool { e.Data["via"] = "jupyter terminal"; return true }})
+	o.Deps, o.Sess, o.User, o.TTY, o.Stays, o.Cols, o.Rows, o.Stdin = r.Deps, r.Sess, "root", true, true, 120, 32, in
+	o.Stdout = termOut(func(s string) error { return c.Write(ctx, websocket.MessageText, write(s)) })
+	o.OnCommand = func(e *event.Event) bool { e.Data["via"] = via; return true }
+	sh := shell.New(o)
 	r.Sess.Go(func() {
 		defer cancel()
 		defer func() { _ = typed.Close() }()
@@ -481,25 +505,19 @@ func terminalSocket(r *web.Req) {
 			if err != nil {
 				return
 			}
-			var m []any
-			if jsonsize.Unmarshal(b, &m) != nil || len(m) < 2 {
+			s, cols, rows := read(b)
+			if cols > 0 {
+				sh.Resize(cols, rows)
+			}
+			if s == "" {
 				continue
 			}
-			switch m[0] {
-			case "stdin":
-				if s, ok := m[1].(string); ok {
-					if _, err := io.WriteString(typed, s); err != nil {
-						return
-					}
-				}
-			case "set_size": // rows, columns
-				sh.Resize(web.Int(m, 120, 1, 1000, "2"), web.Int(m, 32, 1, 1000, "1"))
+			if _, err := io.WriteString(typed, s); err != nil {
+				return
 			}
 		}
 	})
 	sh.Interactive(ctx)
-	_ = c.Write(ctx, websocket.MessageText, []byte(`["disconnect", 1]`))
-	_ = c.Close(websocket.StatusNormalClosure, "")
 }
 
 // termOut sends terminal output as text, holding back a character that has not all arrived.

@@ -86,7 +86,35 @@ func repository(m *identity.Machine, k secrets, uploads string) *repo {
 	second[".gitignore"] = r.work[".gitignore"]
 	commit(second, k.person, began.Add(m.Story.Offset("web/git/second", 3*time.Minute, 90*time.Hour)), pick("oops", "remove .env from repo, oops", "untrack .env", "ignore env files", "rm secrets", "stop tracking .env", "move settings out of the repo"), "commit")
 	last := pick("last", "compose file and CI", "add docker-compose", "pipeline", "deploy from CI", "compose + deploy job", "build image in CI")
+	kept := parents[0]
 	commit(r.work, k.admin, at.Add(-m.Story.Offset("web/git/last", 2*time.Minute, 5*time.Hour)), last, "commit")
+
+	// What else a repository in use has: another branch, a release, and something put aside in a hurry.
+	head, by := parents[0], git.Person{Name: k.admin, Email: k.admin + "@" + m.Domain, At: at.UTC()}
+	aside := map[string]git.File{}
+	for p, f := range tree {
+		aside[p] = f
+	}
+	id, _ := disk.Put("blob", []byte(first["config/deploy.yml"]+"registry_user: ci\nregistry_password: "+k.Registry+"\n"))
+	aside["config/deploy.yml"] = git.File{Mode: git.Plain, ID: id}
+	on := " on main: " + git.Short(head) + " " + last
+	id, _ = disk.PutTree(tree)
+	staged, _ := disk.PutCommit(git.Commit{Tree: id, Parents: []string{head}, Author: by, Committer: by, Message: "index" + on + "\n"})
+	id, _ = disk.PutTree(aside)
+	id, _ = disk.PutCommit(git.Commit{Tree: id, Parents: []string{head, staged}, Author: by, Committer: by, Message: "WIP" + on + "\n"})
+	_ = disk.SetRef("refs/stash", id, by, "WIP"+on)
+	branch := pick("branch", "develop", "dev", "staging", "develop", "master", "next")
+	_ = disk.Pack(map[string]string{"refs/heads/" + branch: kept, "refs/remotes/origin/" + branch: kept, "refs/tags/v" + pick("tag", "0.1", "0.1.0", "0.2", "1.0", "1.0.0"): kept})
+	r.dotGit["ORIG_HEAD"] = []byte(kept + "\n")
+	r.dotGit["FETCH_HEAD"] = []byte(head + "\t\tbranch 'main' of https://git." + m.Domain + "/" + project + "\n" + kept + "\tnot-for-merge\tbranch '" + branch + "' of https://git." + m.Domain + "/" + project + "\n")
+	// Its hook keeps the two lists that a clone by plain HTTP begins with.
+	r.dotGit["hooks/post-update"] = []byte("#!/bin/sh\nexec git update-server-info\n")
+	var refs strings.Builder
+	all := disk.Refs("refs")
+	for _, n := range sorted(all) {
+		refs.WriteString(all[n] + "\t" + n + "\n")
+	}
+	r.dotGit["info/refs"], r.dotGit["objects/info/packs"] = []byte(refs.String()), []byte("\n")
 
 	r.dotGit["COMMIT_EDITMSG"] = []byte(last + "\n")
 	dev, inode := 2048+m.Seed.Int("web/git/disk", 700), 1<<18+m.Seed.Int("web/git/inode", 60<<20)

@@ -2,16 +2,21 @@ package cloud
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -35,11 +40,15 @@ type (
 func kubeAPI(d svc.Deps) *web.App {
 	style := web.GoHTTP.Waits(32*time.Second, 90*time.Second) // ReadHeaderTimeout and IdleTimeout
 	flow := func(s string) string { return d.Machine.Seed.UUID("kube/flow/" + s) }
-	return &web.App{Style: style, TLS: web.TLSFor(d.Machine, certs.Kubernetes), MaxBody: 1 << 20, Missing: kubePath,
+	return &web.App{Style: style, TLS: kubeTLS(d.Machine, certs.Kubernetes), MaxBody: 3 << 20, Missing: kubePath, Knows: kubeKnows,
 		Headers: [][2]string{{"Cache-Control", "no-cache, private"}, {"X-Kubernetes-Pf-Flowschema-Uid", flow("schema")}, {"X-Kubernetes-Pf-Prioritylevel-Uid", flow("level")}},
 		Before: func(r *web.Req) bool {
 			r.W.Set("Audit-Id", web.UUID())
-			return true
+			if _, _, _, _, ok := kubeRef(r.URL.Path); ok { // kubePath looks
+				return true
+			}
+			_, ok := kubeMay(r)
+			return ok
 		},
 		Routes: []web.Route{
 			web.On("GET", "/", func(r *web.Req) {
@@ -75,10 +84,47 @@ func kubeAPI(d svc.Deps) *web.App {
 		}}
 }
 
+var badEscape = regexp.MustCompile("invalid escape sequence `\\\\(.)`")
+
+// kubeWhyNot is what the parser says of a body that is no object.
+func kubeWhyNot(b []byte) string {
+	var v struct{}
+	if err := jsonsize.Unmarshal(b, &v); err != nil {
+		if m := badEscape.FindStringSubmatch(err.Error()); m != nil { // Go's own words have changed since
+			return "invalid character '" + m[1] + "' in string escape code"
+		}
+		said := err.Error()
+		if strings.HasSuffix(said, "' in string") {
+			said += " literal"
+		}
+		return strings.Replace(said, "struct {}", `struct { APIVersion string "json:\"apiVersion,omitempty\""; Kind string "json:\"kind,omitempty\"" }`, 1)
+	}
+	return "unexpected end of JSON input"
+}
+
 func kubeOK(r *web.Req) {
 	r.W.Set("X-Content-Type-Options", "nosniff")
+	if _, verbose := r.Query()["verbose"]; verbose {
+		kind := strings.Trim(r.URL.Path, "/")
+		var b strings.Builder
+		for _, c := range strings.Fields(kubeChecks) {
+			if (c != "shutdown" || kind == "readyz") && (c != "informer-sync" || kind == "readyz") {
+				b.WriteString("[+]" + c + " ok\n")
+			}
+		}
+		r.Text(200, b.String()+kind+" check passed\n")
+		return
+	}
 	r.Text(200, "ok")
 }
+
+// kubeChecks are what the API server looks at to say that it is well.
+const kubeChecks = "ping log etcd informer-sync poststarthook/start-apiserver-admission-initializer poststarthook/generic-apiserver-start-informers poststarthook/priority-and-fairness-config-consumer poststarthook/priority-and-fairness-filter " +
+	"poststarthook/storage-object-count-tracker-hook poststarthook/start-apiextensions-informers poststarthook/start-apiextensions-controllers poststarthook/crd-informer-synced poststarthook/start-system-namespaces-controller " +
+	"poststarthook/start-cluster-authentication-info-controller poststarthook/start-kube-apiserver-identity-lease-controller poststarthook/start-kube-apiserver-identity-lease-garbage-collector poststarthook/start-legacy-token-tracking-controller " +
+	"poststarthook/start-service-ip-repair-controllers poststarthook/rbac/bootstrap-roles poststarthook/scheduling/bootstrap-system-priority-classes poststarthook/priority-and-fairness-config-producer poststarthook/bootstrap-controller " +
+	"poststarthook/start-kubernetes-service-cidr-controller poststarthook/aggregator-reload-proxy-client-cert poststarthook/start-kube-aggregator-informers poststarthook/apiservice-status-local-available-controller poststarthook/apiservice-status-remote-available-controller " +
+	"poststarthook/apiservice-registration-controller poststarthook/apiservice-discovery-controller poststarthook/kube-apiserver-autoregistration autoregister-completion poststarthook/apiservice-openapi-controller poststarthook/apiservice-openapiv3-controller shutdown"
 
 // groupVersion is a group with its version.
 func groupVersion(group string) string {
@@ -143,36 +189,47 @@ func kubeMissing(r *web.Req, x resource, name string) {
 	kubeFail(r, 404, "NotFound", fmt.Sprintf("%s %q not found", what, name), d)
 }
 
-// kubePath serves the object tree: [/namespaces/NS]/RESOURCE[/NAME[/SUB]] below /api/v1 and /apis/GROUP/v1.
-func kubePath(r *web.Req) {
+// kubeRef reads a path of the object tree: [/namespaces/NS]/RESOURCE[/NAME[/SUB]] below /api/v1 and /apis/GROUP/v1.
+func kubeRef(at string) (x resource, ns, name, sub string, ok bool) {
 	p, group, version := "", "", "v1"
-	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/"); ok {
+	if rest, ok := strings.CutPrefix(at, "/api/v1/"); ok {
 		p = rest
-	} else if rest, ok := strings.CutPrefix(r.URL.Path, "/apis/"); ok {
+	} else if rest, ok := strings.CutPrefix(at, "/apis/"); ok {
 		if group, rest, ok = strings.Cut(rest, "/"); ok {
 			version, p, _ = strings.Cut(rest, "/")
 		}
 	}
-	f := strings.Split(strings.Trim(p, "/"), "/")
-	ns := ""
+	f := strings.SplitN(strings.Trim(p, "/"), "/", 8)
 	if f[0] == "namespaces" && len(f) > 2 && f[2] != "finalize" && f[2] != "status" {
 		ns, f = f[1], f[2:]
 	}
-	x, ok := cluster.Find(group, f[0])
-	if !ok || p == "" || len(f) > 3 || x.Version != version {
-		r.Text(404, "404 page not found\n")
-		return
+	x, ok = cluster.Find(group, f[0])
+	if !ok || p == "" || x.Version != version {
+		return x, "", "", "", false
 	}
-	name, sub := "", ""
 	if len(f) > 1 {
 		name = f[1]
 	}
 	if len(f) > 2 {
-		sub = f[2]
+		sub = strings.Join(f[2:], "/")
+	}
+	return x, ns, name, sub, true
+}
+
+// kubePath serves the object tree.
+func kubePath(r *web.Req) {
+	x, ns, name, sub, ok := kubeRef(r.URL.Path)
+	if !ok {
+		r.Text(404, "404 page not found\n")
+		return
+	}
+	u, ok := kubeMay(r)
+	if !ok {
+		return
 	}
 	switch {
-	case x.Name == "selfsubjectaccessreviews" || x.Name == "selfsubjectrulesreviews" || x.Name == "selfsubjectreviews":
-		kubeReview(r, x)
+	case strings.HasSuffix(x.Name, "reviews") && r.Method == http.MethodPost && name == "":
+		kubeReview(r, x, u)
 	case sub == "log" && x.Name == "pods":
 		if o, ok := kubeFind(r, x, ns, name); ok {
 			kubeLog(r, ns, name, o)
@@ -196,9 +253,9 @@ func kubePath(r *web.Req) {
 	case sub == "eviction" && x.Name == "pods" && r.Method == http.MethodPost:
 		kubeDelete(r, x, ns, name)
 	case sub == "token" && x.Name == "serviceaccounts" && r.Method == http.MethodPost:
-		in, _ := kubeBody(r, resource{One: "tokenrequest", Kind: "TokenRequest"})
-		life := time.Duration(web.Int(in, 3600, 600, 1<<32, "spec", "expirationSeconds")) * time.Second
-		kubeSend(r, 201, web.O{"kind", "TokenRequest", "apiVersion", "authentication.k8s.io/v1", "metadata", web.O{"name", name, "namespace", ns}, "spec", web.O{"audiences", web.A{"https://kubernetes.default.svc.cluster.local"}, "expirationSeconds", int(life.Seconds())}, "status", web.O{"token", box.ServiceToken(r.M, ns, name, r.Now, life), "expirationTimestamp", r.Now.Add(life).Format(time.RFC3339)}})
+		kubeGrant(r, ns, name)
+	case sub == "" && !x.Can(map[string]string{http.MethodGet: "g", http.MethodHead: "g", http.MethodPost: "c", http.MethodPut: "u", http.MethodPatch: "p", http.MethodDelete: "d"}[r.Method]):
+		kubeFail(r, 405, "MethodNotAllowed", "the server does not allow this method on the requested resource", web.O{})
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		kubeGet(r, x, ns, name)
 	case r.Method == http.MethodPost && name == "":
@@ -212,36 +269,29 @@ func kubePath(r *web.Req) {
 	}
 }
 
-func kubeReview(r *web.Req, x resource) {
-	r.Command(strings.ToLower(x.One), map[string]any{"body": event.Cut(string(r.Body), 2048)})
-	in, _ := web.Parse(r.Body)
-	spec := web.At(in, "spec")
-	if spec == nil {
-		spec = web.O{}
-	}
-	st := web.O{"allowed", true, "reason", `RBAC: allowed by ClusterRoleBinding "anonymous-admin" of ClusterRole "cluster-admin" to User "system:anonymous"`}
-	switch x.Name {
-	case "selfsubjectrulesreviews":
-		st = web.O{"resourceRules", web.A{web.O{"verbs", web.A{"*"}, "apiGroups", web.A{"*"}, "resources", web.A{"*"}}}, "nonResourceRules", web.A{web.O{"verbs", web.A{"*"}, "nonResourceURLs", web.A{"*"}}}, "incomplete", false}
-	case "selfsubjectreviews":
-		st = web.O{"userInfo", web.O{"username", "system:anonymous", "groups", web.A{"system:unauthenticated"}}}
-	}
-	kubeSend(r, 201, web.O{"kind", x.Kind, "apiVersion", x.API(), "metadata", web.O{}, "spec", spec, "status", st})
-}
-
 // view is the cluster as the source of a request sees it.
 func view(r *web.Req) cluster.View {
-	return cluster.View{Machine: box.Home(r.Deps).Machine, Now: r.Now, Did: box.OpenCluster(clusterFiles(r))}
+	return cluster.View{Machine: r.M.Front(), Now: r.Now, Did: box.OpenCluster(record(r))}
 }
 
-// clusterFiles are those that the cluster is kept in, which a node's kubelet asks for its pods as well.
-func clusterFiles(r *web.Req) *vfs.Overlay {
+// record is where what a source did to the cluster is kept, whichever machine of it answers.
+func record(r *web.Req) *vfs.Overlay {
 	return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr()))
 }
 
-func kubeAll(r *web.Req, x resource, ns string) []kobj { return view(r).All(x, ns) }
+// kubeAll takes a turn for it: with all that a source may have there it is work, and a poll or a watch asks again and again.
+func kubeAll(r *web.Req, x resource, ns string) (l []kobj) {
+	budget.Work(r.Context(), time.Minute, func(context.Context) { l = view(r).All(x, ns) })
+	return l
+}
 
-func kubeFind(r *web.Req, x resource, ns, name string) (web.O, bool) { return view(r).Get(x, ns, name) }
+func kubeFind(r *web.Req, x resource, ns, name string) (web.O, bool) {
+	l := kubeAll(r, x, ns)
+	if i := slices.IndexFunc(l, func(k kobj) bool { return k.Name == name }); i >= 0 {
+		return l[i].Obj, true
+	}
+	return nil, false
+}
 
 // chosen keeps the objects that the selectors of the request want.
 func chosen(r *web.Req, l []kobj) []kobj {
@@ -279,6 +329,14 @@ func kubeGet(r *web.Req, x resource, ns, name string) {
 	kubeSend(r, 200, web.O{"kind", x.Kind + "List", "apiVersion", x.API(), "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now)}, "items", items})
 }
 
+// number reads a number from 1 to most, and gives usual for anything else.
+func number(s string, usual, most int) int {
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return min(n, most)
+	}
+	return usual
+}
+
 // kubeWatch tells of the objects that change, a few times a minute at least.
 func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 	table := strings.Contains(r.Header.Get("Accept"), "as=Table")
@@ -290,8 +348,18 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 		return r.Stream("application/json", web.GoLine.JSON(web.O{"type", what, "object", o}))
 	}
 	before, l := map[string]string{}, list()
+	first := r.Q("sendInitialEvents") == "true" // which ends with a mark, for clients that list by watching
 	for _, k := range l {
-		if v := r.Q("resourceVersion"); (v == "" || v == "0") && !say("ADDED", k) {
+		if v := r.Q("resourceVersion"); (first || v == "" || v == "0") && !say("ADDED", k) {
+			return
+		}
+	}
+	if first {
+		mark := web.O{"kind", x.Kind, "apiVersion", x.API(), "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now), "creationTimestamp", nil, "annotations", web.O{"k8s.io/initial-events-end", "true"}}}
+		if table {
+			mark = web.O{"kind", "Table", "apiVersion", "meta.k8s.io/v1", "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now)}, "columnDefinitions", nil, "rows", web.A{web.O{"cells", nil, "object", web.O{"kind", "PartialObjectMetadata", "apiVersion", "meta.k8s.io/v1", "metadata", mark.Get("metadata")}}}}
+		}
+		if !r.Stream("application/json", web.GoLine.JSON(web.O{"type", "BOOKMARK", "object", mark})) {
 			return
 		}
 	}
@@ -304,13 +372,16 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 	}
 	r.Stream("application/json", "")
 	r.Idle(0)
-	for ctx, end := r.Watch(), time.Now().Add(5*time.Minute); time.Now().Before(end) && wait(ctx, time.Second); {
+	pause := time.Second
+	for ctx, end := r.Watch(), time.Now().Add(time.Duration(number(r.Q("timeoutSeconds"), 300, 600))*time.Second); time.Now().Before(end) && wait(ctx, pause); {
 		r.Now = time.Now().UTC()
 		if x.Name == "nodes" {
 			continue // a heartbeat is all that changes
 		}
-		now := map[string]kobj{}
-		for _, k := range list() {
+		now, from := map[string]kobj{}, time.Now()
+		l := list()
+		pause = max(time.Second, 20*time.Since(from)) // who has much there does not have it looked through without a break
+		for _, k := range l {
 			now[k.Key()] = k
 			if was, ok := before[k.Key()]; (!ok || was != mark(k)) && !say(pick(ok, "MODIFIED", "ADDED"), k) {
 				return
@@ -355,7 +426,7 @@ func workload(o box.Object, spec any) (command, image string, why []string) {
 func kubeCreate(r *web.Req, x resource, ns, name string) {
 	in, ok := kubeBody(r, x)
 	if !ok {
-		kubeFail(r, 400, "BadRequest", "couldn't get version/kind; json parse error: unexpected end of JSON input", nil)
+		kubeFail(r, 400, "BadRequest", "couldn't get version/kind; json parse error: "+kubeWhyNot(r.Body), nil)
 		return
 	}
 	if k := web.Str(in, "kind"); k != "" && k != x.Kind && name == "" {
@@ -384,29 +455,20 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 	switch ops, isOps := in.Get("patch").(web.A); {
 	case missing, !exists, verb != "patch":
 	case isOps:
-		in = jsonPatch(old, ops)
+		in = cluster.JSONPatch(old, ops)
 	default:
 		in = cluster.Merge(old, in, !strings.Contains(kind, "merge-patch+json") || strings.Contains(kind, "strategic"))
 	}
-	in = cluster.Merge(in, web.O{"status", nil}, false)
-	if m, ok := in.Get("metadata").(web.O); ok {
-		m = cluster.Merge(m, web.O{"managedFields", nil, "creationTimestamp", nil, "generation", nil}, false)
-		if exists {
-			m = m.Set("creationTimestamp", web.At(old, "metadata", "creationTimestamp")).Set("generation", web.Int(old, 1, 1, 1<<30, "metadata", "generation")+pick(reruns(old, in, x), 1, 0))
-		}
-		in = in.Set("metadata", m)
+	if !exists {
+		old = nil
 	}
+	in = cluster.Edited(x, old, in)
 	manifest := string(r.Body)
 	if strings.HasPrefix(manifest, "k8s\x00") {
 		manifest = web.Compact.JSON(in)
 	}
 	o := box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(in))}
-	if spec := cluster.PodSpec(in); spec != nil {
-		command, image, why := workload(o, spec)
-		logRun(r, command, why, map[string]any{"image": image, "kind": x.Kind, "namespace": ns, "name": name, "verb": verb, "manifest": manifest, "tool": "kubernetes api"})
-	} else {
-		r.Log(event.Event{Kind: event.Command, Command: verb + " " + x.One + " " + name, Data: map[string]any{"namespace": ns, "manifest": manifest}})
-	}
+	kubeNote(r, x, o, in, verb, manifest, "kubernetes api")
 	switch {
 	case missing:
 		kubeMissing(r, x, name)
@@ -437,22 +499,18 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		kubeFail(r, 422, "Invalid", cluster.Refusal(x, name, l), append(d, "kind", x.Kind, "causes", causes))
 		return
 	}
+	if x.Name == "ingresses" {
+		if bad := ingressFault(r, in); bad != "" {
+			kubeFail(r, 400, "BadRequest", `admission webhook "validate.nginx.ingress.kubernetes.io" denied the request: `+bad, nil)
+			return
+		}
+	}
 	code := pick(exists, 200, 201)
 	if r.Q("dryRun") != "" {
 		kubeSend(r, code, cluster.Fill(r.M, x, ns, name, in, r.Now))
 		return
 	}
-	if pods := box.OpenCluster(clusterFiles(r)); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
-		box.ChangeCluster(clusterFiles(r), func(c *box.Cluster) {
-			for i := range c.Made {
-				if c.Made[i].Key() == o.Key() {
-					c.Made[i].Body = o.Body
-				}
-			}
-		})
-	} else {
-		box.Apply(r.Deps, r.Sess, o)
-	}
+	cluster.Keep(r.Deps, r.Sess, x, o, old, in)
 	if now, ok := kubeFind(r, x, ns, name); ok && exists {
 		kubeSend(r, code, now)
 		return
@@ -479,14 +537,6 @@ func unborn(o web.O, placed bool) web.O {
 	return o
 }
 
-// reruns reports whether a change to an object starts its pods anew. Those of a pod are for its containers only.
-func reruns(old, in web.O, x resource) bool {
-	if x.Name == "pods" {
-		return web.Compact.JSON(web.At(old, "spec", "containers")) != web.Compact.JSON(web.At(in, "spec", "containers"))
-	}
-	return web.Compact.JSON(old.Get("spec")) != web.Compact.JSON(in.Get("spec"))
-}
-
 // kubeScale is the number of pods of an object, as an object of its own.
 func kubeScale(r *web.Req, x resource, ns, name string) {
 	o, ok := kubeFind(r, x, ns, name)
@@ -498,12 +548,13 @@ func kubeScale(r *web.Req, x resource, ns, name string) {
 	if r.Method != http.MethodGet {
 		in, _ := kubeBody(r, resource{One: "scale", Kind: "Scale"})
 		if ops, ok := in.Get("patch").(web.A); ok {
-			in = jsonPatch(web.O{"spec", web.O{"replicas", n}}, ops)
+			in = cluster.JSONPatch(web.O{"spec", web.O{"replicas", n}}, ops)
 		}
 		n = web.Int(in, 0, 0, 1000, "spec", "replicas")
 		r.Log(event.Event{Kind: event.Command, Command: fmt.Sprintf("scale %s %s --replicas=%d", x.One, name, n), Data: map[string]any{"namespace": ns}})
-		o = cluster.Merge(o, web.O{"status", nil, "spec", web.O{"replicas", n}}, false)
-		box.Apply(r.Deps, r.Sess, box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(o))})
+		old := o
+		o = cluster.Edited(x, old, cluster.Merge(o, web.O{"spec", web.O{"replicas", n}}, false))
+		cluster.Keep(r.Deps, r.Sess, x, box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(o))}, old, o)
 	}
 	kubeSend(r, 200, web.O{"kind", "Scale", "apiVersion", "autoscaling/v1", "metadata", web.O{"name", name, "namespace", ns, "uid", web.At(o, "metadata", "uid"), "resourceVersion", web.At(o, "metadata", "resourceVersion"), "creationTimestamp", web.At(o, "metadata", "creationTimestamp")}, "spec", web.O{"replicas", n}, "status", web.O{"replicas", n, "selector", "app=" + web.Str(o, "spec", "selector", "matchLabels", "app")}})
 }

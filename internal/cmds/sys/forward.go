@@ -139,7 +139,7 @@ func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, given []str
 	room := make(chan struct{}, maxCarried)
 	for _, s := range given[:min(len(given), maxForwards)] {
 		f, _ := parseForward(s)
-		ear, err := p.Listen(f.at, "", p.PID)
+		ear, err := p.Listen(shell.Ear{Addr: f.at, FD: 4, Backlog: 128})
 		if err != nil {
 			warn(p, "bind [%s]:%d: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: %[2]d\nCould not request local forwarding.", f.at.Addr(), f.at.Port())
 			continue

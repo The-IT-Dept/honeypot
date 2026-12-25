@@ -84,3 +84,23 @@ func (g *maker) pretraining(id int, bucket string, exps, runs, params, metrics, 
 	}
 	g.row(latest, "train/loss", v, x.Begun.Add(time.Duration(x.Last)*x.Step).UnixMilli(), x.Last, "f", run)
 }
+
+// tuning adds the small run whose adapter is on the first machine, and the model that came of it.
+func (g *maker) tuning(id int, bucket string, runs, params, metrics, latest, tags, registered, versions *Table) {
+	x := world.TuningOf(g.m)
+	who, at := world.Staff(g.m)[1], func(step int) int64 { return x.Begun.Add(time.Duration(step) * x.Each).UnixMilli() }
+	script, kept := "/home/"+who+"/pretrain/train.py", bucket+strconv.Itoa(id)+"/"+x.ID+"/artifacts"
+	g.row(runs, x.ID, x.Dir, "LOCAL", script, "", who, "FINISHED", at(0), at(x.Steps), "", "active", kept, id, nil)
+	for _, p := range [][2]string{{"base_model_name_or_path", x.Base}, {"r", strconv.Itoa(x.Rank)}, {"learning_rate", fmt.Sprint(x.Rate)}, {"max_steps", strconv.Itoa(x.Steps)}} {
+		g.row(params, p[0], p[1], x.ID)
+	}
+	for _, p := range [][2]string{{"mlflow.user", who}, {"mlflow.source.name", script}, {"mlflow.source.type", "LOCAL"}, {"mlflow.runName", x.Dir}} {
+		g.row(tags, p[0], p[1], x.ID)
+	}
+	for s := world.TuningLog; s <= x.Steps; s += world.TuningLog {
+		g.row(metrics, "loss", x.Loss(s), at(s), x.ID, s, "f")
+	}
+	g.row(latest, "loss", x.Loss(x.Steps), at(x.Steps), x.Steps, "f", x.ID)
+	g.row(registered, x.Name, at(x.Steps), at(x.Steps), "")
+	g.row(versions, x.Name, 1, at(x.Steps), at(x.Steps), "", who, "None", kept, x.ID, "READY", nil, "")
+}

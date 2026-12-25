@@ -41,7 +41,9 @@ func (s *Sys) arrive(made bool) {
 	if !made || s.bare {
 		return
 	}
-	o.SetState(bootKey, nil)
+	if o.SetState(bootKey, nil); booted {
+		o.SetState(serversKey, nil) // only what is set to start with the machine does
+	}
 	for _, f := range OnArrive {
 		f(s, booted)
 	}

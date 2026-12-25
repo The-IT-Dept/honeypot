@@ -15,6 +15,7 @@ import (
 type Child struct {
 	PID  int
 	done chan struct{}
+	told chan struct{} // closed when the parent has its SIGCHLD
 
 	status, sig int
 }
@@ -22,15 +23,30 @@ type Child struct {
 // Done is closed when the process has ended.
 func (c *Child) Done() <-chan struct{} { return c.done }
 
+// Told waits until the parent of an ended process has been sent its SIGCHLD, which is at once.
+func (c *Child) Told() { <-c.told }
+
 // Status is how it ended: with an exit status, or by a signal if that is not 0. It is known once Done is closed.
 func (c *Child) Status() (status, sig int) { return c.status, c.sig }
 
 // Fork starts a process that is a copy of p: run is what it does, and what run returns its status. The context that run
-// gets ends when the process is killed.
+// gets ends when the process is killed. It goes by title, unless p has a process that it can be called after.
 func (p *Proc) Fork(ctx context.Context, title string, run func(ctx context.Context, q *Proc) int) (*Child, error) {
-	return p.begin(ctx, title, func(r *runner, proc *process) {
+	var a *about
+	if f, ok := frameOf(ctx); ok && f.proc != nil {
+		f.proc.mu.Lock()
+		if f.proc.about.args != nil {
+			b := f.proc.about
+			a = &b
+		}
+		f.proc.mu.Unlock()
+	}
+	return p.begin(ctx, title, a, func(r *runner, proc *process) {
 		q := *p
 		q.PID, q.fds = proc.pid, r.fds.given()
+		proc.mu.Lock()
+		proc.about.env = p.Environ
+		proc.mu.Unlock()
 		ctx, over := r.counted(proc.ctx, proc, []string{title})
 		defer over()
 		r.status = run(ctx, &q)
@@ -40,7 +56,7 @@ func (p *Proc) Fork(ctx context.Context, title string, run func(ctx context.Cont
 // Spawn runs a program that has been looked up, in p's directory with its environment and streams, as a process beside
 // the one that asks. others are its descriptors above 2.
 func (p *Proc) Spawn(ctx context.Context, file string, argv []string, others map[int]any) (*Child, error) {
-	return p.begin(ctx, strings.Join(argv, " "), func(r *runner, proc *process) {
+	return p.begin(ctx, strings.Join(argv, " "), nil, func(r *runner, proc *process) {
 		for fd := range r.fds {
 			if fd > 2 {
 				r.fds.set(fd, nil)
@@ -54,7 +70,7 @@ func (p *Proc) Spawn(ctx context.Context, file string, argv []string, others map
 	})
 }
 
-func (p *Proc) begin(ctx context.Context, title string, run func(r *runner, proc *process)) (*Child, error) {
+func (p *Proc) begin(ctx context.Context, title string, a *about, run func(r *runner, proc *process)) (*Child, error) {
 	r, end, ok := p.prepare(ctx, false)
 	if !ok {
 		return nil, syscall.EAGAIN
@@ -71,17 +87,38 @@ func (p *Proc) begin(ctx context.Context, title string, run func(r *runner, proc
 	x.PPID = p.PID
 	proc, over := r.sys.Procs.live(b.ctx, r.sys, x, b, r.proc, nil)
 	r.proc, r.pid = proc, proc.pid
-	c := &Child{PID: proc.pid, done: make(chan struct{})}
+	if a != nil {
+		proc.mu.Lock()
+		proc.about = *a
+		proc.mu.Unlock()
+		r.sys.Procs.entitle(proc.pid, *a)
+	}
+	c := &Child{PID: proc.pid, done: make(chan struct{}), told: make(chan struct{})}
+	parent := (*process)(nil)
+	if f, ok := frameOf(ctx); ok {
+		parent = f.proc
+	}
 	b.hold()
 	p.Sess.Go(func() {
 		defer b.release()
 		defer b.unstage()
-		b.enter()
-		defer b.leave()
-		defer close(c.done)
+		b.changeOf(proc, 1, 0, 0)
+		defer b.changeOf(proc, -1, 0, 0)
+		defer func() {
+			close(c.done)
+			if parent != nil {
+				parent.signal(sigCHLD)
+			}
+			close(c.told)
+		}()
 		defer over()
 		defer end()
-		defer func() { c.status, c.sig = r.status, died(proc.ctx) }()
+		defer func() {
+			c.status, c.sig = r.status, died(proc.ctx)
+			proc.mu.Lock()
+			proc.code = c.status
+			proc.mu.Unlock()
+		}()
 		r.guard(func() { run(r, proc) })
 	})
 	return c, nil
@@ -89,16 +126,16 @@ func (p *Proc) begin(ctx context.Context, title string, run func(r *runner, proc
 
 // Thread runs f beside its caller as a part of the same process, on the same budget.
 func (p *Proc) Thread(ctx context.Context, f func()) {
-	b := (*quota)(nil)
+	b, who := (*quota)(nil), (*process)(nil)
 	if fr, ok := frameOf(ctx); ok {
-		b = fr.b
+		b, who = fr.b, fr.proc
 		b.hold()
 	}
 	p.Sess.Go(func() {
 		if b != nil {
 			defer b.release()
-			b.change(1, 0, 1)
-			defer b.change(-1, 0, -1)
+			b.changeOf(who, 1, 0, 1)
+			defer b.changeOf(who, -1, 0, -1)
 		}
 		f()
 	})

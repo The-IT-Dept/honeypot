@@ -315,6 +315,7 @@ func (g *maker) mlflow() []*Table {
 		g.row(exps, i+1, name, bucket+strconv.Itoa(i+1), "active", t0[i].UnixMilli(), t0[i].UnixMilli())
 	}
 	g.pretraining(n+1, bucket, exps, runs, params, metrics, latest, tags)
+	g.tuning(n+1, bucket, runs, params, metrics, latest, tags, registered, versions)
 	ver := 0
 	g.each("run", t0[n-1], 17*time.Hour, 90, func(k int, at time.Time, r Dice) {
 		id := r.Letters(32, HexDigits)

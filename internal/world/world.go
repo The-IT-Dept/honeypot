@@ -34,12 +34,18 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.sys()
 	b.dev()
 	b.logs()
+	if Clustered(m) {
+		b.podFiles()
+	}
 	b.homes()
 	b.jenkins(now) // the table's own files give way to these
 	if m.Serves() {
 		b.server()
 	} else {
-		b.t.Remove("/usr/bin/gitlab-ctl")
+		b.t.Drop("/usr/bin/gitlab-ctl")
+		if m.Role == "gpu" {
+			b.idleHomes()
+		}
 	}
 	b.daemonFiles()
 	if m.Role == "git" {

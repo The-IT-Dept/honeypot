@@ -39,6 +39,9 @@ type Options struct {
 	Total     int   // requests an hour for everybody
 	// Own are the honeypot's public addresses. Those of its interfaces are added.
 	Own []netip.Addr
+	// Bait says whether a text has a credential in it that was planted here. An address with one is never asked for: it
+	// would hand to somebody outside what only the pretend services are to see.
+	Bait func(string) bool
 }
 
 // Fetcher implements svc.Fetcher.

@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"crypto/md5" //nolint:gosec // the protocol says so
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
@@ -18,10 +19,15 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/longsum"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { web.Register("minio", minio) } // 9000, and with the option console=true 9001
@@ -40,6 +46,57 @@ type object struct {
 	size int64
 	at   time.Time
 	text string // of the stock objects small enough to be read
+	disk string // where the same file is on the machine
+	made *vfs.Body
+	own  string // where the visitor's own upload is
+}
+
+// open is an object as a file.
+func (o object) open(r *web.Req, bucket string) *vfs.File {
+	var at *vfs.File
+	switch {
+	case o.own != "":
+		at, _ = r.FS().Open(o.own)
+	case o.made != nil:
+		at = r.FS().View(o.made, "s3://"+bucket+"/"+o.key)
+	case o.disk != "":
+		at, _ = stocked(r).Stock(o.disk)
+	}
+	if at == nil {
+		at = r.FS().View(vfs.Held([]byte(o.text)), "s3://"+bucket+"/"+o.key)
+	}
+	return at
+}
+
+const (
+	wholePart = 16 << 20 // what is longer, clients send in parts of a multiple of this, of which there may be 10000
+	maxSummed = 64 << 20 // bytes that are summed for one list
+)
+
+// etag is what clients compare what they got with: the MD5 of what was sent at once, and something that they know not to
+// compare for what came in parts. left is how much may be read for it.
+func (o object) etag(r *web.Req, bucket string, left *int64) string {
+	if o.size <= wholePart && *left >= o.size {
+		*left -= o.size
+		if f := o.open(r, bucket); f.Size() < 256<<10 {
+			b := make([]byte, f.Size())
+			n, _ := f.ReadAt(b, 0)
+			h := md5.Sum(b[:n]) //nolint:gosec // the protocol says so
+			return hex.EncodeToString(h[:])
+		} else if s := longsum.Of(r.Context(), f, md5.New(), nil); s != "" { //nolint:gosec // as above
+			return s
+		}
+	}
+	each := max(1, (o.size+9999*wholePart)/(10000*wholePart)) * wholePart
+	return r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "-" + strconv.FormatInt(max(1, (o.size+each-1)/each), 10)
+}
+
+// stocked is the disk that has the models and the datasets: the first machine's, whose files the site's server has too.
+func stocked(r *web.Req) *vfs.FS {
+	if r.M.Serves() {
+		return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr())).As(0, 0)
+	}
+	return r.FS()
 }
 
 // buckets are what everybody finds.
@@ -49,33 +106,36 @@ func buckets(r *web.Req) map[string][]object {
 		return m.Installed.Add(time.Duration(h) * time.Hour).UTC().Truncate(time.Millisecond)
 	}
 	day := r.Now.Truncate(24 * time.Hour).Add(2*time.Hour + 14*time.Minute)
-	model := world.Served(m)
 	out := map[string][]object{
-		"backups":  {{"env/mlflow.env", 0, at(90), "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"}, {"env/registry.env", 0, at(91), "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
-		"datasets": {{"README.md", 0, at(40), "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
-		"models":   {{model + "/config.json", 0, at(60), web.Pretty.JSON(web.O{"architectures", web.A{"LlamaForCausalLM"}, "torch_dtype", "bfloat16", "transformers_version", "4.57.1"})}},
+		"backups": {{key: "env/mlflow.env", at: at(90), text: "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"},
+			{key: "env/registry.env", at: at(91), text: "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
+		"datasets": {{key: "README.md", at: at(40), text: "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
+		"models":   {},
 	}
 	for i := range 7 {
 		d := day.AddDate(0, 0, -i)
-		out["backups"] = append(out["backups"], object{"postgres/mlflow-" + d.Format("2006-01-02") + ".sql.gz", 412_338_204 + int64(m.Seed.Int(d.Format("minio/2006-01-02"), 9_000_000)), d, ""})
+		x := world.NightlyDump(m, d)
+		out["backups"] = append(out["backups"], object{key: "postgres/mlflow-" + d.Format("2006-01-02") + ".sql.gz", size: x.Size(), at: d, made: x})
 	}
-	for i := range 24 {
-		out["datasets"] = append(out["datasets"], object{fmt.Sprintf("web/shard-%05d.bin", i), 2_147_483_648, at(41 + i), ""})
-	}
-	for i := range 30 {
-		out["models"] = append(out["models"], object{fmt.Sprintf("%s/model-%05d-of-00030.safetensors", model, i+1), 4_976_698_672, at(61), ""})
+	// The big ones are copies of what is on the disk of the machine.
+	copied := func(bucket, dir string) {
+		for _, i := range stocked(r).StockIn(dir) {
+			out[bucket] = append(out[bucket], object{key: path.Base(dir) + "/" + i.Name, size: i.Len(), at: i.MTime.UTC().Truncate(time.Second), disk: i.Path})
+		}
 	}
 	if m.Serves() { // the site's, where MLflow and Terraform keep what they have
 		t := sqldb.Tracked(m, r.Now.UTC())
 		var kept []object
 		for _, x := range t["runs"] {
 			for _, a := range sqldb.Left(m, x, t["params"]) {
-				kept = append(kept, object{x["experiment_id"] + "/" + x["run_uuid"] + "/artifacts/" + a.Path, a.Size, a.At, a.Text})
+				kept = append(kept, object{key: x["experiment_id"] + "/" + x["run_uuid"] + "/artifacts/" + a.Path, size: a.Size, at: a.At, text: a.Text})
 			}
 		}
 		out[sqldb.Artifacts(m)] = kept
-		out["terraform"] = []object{{"state/site.tfstate", 0, at(200), world.TerraformState(m)}}
+		out["terraform"] = []object{{key: "state/site.tfstate", at: at(200), text: world.TerraformState(m)}}
 	}
+	copied("models", path.Join(telemetry.ModelsDir(m.Front()), world.Served(m.Front())))
+	copied("datasets", world.CorpusOf(m.Front()))
 	return out
 }
 
@@ -111,7 +171,7 @@ func contents(r *web.Req, bucket string) (l []object, ok bool) {
 				} else if e.Mode.IsRegular() && len(l) < 1000 {
 					key := strings.TrimPrefix(p, root+"/")
 					l = slices.DeleteFunc(l, func(o object) bool { return o.key == key })
-					l = append(l, object{key: key, size: e.Len(), at: e.MTime.UTC()})
+					l = append(l, object{key: key, size: e.Len(), at: e.MTime.UTC(), own: p})
 				}
 			}
 		}
@@ -266,10 +326,10 @@ func minio(d svc.Deps) *web.App {
 					r.JSON(404, web.O{"detailedMessage", "The specified bucket does not exist", "message", "The specified bucket does not exist"})
 					return
 				}
-				l := web.A{}
+				l, left := web.A{}, int64(maxSummed)
 				for _, o := range objects[:min(len(objects), 1000)] {
 					if strings.HasPrefix(o.key, r.Q("prefix")) {
-						l = append(l, web.O{"etag", r.M.Seed.Hex("minio/etag/"+r.Arg("name")+"/"+o.key, 32), "is_latest", true, "last_modified", o.at.Format(time.RFC3339), "name", o.key, "size", o.size})
+						l = append(l, web.O{"etag", o.etag(r, r.Arg("name"), &left), "is_latest", true, "last_modified", o.at.Format(time.RFC3339), "name", o.key, "size", o.size})
 					}
 				}
 				r.JSON(200, web.O{"objects", l, "total", len(l)})
@@ -391,23 +451,12 @@ func s3(r *web.Req) {
 			return
 		}
 		o := l[i]
-		text := o.text
-		if b, err := f.ReadFile(file); err == nil {
-			text = string(b)
-		}
-		r.W.Set("Etag", `"`+r.M.Seed.Hex("minio/etag/"+bucket+"/"+key, 32)+`"`)
+		at, left := o.open(r, bucket), int64(maxSummed)
+		r.W.Set("Etag", `"`+o.etag(r, bucket, &left)+`"`)
 		r.W.Set("Last-Modified", o.at.Format("Mon, 02 Jan 2006 15:04:05 GMT"))
-		if r.Method == http.MethodHead {
-			r.W.Set("Content-Length", strconv.FormatInt(o.size, 10))
-			r.W.Set("Content-Type", "application/octet-stream")
-			r.W.WriteHeader(200)
-			return
+		if r.W.File(r.Request, at, "application/octet-stream", "s3"); r.W.Status() == http.StatusRequestedRangeNotSatisfiable {
+			s3Error(r, 416, "InvalidRange", "The requested range is not satisfiable")
 		}
-		if int64(len(text)) != o.size { // too large to make up
-			s3Error(r, 503, "SlowDown", "Resource requested is unreadable, please reduce your request rate")
-			return
-		}
-		r.W.Send(200, "application/octet-stream", text)
 	default:
 		s3Error(r, 405, "MethodNotAllowed", "The specified method is not allowed against this resource.")
 	}
@@ -458,11 +507,8 @@ func s3Put(r *web.Req, bucket, key, file string) {
 		return
 	}
 	minioGone.For(r).set(bucket+"/"+key, "")
-	h := sum
-	if _, err := hex.DecodeString(h); err != nil || len(h) < 32 {
-		h = web.RandomHex(16)
-	}
-	r.W.Set("Etag", `"`+h[:32]+`"`)
+	h := md5.Sum(body) //nolint:gosec // the protocol says so
+	r.W.Set("Etag", `"`+hex.EncodeToString(h[:])+`"`)
 	r.W.WriteHeader(200)
 }
 
@@ -481,7 +527,7 @@ func s3List(r *web.Req, bucket string, l []object) {
 	after := r.Q("start-after") + r.Q("marker") + r.Q("continuation-token")
 	var b strings.Builder
 	n, more, last := 0, false, ""
-	seen := map[string]bool{}
+	seen, left := map[string]bool{}, int64(maxSummed)
 	var dirs []string
 	for _, o := range l {
 		if !strings.HasPrefix(o.key, prefix) || o.key <= after {
@@ -502,7 +548,7 @@ func s3List(r *web.Req, bucket string, l []object) {
 		}
 		n++
 		last = o.key
-		b.WriteString("<Contents><Key>" + xmlText(o.key) + "</Key><LastModified>" + o.at.Format(s3Time) + "</LastModified><ETag>&#34;" + r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "&#34;</ETag><Size>" + strconv.FormatInt(o.size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+		b.WriteString("<Contents><Key>" + xmlText(o.key) + "</Key><LastModified>" + o.at.Format(s3Time) + "</LastModified><ETag>&#34;" + o.etag(r, bucket, &left) + "&#34;</ETag><Size>" + strconv.FormatInt(o.size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
 	}
 	head := "<Name>" + xmlText(bucket) + "</Name><Prefix>" + xmlText(event.Cut(prefix, 1000)) + "</Prefix><KeyCount>" + strconv.Itoa(n+len(dirs)) + "</KeyCount><MaxKeys>" + strconv.Itoa(limit) + "</MaxKeys><Delimiter>" + xmlText(event.Cut(delim, 10)) + "</Delimiter><IsTruncated>" + strconv.FormatBool(more) + "</IsTruncated>"
 	if more {

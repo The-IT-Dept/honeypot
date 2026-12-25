@@ -48,7 +48,7 @@ func (q *req) proxied(code int, ctype string, body []byte, more ...string) {
 	w := q.w
 	w.WriteHeader(code)
 	w.Del("Server")
-	php := q.by == world.PHP
+	php := q.by == world.PHP && q.head == nil
 	for i := 0; i+1 < len(more); i += 2 {
 		w.Add(http.CanonicalHeaderKey(more[i]), more[i+1])
 	}

@@ -9,9 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/libm"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
 // This file is _num, on which the numpy and torch of lib/own are built: arrays of numbers and what is done with them.
@@ -39,16 +42,21 @@ type far struct {
 	hi, lo   float64
 	n        int
 	cost     int             // of at
+	known    bool            // mean and sd are what they should be, and not taken from some of the numbers
 	over     map[int]float64 // what was put there since
 	lent     bool            // over, to a copy that still made
 	of       []Value         // what at looks at
 	mark
+	id atomic.Int64
 }
+
+var gridIDs atomic.Int64
 
 // numbers says how many there are of a slice that several grids may show.
 type numbers struct {
 	n int
 	mark
+	id atomic.Int64 // which the program tells it by
 }
 
 func (n *numbers) weight(*weigher) int { return 8 * n.n }
@@ -92,7 +100,7 @@ func (t *Thread) still(g *grid) *grid {
 	t.charge(400)
 	f := g.far
 	f.lent = f.over != nil
-	c.far = &far{at: f.at, mean: f.mean, sd: f.sd, hi: f.hi, lo: f.lo, n: f.n, cost: f.cost, over: f.over, lent: f.lent, of: f.of}
+	c.far = &far{at: f.at, mean: f.mean, sd: f.sd, hi: f.hi, lo: f.lo, n: f.n, cost: f.cost, known: f.known, over: f.over, lent: f.lent, of: f.of}
 	return &c
 }
 
@@ -383,8 +391,13 @@ func (t *Thread) made(kind string, shape []int, cost int, at func(i int) float64
 	}
 	f.mean = sum / float64(tries)
 	f.sd = math.Sqrt(max(0, sq/float64(tries)-f.mean*f.mean))
-	if cost > dear { // what is worked out from this takes other numbers of the same kind
-		seed, m, sd := uint64(n)^math.Float64bits(f.mean), f.mean, f.sd
+	return t.lazy(kind, shape, f)
+}
+
+// lazy is an array whose numbers are worked out when somebody asks.
+func (t *Thread) lazy(kind string, shape []int, f *far) *grid {
+	if f.cost > dear { // what is worked out from this takes other numbers of the same kind
+		seed, m, sd := uint64(f.n)^math.Float64bits(f.mean), f.mean, f.sd
 		f.of = nil
 		f.at, f.cost = func(i int) float64 { return fit(kind, m+sd*normalAt(seed, i)) }, 8
 	}
@@ -818,7 +831,7 @@ func estimate(op string, g *grid, n int) float64 {
 	}
 	m := sum / float64(k)
 	v := max(0, sq/float64(k)-m*m)
-	if g.far != nil && g.far.cost <= 8 && len(g.shape) > 0 && g.size() == g.far.n { // it is known
+	if g.far != nil && (g.far.known || g.far.cost <= 8) && len(g.shape) > 0 && g.size() == g.far.n {
 		m, v = g.far.mean, g.far.sd*g.far.sd
 	}
 	m += math.Sqrt(v/float64(n)) * normalAt(seed, 1)
@@ -849,6 +862,22 @@ func estimate(op string, g *grid, n int) float64 {
 		return 0
 	}
 	return float64(mixed(seed) % uint64(n))
+}
+
+// spread is the mean of the numbers, and how far they are from it.
+func (g *grid) spread() (mean, sd float64) {
+	if g.far != nil {
+		return g.far.mean, g.far.sd
+	}
+	sum, sq := 0.0, 0.0
+	n := sizeOf(g.shape)
+	for i := range n {
+		x := g.get(g.place(i))
+		sum += x
+		sq += x * x
+	}
+	mean = sum / max(1, float64(n))
+	return mean, math.Sqrt(max(0, sq/max(1, float64(n))-mean*mean))
 }
 
 func (t *Thread) matmul(a, b *grid, kind string, torch bool) *grid {
@@ -913,7 +942,13 @@ func (t *Thread) matmul(a, b *grid, kind string, torch bool) *grid {
 		return t.squeezed(out, len(a.shape) == 1, len(b.shape) == 1)
 	}
 	tries := min(k, max(16, dear/each)) // of each sum, when there are more to add than anybody waits for
-	out := t.made(kind, shape, tries*each, func(i int) float64 {
+	xm, xs := x.spread()
+	ym, ys := y.spread()
+	mean, sd := float64(k)*xm*ym, math.Sqrt(float64(k)*(xs*xs*ys*ys+xs*xs*ym*ym+ys*ys*xm*xm))
+	more := math.Sqrt(float64(k) / float64(tries))
+	t.charge(300)
+	t.step(tries * each / 8)
+	out := t.lazy(kind, shape, &far{n: sizeOf(shape), cost: tries * each, known: true, mean: mean, sd: sd, lo: mean - 4.4*sd, hi: mean + 4.4*sd, of: []Value{&x, &y}, at: func(i int) float64 {
 		j := i % m
 		i /= m
 		r := i % n
@@ -923,8 +958,11 @@ func (t *Thread) matmul(a, b *grid, kind string, torch bool) *grid {
 		for l := range tries {
 			sum += x.get(ox+l*x.step[p-1]) * y.get(oy+l*y.step[q-2])
 		}
-		return sum * float64(k) / float64(tries)
-	}, &x, &y)
+		if tries < k { // what they are off the mean grows with the root of how many there are
+			sum = mean + (sum-mean*float64(tries)/float64(k))*more
+		}
+		return fit(kind, sum)
+	}})
 	return t.squeezed(out, len(a.shape) == 1, len(b.shape) == 1)
 }
 
@@ -1215,6 +1253,22 @@ func init() {
 	gridT.attr("size", func(_ *Thread, v Value) Value { return int64(g(v).size()) })
 	gridT.attr("step", func(t *Thread, v Value) Value { return t.shapeValue(g(v).step) })
 	gridT.attr("far", func(_ *Thread, v Value) Value { return g(v).far != nil })
+	gridT.attr("base", func(_ *Thread, v Value) Value { // the same for all that show the same numbers
+		x := g(v)
+		var id *atomic.Int64
+		switch {
+		case x.own != nil:
+			id = &x.own.id
+		case x.far != nil:
+			id = &x.far.id
+		default:
+			return int64(0)
+		}
+		if id.Load() == 0 {
+			id.CompareAndSwap(0, gridIDs.Add(1))
+		}
+		return id.Load()
+	})
 	gridT.attr("flat", func(_ *Thread, v Value) Value { return g(v).flat() })
 	m.set("held", int64(held))
 	m.set("grid", gridT)
@@ -1235,10 +1289,27 @@ func init() {
 		var l []Value
 		if t.in.Cards != nil {
 			for _, c := range t.in.Cards() {
-				l = t.push(l, NewTuple(c.Name, c.UUID, c.Serial, c.Bus, c.Total, c.Used, int64(c.Major), int64(c.Minor), int64(c.Units), int64(c.Temperature), int64(c.Watts), int64(c.Limit), int64(c.Load), int64(c.Clock)))
+				l = t.push(l, NewTuple(c.Name, c.UUID, c.Serial, c.Bus, c.Total, c.Used, int64(c.Major), int64(c.Minor), int64(c.Units), int64(c.Temperature), int64(c.Draw), int64(c.Limit), int64(c.Load), int64(c.Clock),
+					c.Kept, int64(c.Number), int64(c.Busy), int64(c.Hot), int64(c.MaxClock), int64(c.MemClock), int64(c.PCIe), c.Device, c.Sub, c.VBIOS, c.FP64, c.FP32, c.FP16, c.Rate, c.Host, c.Links, users(t, c.Users)))
 			}
 		}
 		return NewList(l...)
+	})
+	m.fn("_hold", "l", func(t *Thread, a []Value) Value { // of (card, bytes, per cent, seconds)
+		var l []shell.Grip
+		now := t.in.Now()
+		for _, v := range t.list(a[0]) {
+			x := t.list(v)
+			if len(x) == 4 && len(l) < 16 {
+				g := shell.Grip{GPU: int(t.index(x[0])), MiB: int((t.index(x[1]) + 1<<20 - 1) >> 20), Load: int(min(100, max(0, t.index(x[2])))), From: now}
+				g.Until = now.Add(time.Duration(min(1e5, max(0, t.float(x[3]))) * 1e9))
+				l = push(t, l, g)
+			}
+		}
+		if t.in.Hold != nil {
+			t.in.Hold(t.in.os.Sh, l)
+		}
+		return None
 	})
 	m.fn("full", "shape, value, kind", func(t *Thread, a []Value) Value {
 		kind := name(t, a[2])
@@ -1784,4 +1855,12 @@ func (t *Thread) eliminated(a, b *grid) (x *grid, sign, size float64) {
 func (t *Thread) linAlgError() *Type {
 	c, _ := t.getattr(t.module("numpy.linalg"), "LinAlgError").(*Type)
 	return c
+}
+
+func users(t *Thread, l []User) Value {
+	var out []Value
+	for _, u := range l {
+		out = t.push(out, NewTuple(int64(u.PID), int64(u.MiB), u.Name))
+	}
+	return NewList(out...)
 }

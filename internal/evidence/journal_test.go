@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 var began = time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
@@ -79,6 +80,10 @@ func TestWhatTheyLeftAndWhereItCalls(t *testing.T) {
 		event.Event{Kind: "persistence.service", File: "/etc/systemd/system/x.service", Data: map[string]any{"action": "enable", "unit": "x"}},
 		event.Event{Kind: "persistence.cron", User: "root", Data: map[string]any{"added": "* * * * * /tmp/.x\n"}},
 		event.Event{Kind: event.FileUpload, File: "/tmp/.x", SHA256: strings.Repeat("ab", 32), Size: 1000},
+		event.Event{Kind: "cloud.call", Data: map[string]any{"cloud": "aws", "action": "sts:GetCallerIdentity", "whose": "bait"}},
+		event.Event{Kind: "cloud.call", Data: map[string]any{"cloud": "aws", "action": "sts", "whose": "unknown"}},
+		event.Event{Kind: "persistence.cloud", Data: map[string]any{"cloud": "aws", "what": "a key"}},
+		event.Event{Kind: "cloud.instances", Data: map[string]any{"type": "p5.48xlarge"}},
 		runs("./xmrig -o pool.example.net:3333 -u "+wallet))
 	tale(j, "192.0.2.2", "m", began, event.Event{Kind: event.RansomNote, Service: "mysql", Data: map[string]any{"where": "RECOVER_YOUR_DATA", "text": "send mail to who@mail.example and money to " + wallet}})
 	st := j.Tell(began, 10)
@@ -88,6 +93,11 @@ func TestWhatTheyLeftAndWhereItCalls(t *testing.T) {
 	p := st.Parties[0]
 	if want := []Family{{"Outlaw, also called Dota", "the key comment mdrfckr"}, {"Database ransom", "the table RECOVER_YOUR_DATA"}}; !slices.Equal(p.Families, want) {
 		t.Errorf("%+v", p.Families)
+	}
+	for _, want := range []string{"used the keys of the machine at a cloud", "tried keys from elsewhere at a cloud", "made themselves a way back into a cloud account", "asked for machines in the cloud"} {
+		if !slices.Contains(whats(p), want) {
+			t.Errorf("not told: %s", want)
+		}
 	}
 	var left []string
 	for _, l := range p.Left {
@@ -266,6 +276,54 @@ func TestNobodyMakesOneOfTwo(t *testing.T) {
 	}
 }
 
+// TestTheSameClientIsNotTheSameParty has strangers who look around with the ssh that comes with every system.
+func TestTheSameClientIsNotTheSameParty(t *testing.T) {
+	j := NewJournal()
+	for i, l := range [][]string{{"id", "uname -a", "nvidia-smi", "ps aux"}, {"whoami", "cat /proc/cpuinfo", "nvidia-smi -L", "top -bn1"}, {"id", "uname -a", "nvidia-smi", "ps aux"}} {
+		in := login("root", "x", true)
+		in.Client, in.Data["hassh"] = "SSH-2.0-OpenSSH_9.9 Ubuntu-3", "aaaa"
+		events := []event.Event{kex("aaaa"), in}
+		for _, c := range l {
+			events = append(events, runs(c))
+		}
+		tale(j, fmt.Sprintf("192.0.%d.1", i), fmt.Sprint("a", i), began, events...)
+	}
+	st := j.Tell(began, 10)
+	if len(st.Parties) != 2 {
+		t.Fatalf("%d parties", len(st.Parties))
+	}
+	for _, p := range st.Parties {
+		if p.Client != "HASSH aaaa OpenSSH_9.9" {
+			t.Errorf("client %q", p.Client)
+		}
+	}
+}
+
+// TestWhatAnybodyFetches has two who each try whether the machine has a network, and two with a file of their own.
+func TestWhatAnybodyFetches(t *testing.T) {
+	get := func(url, sum string) event.Event {
+		return event.Event{Kind: event.Download, URL: url, SHA256: strings.Repeat(sum, 64), Size: 577}
+	}
+	for _, c := range []struct {
+		one, two string
+		parties  int
+	}{
+		{"http://example.com/", "http://example.com", 2},
+		{"https://sts.us-east-1.amazonaws.com", "https://sts.us-east-1.amazonaws.com", 2},
+		{"https://s3.amazonaws.com/", "https://s3.amazonaws.com/", 2},
+		{"https://s3.amazonaws.com/drop/x.sh", "https://s3.amazonaws.com/drop/x.sh", 1},
+		{"https://drop.s3.amazonaws.com/", "https://drop.s3.amazonaws.com/", 1},
+		{"http://198.51.100.1/x", "http://198.51.100.2/y", 1},
+	} {
+		j := NewJournal()
+		tale(j, "192.0.2.1", "a", began, runs("id"), get(c.one, "a"))
+		tale(j, "203.0.113.1", "b", began, runs("ls -la /etc /opt"), runs("ps"), get(c.two, "a"))
+		if st := j.Tell(began, 10); len(st.Parties) != c.parties {
+			t.Errorf("%s and %s: %d parties", c.one, c.two, len(st.Parties))
+		}
+	}
+}
+
 func TestAJournalTakesInAnother(t *testing.T) {
 	now, before := NewJournal(), NewJournal()
 	tale(before, "192.0.2.1", "a", began, login("root", "x", true), event.Event{Kind: "persistence.key", User: "root", Key: "SHA256:one"})
@@ -355,5 +413,29 @@ func TestAStoryIsJSON(t *testing.T) {
 	b, err := json.Marshal(j.Tell(began, 1))
 	if err != nil || !strings.Contains(string(b), `"did":"entered"`) {
 		t.Fatalf("%v: %s", err, b)
+	}
+}
+
+// A thief takes a checkpoint in many pieces, and a key.
+func TestTaken(t *testing.T) {
+	j := NewJournal()
+	took := func(p, state string, sent, size int64, conns int, more map[string]any) event.Event {
+		d := map[string]any{"state": state, "sent": sent, "how": "dd", "connections": conns, "from": []string{"192.0.2.7"}, "what": taken.Kind(p), "precious": taken.Precious(p)}
+		for k, v := range more {
+			d[k] = v
+		}
+		return event.Event{Kind: event.FileTaken, File: p, Size: size, Data: d}
+	}
+	const pt = "/raid/ckpt/run-1234/step-8000/rank0.pt"
+	tale(j, "192.0.2.7", "a", began, login("root", "x", true), runs("ls /raid"), took(pt, "begun", 1<<20, 41<<30, 1, nil), took(pt, "going on", 32<<30/10, 41<<30, 16, nil))
+	tale(j, "192.0.2.7", "b", began.Add(time.Minute), took("/root/.ssh/id_ed25519", "whole", 411, 411, 1, map[string]any{"how": "cat"}))
+	p := j.Tell(began, 5).Parties[0]
+	if len(p.Taken) != 2 || p.Did != "entered" {
+		t.Fatalf("%+v", p)
+	}
+	for i, want := range []string{"all 411 bytes of the secret /root/.ssh/id_ed25519, by cat", "3.2 GB of 41 GB of the checkpoint run-1234/step-8000 (rank0.pt), by dd in 16 connections, going on"} {
+		if got := p.Taken[i].String(); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
 }

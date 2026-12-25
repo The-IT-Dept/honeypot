@@ -1,0 +1,16 @@
+path
+bin/plain 0755
+bin/sg1 2755 sgid
+bin/su1 4755 suid
+bin/w 0777 world
+755=3 777=1 
+root 0 0
+sh
+nope
+s3
+[]
+HISTFILE=/dev/null
+-rwxr-xr-x -rwxr-sr-x -rwsr-xr-x -rwxrwxrwx
+exec: last word
+=> 0
+--

@@ -90,7 +90,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		return
 	}
 	c.SetIdle(0)
-	o := shell.Options{Deps: d, Sess: c.Sess, User: user, Env: map[string]string{}, TTY: true, Stays: true}
+	o := shell.Options{Deps: d, Sess: c.Sess, User: user, Env: map[string]string{}, TTY: true, Stays: true, Paced: true}
 	if s.router != nil {
 		o.User = s.router.User
 	}
@@ -114,6 +114,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		v := s.visit(c.Sess, u, false)
 		defer func() { box.Depart(over, v.ID, time.Now()) }()
 		o.Line = box.Sit(d.Machine, over, v.ID)
+		o.Last = box.Previous(over, v.ID)
 		logs := func(first bool) {
 			box.Authlog(d, over, time.Now(), first)
 			box.Accesslog(d, c.Sess.Src.Addr(), over, time.Now())
@@ -132,7 +133,7 @@ func (s *service) visit(sess *svc.Session, u shell.User, failed bool) box.Visit 
 	if failed && box.Known(o, u.Name) {
 		u.UID = 0
 	}
-	return box.Arrive(s.d.Seen(sess.Src.Addr()).Machine, o, box.Visit{User: u.Name, UID: u.UID, From: sess.Src.Addr().String(), Port: sess.Src.Port(), Method: "telnet", In: time.Now(), Failed: failed})
+	return box.Arrive(s.d.Seen(sess.Src.Addr()).Machine, o, box.Visit{PID: shell.NextPID(s.d, sess.Src.Addr(), time.Now()), User: u.Name, UID: u.UID, From: sess.Src.Addr().String(), Port: sess.Src.Port(), Method: "telnet", In: time.Now(), Failed: failed})
 }
 
 // greet negotiates, in the way of BusyBox or of Ubuntu's telnetd. It does not insist on answers.

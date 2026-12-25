@@ -16,7 +16,8 @@ import (
 // A server does not stop what somebody started because they hung up: sshd loses its client, and the script it was given
 // goes on, and so does whatever that put in the background. Loaders count on it, and their later stages are what is
 // worth seeing. So the context of what a login starts is not that of the connection. It has a life of its own, which
-// ends after leftLife, and there is room for so many logins that go on without anybody.
+// ends after leftLife, or later if one of its programs listens, and there is room for so many logins that go on without
+// anybody.
 
 const (
 	leftLife    = 10 * time.Minute // how long what a visitor left goes on
@@ -98,12 +99,35 @@ func (s *Shell) leave() bool {
 // last says what happens when nothing of the login goes on any more, and sees to it that this comes. The caller holds
 // the lock of the limits.
 func (s *Shell) last(free func()) {
-	t := time.AfterFunc(leftLife, s.kill)
+	since := time.Now()
+	s.lim.left.CompareAndSwap(0, since.UnixNano())
+	var t *time.Timer
+	t = time.AfterFunc(leftLife, func() {
+		if !s.longer(since) {
+			s.kill()
+			return
+		}
+		s.lim.mu.Lock()
+		defer s.lim.mu.Unlock()
+		if s.lim.over != nil {
+			t.Reset(leftLife)
+		}
+	})
 	s.lim.alone.CompareAndSwap(0, s.lim.work.Load()+int64(aloneWork))
 	s.lim.over = func() {
 		t.Stop()
 		free()
+		s.release()
 		s.sys.settleAll()
+	}
+}
+
+func (s *Shell) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lease != nil {
+		s.lease()
+		s.lease = nil
 	}
 }
 
@@ -171,7 +195,7 @@ func (s *Shell) ends() {
 		return
 	}
 	for fd, w := range map[int]io.Writer{1: s.o.Stdout, 2: s.o.Stderr} {
-		s.login.fds.set(fd, newFile(&screenEnd{s: s.screen, w: w, stays: s.o.Stays, closed: make(chan struct{})}))
+		s.login.fds.set(fd, newFile(&screenEnd{s: s.screen, w: w, stays: s.o.Stays, paced: s.o.Paced, closed: make(chan struct{})}))
 	}
 }
 
@@ -274,7 +298,7 @@ func (p *pipe) rest() []byte {
 
 // Apart runs f after a while as something that belongs to no login: a job of cron's, a unit, a session of screen. It
 // goes on when the command that asked for it has returned and the visitor has left, until f and all that it started are
-// over, for at most leftLife. The Proc that f gets is p with nothing to read and nobody to see what it prints. over is
+// over, for at most leftLife unless something of it listens. The Proc that f gets is p with nothing to read and nobody to see what it prints. over is
 // closed when f has returned; stop ends it all. ok is false when the source has too many of these.
 func (p *Proc) Apart(after time.Duration, f func(context.Context, *Proc)) (over <-chan struct{}, stop func(), ok bool) {
 	free, ok := berth(p.Sess.Src.Addr())
@@ -329,6 +353,7 @@ func (p *Proc) Serve(ctx context.Context, began func(pid int), file string, argv
 		x.PPID, x.Stat, x.TTY = 1, "Ss", "?"
 		proc, over := r.sys.Procs.live(r.context(ctx), r.sys, x, r.b, nil, nil)
 		defer over()
+		proc.unit = p.Unit
 		r.proc, r.pid, r.direct, r.serves = proc, proc.pid, instead, true
 		began(proc.pid)
 		status = r.execute(proc.ctx, file, argv)
@@ -338,8 +363,12 @@ func (p *Proc) Serve(ctx context.Context, began func(pid int), file string, argv
 }
 
 // lasts is what a program that the visitor brought does as a service, for all that they see.
-func (r *runner) lasts(ctx context.Context, p *Proc) int {
-	p.Procs.change(p.PID, func(x *Process) { x.Stat, x.CPU, x.VSZ, x.RSS = "Ssl", 97.3, 2_437_120, 14_336 })
+func (r *runner) lasts(ctx context.Context, p *Proc, mines bool) int {
+	p.Procs.change(p.PID, func(x *Process) {
+		if x.Stat, x.CPU, x.VSZ, x.RSS = "Ssl", 97.3, 2_437_120, 14_336; mines {
+			r.mines(x)
+		}
+	})
 	pause(ctx, r.b, 2*leftLife)
 	return 0
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -40,6 +41,8 @@ func litellm(d svc.Deps) *web.App {
 		return func(r *web.Req) {
 			k, why := r.Key(), ""
 			switch {
+			case liteAstray(r):
+				r.Sess.Tag("auth-bypass")
 			case k == "" && r.Token(r.Bearer("token")): // somebody who signed in with a browser
 			case k == "":
 				why = "Authentication Error, No api key passed in."
@@ -115,7 +118,12 @@ func litellm(d svc.Deps) *web.App {
 		web.On("POST", "/login", liteLogin), web.On("POST", "/v2/login", liteLogin),
 		web.On("POST", "/mcp-rest/test/connection", keyed(liteMCP)), web.On("POST", "/mcp-rest/test/tools/list", keyed(liteMCP)),
 		web.On("POST", "/guardrails/test_custom_code", keyed(liteGuard)), web.On("POST", "/prompts/test", keyed(func(r *web.Req) { liteTemplate(r, l.chat) })),
-		web.On("POST", "/config/update", keyed(liteConfig)),
+		web.On("POST", "/config/update", keyed(liteConfig)), web.On("GET", "/get_image", liteLogo),
+		web.On("GET", "/public/model_hub/info", func(r *web.Req) {
+			r.JSON(200, web.O{"docs_title", "LiteLLM API", "custom_docs_description", nil, "litellm_version", liteVersion, "useful_links", web.O{}})
+		}),
+		web.On("GET", "/public/mcp_hub", liteHub),
+		web.On("POST", "/mcp", liteTools), web.On("POST", "/mcp/", liteTools), web.On("GET", "/mcp", liteTools), web.On("GET", "/mcp/", liteTools),
 		web.On("GET", "/config/yaml", keyed(func(r *web.Req) {
 			l := web.A{}
 			for _, m := range models {
@@ -148,7 +156,7 @@ func litellm(d svc.Deps) *web.App {
 		r.W.Set("last-modified", at.UTC().Format(http.TimeFormat))
 		r.W.Set("etag", `"`+sha40(fmt.Sprint(name, at.Unix(), size))[:32]+`"`)
 	}
-	return &web.App{Front: "litellm/" + liteVersion, Style: style, MaxBody: 4 << 20, Routes: append(routes, liteOthers(keyed)...), Missing: notFound, WrongMethod: wrongMethod,
+	return &web.App{Front: "litellm/" + liteVersion, Style: style, MaxBody: 4 << 20, Routes: append(routes, liteOthers(keyed)...), Missing: litePass, WrongMethod: wrongMethod,
 		Headers: [][2]string{{"vary", "Origin"}}}
 }
 
@@ -240,6 +248,20 @@ func liteOthers(keyed func(web.Handler) web.Handler) []web.Route {
 	return l
 }
 
+// liteAstray reports whether the way to the proxy's own idea of the path is through a Host header with a path in it
+// (CVE-2026-49468, of the web framework): it looks whether "/" needs a key, and the router goes by the real one.
+func liteAstray(r *web.Req) bool {
+	i := strings.IndexAny(r.Host, "/?#")
+	if i < 0 {
+		return false
+	}
+	u, err := url.Parse("http://" + r.Host + r.URL.Path)
+	return err == nil && slices.Contains(litePublic, pick(u.Path == "", "/", u.Path))
+}
+
+// litePublic are the pages that need no key.
+var litePublic = strings.Fields("/ /routes /health/liveliness /health/liveness /health/readiness /test /config/yaml /metrics /litellm/.well-known/litellm-ui-config /.well-known/litellm-ui-config /public/model_hub /public/agent_hub /public/mcp_hub /public/litellm_model_cost_map")
+
 var asleep = regexp.MustCompile(`(?i)pg_sleep\(\s*(\d+(?:\.\d+)?)\s*\)`)
 
 // masked is how the proxy shows a key that it refuses.
@@ -263,5 +285,9 @@ func liteKey(r *web.Req) {
 
 func liteKeyInfo(r *web.Req) {
 	k := pick(r.Q("key") != "", r.Q("key"), r.Key())
+	if k == "" { // of somebody who came past the lock
+		r.JSON(404, web.O{"error", web.O{"message", "Key not found in database", "type", "not_found_error", "param", "key", "code", "404"}})
+		return
+	}
 	r.JSON(200, web.O{"key", event.Cut(k, 128), "info", web.O{"key_name", "sk-..." + k[max(0, len(k)-4):], "key_alias", nil, "spend", 0, "expires", nil, "models", web.A{}, "user_id", "default_user_id", "team_id", nil, "max_budget", nil, "blocked", nil}})
 }

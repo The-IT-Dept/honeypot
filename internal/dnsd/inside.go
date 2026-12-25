@@ -19,11 +19,11 @@ func (s *server) inside(m *dns.Msg, q dns.Question, name string, tcp bool) {
 	own := name == zone || strings.HasSuffix(name, "."+zone) || strings.HasSuffix(name, ".in-addr.arpa")
 	m.Authoritative, m.RecursionAvailable = own, true
 	h := func(name string, kind uint16) dns.RR_Header {
-		return dns.RR_Header{Name: dns.Fqdn(name), Rrtype: kind, Class: dns.ClassINET, Ttl: 3600}
+		return dns.RR_Header{Name: dns.Fqdn(name), Rrtype: kind, Class: dns.ClassINET, Ttl: world.ZoneTTL}
 	}
 	add := func(r dns.RR) { m.Answer = append(m.Answer, r) }
 	ns := s.d.Machine.Hostname + "." + zone + "."
-	soa := &dns.SOA{Hdr: h(zone, dns.TypeSOA), Ns: ns, Mbox: "hostmaster." + zone + ".", Serial: uint32(s.d.Machine.Boot.Unix()), Refresh: 7200, Retry: 1800, Expire: 86400, Minttl: 300}
+	soa := &dns.SOA{Hdr: h(zone, dns.TypeSOA), Ns: ns, Mbox: "hostmaster." + zone + ".", Serial: world.ZoneSerial(s.d.Machine), Refresh: world.ZoneRefresh, Retry: world.ZoneRetry, Expire: world.ZoneExpire, Minttl: world.ZoneTTL}
 	switch {
 	case q.Qclass != dns.ClassINET:
 		m.Rcode = dns.RcodeRefused

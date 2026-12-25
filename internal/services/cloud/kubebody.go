@@ -2,13 +2,9 @@ package cloud
 
 import (
 	"encoding/json"
-	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
-	"github.com/the-it-dept/honeypot/internal/world/cluster"
 	"github.com/the-it-dept/honeypot/internal/yamlsize"
 )
 
@@ -55,51 +51,4 @@ func kubeKeep(r *web.Req, x resource) {
 	}
 	sum, _ := r.Deps.Quarantine.Put(r.Body)
 	r.Log(event.Event{Kind: event.FileUpload, File: x.One, SHA256: sum, Size: int64(len(r.Body)), Data: map[string]any{"tool": "kubernetes api", "type": event.Cut(r.Header.Get("Content-Type"), 200)}})
-}
-
-// jsonPatch applies the operations of a JSON patch that change anything.
-func jsonPatch(o web.O, ops web.A) web.O {
-	var set func(v any, path []string, op string, to any) any
-	set = func(v any, path []string, op string, to any) any {
-		if len(path) == 0 {
-			return pick(op == "remove", nil, to)
-		}
-		k := strings.NewReplacer("~1", "/", "~0", "~").Replace(path[0])
-		switch t := v.(type) {
-		case web.A:
-			t = slices.Clone(t)
-			i, err := strconv.Atoi(k)
-			switch {
-			case k == "-" && len(path) == 1:
-				return append(t, to)
-			case err != nil || i < 0 || i >= len(t):
-				return t
-			case len(path) == 1 && op == "remove":
-				return slices.Delete(t, i, i+1)
-			case len(path) == 1 && op == "add":
-				return slices.Insert(t, i, to)
-			}
-			t[i] = set(t[i], path[1:], op, to)
-			return t
-		case web.O:
-			if len(path) == 1 && op == "remove" {
-				return cluster.Merge(t, web.O{k, nil}, false)
-			}
-			return slices.Clone(t).Set(k, set(t.Get(k), path[1:], op, to))
-		case nil:
-			if op == "add" && len(path) == 1 {
-				return web.O{k, to}
-			}
-		}
-		return v
-	}
-	var v any = o
-	for _, x := range ops[:min(len(ops), 64)] {
-		op, p := web.Str(x, "op"), strings.Split(web.Str(x, "path"), "/")
-		if len(p) > 1 && len(p) < 24 && (op == "add" || op == "replace" || op == "remove") {
-			v = set(v, p[1:], op, web.At(x, "value"))
-		}
-	}
-	o, _ = v.(web.O)
-	return o
 }

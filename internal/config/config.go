@@ -21,6 +21,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/source"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -60,7 +61,10 @@ type Config struct {
 	Notify     Notify     `yaml:"notify"`
 	Limits     Limits     `yaml:"limits"`
 	// PassivePorts is the range for FTP data connections, "50100-50150". Empty means FTP transfers are refused.
-	PassivePorts string   `yaml:"passive_ports"`
+	PassivePorts string `yaml:"passive_ports"`
+	// VisitorPorts is the range in which a program of a visitor's that listens can be reached from the network by that
+	// visitor, "8000-8999". Empty means that only the pretend machine reaches it.
+	VisitorPorts string   `yaml:"visitor_ports"`
 	Ignore       []string `yaml:"ignore"` // addresses and networks
 	// Ignored is what Parse made of it.
 	Ignored []netip.Prefix `yaml:"-"`
@@ -158,6 +162,11 @@ type Limits struct {
 	Idle      time.Duration `yaml:"idle"`
 	Session   time.Duration `yaml:"session"`
 	Bytes     int64         `yaml:"bytes"`
+	// What visitors may be sent, in bytes a second and a day: see package pace.
+	Upload          int64 `yaml:"upload"`
+	UploadPerSource int64 `yaml:"upload_per_source"`
+	UploadDaily     int64 `yaml:"upload_daily"`
+	SourceDaily     int64 `yaml:"upload_per_source_daily"`
 }
 
 // FrontFiles opens the directory of the recorded web pages, so that nothing outside it can be read, or gives nil if there
@@ -182,6 +191,11 @@ func (l Limits) Service() svc.Limits {
 	set(&d.Session, l.Session)
 	set(&d.Bytes, l.Bytes)
 	return d
+}
+
+// Pace returns how fast things may go out.
+func (l Limits) Pace() pace.Options {
+	return pace.Options{Source: l.UploadPerSource, Total: l.Upload, SourceDay: l.SourceDaily, TotalDay: l.UploadDaily}
 }
 
 func set[T comparable](d *T, v T) {
@@ -212,6 +226,7 @@ func (c *Config) numbers() (errs []error) {
 		n, least int64
 	}{
 		{"limits: connections", int64(c.Limits.Conns), 1}, {"limits: connections_per_source", int64(c.Limits.PerSource), 1}, {"limits: bytes", c.Limits.Bytes, 1 << 10},
+		{"limits: upload", c.Limits.Upload, 100_000}, {"limits: upload_per_source", c.Limits.UploadPerSource, 100_000}, {"limits: upload_daily", c.Limits.UploadDaily, 100_000_000}, {"limits: upload_per_source_daily", c.Limits.SourceDaily, 100_000_000},
 		{"fetch: max_bytes", c.Fetch.MaxBytes, 1 << 10}, {"fetch: per_source_hourly", int64(c.Fetch.PerSource), 1}, {"fetch: total_hourly", int64(c.Fetch.Total), 1},
 		{"log: max_bytes", c.Log.MaxBytes, 64 << 20}, {"log: quarantine", c.Log.Quarantine, 16 << 20}, {"log: recordings", c.Log.Recordings, 16 << 20},
 	} {

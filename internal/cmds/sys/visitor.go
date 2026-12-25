@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/names"
@@ -25,7 +26,7 @@ import (
 // This file is what the programs that visitors write need to know from here, and what the commands here show of them.
 
 func init() {
-	unix.Taken = func(p *shell.Proc, port uint16) bool {
+	unix.InUse = func(p *shell.Proc, port uint16) bool {
 		_, ok := socketAt(p, netip.IPv4Unspecified(), int(port), false)
 		return ok
 	}
@@ -43,12 +44,24 @@ func init() {
 		m := slices.MaxFunc(l, func(a, b world.Mount) int { return cmp.Compare(len(a.Target), len(b.Target)) })
 		return m.Size * 1024, m.Avail * 1024
 	}
-	unix.Far = func(ctx context.Context, p *shell.Proc, method, raw string) (a unix.Answer) {
+	unix.Far = func(ctx context.Context, p *shell.Proc, method, raw string, sent map[string]string, body []byte) (a unix.Answer) {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
 			return unix.Answer{Outcome: "not fetched"}
 		}
 		at, ok := lookup(p, u.Hostname())
+		head := http.Header{}
+		for k, v := range sent {
+			head.Set(k, v)
+		}
+		_, port, bad := parseURL(raw)
+		here, fetch := destined(p, u, head, body)
+		if accounts.Hosts(u.Hostname()) {
+			masked(p, sent)
+		}
+		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside {
+			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }}
+		}
 		r, own := whatIsMyIP(p, u)
 		switch {
 		case own:
@@ -57,9 +70,11 @@ func init() {
 		case ok && locate(p, at) != outside:
 			return unix.Answer{Outcome: "answered here"}
 		default:
-			if r, a.SHA256, a.Outcome = fromOutside(ctx, p, method, u); r.code == 0 {
-				_, port, err := parseURL(raw)
-				if err != nil || !ok || p.Sess == nil || !names.Reaches(p.Deps, at, port) {
+			if a.Outcome = "not fetched"; fetch {
+				r, a.SHA256, a.Outcome = fromOutside(ctx, p, method, u)
+			}
+			if r.code == 0 {
+				if bad != nil || !ok || p.Sess == nil || !names.Reaches(p.Deps, at, port) {
 					return a
 				}
 				a.At, a.Outcome = at, "answered here"
@@ -103,11 +118,9 @@ func heard(p *shell.Proc) (l []world.Socket) {
 		if x.Path != "" {
 			continue
 		}
-		s := world.Socket{PID: x.PID, Local: x.Addr, V6Any: x.Addr.Addr() == netip.IPv6Unspecified()}
-		for _, y := range p.Procs.List() {
-			if y.PID == x.PID {
-				s.Proc = world.Name(y)
-			}
+		s := world.Socket{Local: x.Addr, V6Any: x.Addr.Addr() == netip.IPv6Unspecified(), Backlog: x.Backlog, FD: x.FD}
+		if y, ok := p.Holder(x.PIDs()); ok {
+			s.PID, s.Proc = y.PID, world.Name(y)
 		}
 		l = append(l, s)
 	}

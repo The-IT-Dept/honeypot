@@ -444,10 +444,13 @@ func init() {
 	sslError.dict.SetStr("reason", None)
 	sslError.dict.SetStr("library", None)
 	sslError.def("__str__", "", func(t *Thread, a []Value) Value {
-		e := a[0].(*Object).exc()
+		e, ok := a[0].(*Exc) // which is what it is here when nobody has caught it
+		if !ok {
+			e = a[0].(*Object).exc()
+		}
 		if len(e.args.l) > 1 {
 			if s, ok := e.args.l[1].(string); ok {
-				return t.cat("(", t.str(e.args.l[0]), ", ", t.quote(s), ")")
+				return s
 			}
 		}
 		return t.str(e.args)
@@ -680,6 +683,7 @@ func init() {
 			t.raise(ValueError, "size should not be negative")
 		}
 		t.sized(n)
+		n = min(n, 16<<10)  // no more comes at once than one record holds
 		space := t.zeros(n) // here, as what follows runs without the lock
 		_, b := k.run(t, "read", func() (int, []byte, error) {
 			got, err := k.c.Read(space)

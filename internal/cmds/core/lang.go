@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -92,7 +93,7 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 		if name == "" {
 			if p.IsTTY(0) {
 				if l.name == "node" {
-					_, _ = io.WriteString(p.Stdout, "Welcome to Node.js "+nodeVersion+".\nType \".help\" for more information.\n> ")
+					_, _ = io.WriteString(p.Stdout, "Welcome to Node.js "+nodeVersion()+".\nType \".help\" for more information.\n> ")
 				}
 			}
 			name = "-"
@@ -157,10 +158,7 @@ func (l interp) stuck(p *shell.Proc, o *out, line string) int {
 	return l.code
 }
 
-const (
-	quoted      = `("(?:[^"\\$@]|\\.)*"|'(?:[^'\\]|\\.)*')`
-	nodeVersion = "v18.19.1"
-)
+const quoted = `("(?:[^"\\$@]|\\.)*"|'(?:[^'\\]|\\.)*')`
 
 var (
 	nodeLang = interp{name: "node", eval: "ep", skip: "r", lines: true, noun: "node:internal/modules/cjs/loader:1137\n  throw err;\n  ^\n\nError: Cannot find module '%s' (%s)",
@@ -186,9 +184,11 @@ func first(p *shell.Proc, opts ...string) bool {
 	return false
 }
 
+func nodeVersion() string { v, _ := world.NodeVersion(); return v }
+
 func node(ctx context.Context, p *shell.Proc) int {
 	if first(p, "-v", "--version") {
-		_, _ = io.WriteString(p.Stdout, nodeVersion+"\n")
+		_, _ = io.WriteString(p.Stdout, nodeVersion()+"\n")
 		return 0
 	}
 	return nodeLang.main(ctx, p)
@@ -202,6 +202,9 @@ func php(ctx context.Context, p *shell.Proc) int {
 	case first(p, "-m"):
 		_, _ = io.WriteString(p.Stdout, "[PHP Modules]\ncalendar\nCore\nctype\ndate\nexif\nFFI\nfileinfo\nfilter\nftp\ngettext\nhash\niconv\njson\nlibxml\nopenssl\npcntl\npcre\nPDO\nPhar\nposix\nrandom\nreadline\nReflection\nsession\nshmop\nsockets\nsodium\nSPL\nstandard\nsysvmsg\nsysvsem\nsysvshm\ntokenizer\nZend OPcache\nzlib\n\n[Zend Modules]\nZend OPcache\n\n")
 		return 0
+	}
+	if len(p.Args) > 0 && strings.HasPrefix(p.Args[0], "-") && slices.ContainsFunc(p.Args, func(a string) bool { return strings.HasPrefix(a, "-S") }) && unix.ServePHP != nil {
+		return unix.ServePHP(ctx, p)
 	}
 	return phpLang.main(ctx, p)
 }

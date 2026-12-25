@@ -77,7 +77,7 @@ func (f *FS) MayWrite(p string, app bool) error {
 // WriteFile creates or replaces a file, keeping an existing one's owner and mode.
 func (f *FS) WriteFile(p string, data []byte, mode fs.FileMode) error {
 	return f.put(p, mode, false, len(data) > 0, func(n *Node) error {
-		n.Data, n.Size, n.Tail, n.Rest = slices.Clone(data), 0, nil, Made
+		n.Data, n.Size, n.Tail, n.Rest, n.Body = slices.Clone(data), 0, nil, Made, nil
 		return nil
 	})
 }
@@ -98,7 +98,7 @@ func (f *FS) extend(n *Node, data []byte) error {
 	case n.Size == 0:
 		n.grow(data)
 	case size <= maxWhole/2 && n.Rest != Hole:
-		n.Data, n.Size, n.Tail, n.Rest = slices.Concat(whole(n), data), 0, nil, Made
+		n.Data, n.Size, n.Tail, n.Rest, n.Body = slices.Concat(whole(n, f.o.mark), data), 0, nil, Made, nil
 	default:
 		n.Size, n.Tail = size, slices.Concat(n.Tail, data)
 	}
@@ -123,7 +123,7 @@ func (n *Node) grow(data []byte) {
 func (f *FS) WriteSized(p string, head []byte, size int64, rest Rest, mode fs.FileMode) error {
 	return f.put(p, mode, false, size > 0, func(n *Node) error {
 		h := slices.Clone(head[:min(int64(len(head)), max(size, 0))])
-		n.Data, n.Size, n.Tail, n.Rest = h, 0, nil, Made
+		n.Data, n.Size, n.Tail, n.Rest, n.Body = h, 0, nil, Made, nil
 		if size > int64(len(h)) {
 			n.Size, n.Rest = size, rest
 		}
@@ -156,10 +156,10 @@ func (f *FS) CopyFrom(other *FS, from, to string, mode fs.FileMode) error {
 		return perr("read", from, syscall.EINVAL)
 	}
 	return f.put(to, mode, false, src.size > 0, func(n *Node) error {
-		n.Data, n.Size, n.Tail, n.Rest = src.head, 0, nil, Made
+		n.Data, n.Size, n.Tail, n.Rest, n.Body = src.head, 0, nil, Made, nil
 		n.used = nil // which was of the array that it had: see grow
 		if src.size > int64(len(src.head)) {
-			n.Size, n.Tail, n.Rest = src.size, src.Tail, src.Rest
+			n.Size, n.Tail, n.Rest, n.Body = src.size, src.Tail, src.Rest, src.Body
 		}
 		return f.fits(n)
 	})
@@ -180,16 +180,21 @@ func (f *FS) Truncate(p string, size int64, alloc bool, mode fs.FileMode) error 
 		case size == old:
 			return nil
 		case size <= int64(len(n.Data)):
-			n.Data, n.Size, n.Tail, n.Rest = n.Data[:size:size], 0, nil, Made
+			n.Data, n.Size, n.Tail, n.Rest, n.Body = n.Data[:size:size], 0, nil, Made, nil
 			return nil
 		case size < old:
 			keep := max(0, int64(len(n.Tail))-(old-size))
 			n.Size, n.Tail = size, n.Tail[:keep:keep]
 			return nil
+		case n.Body != nil && len(n.Data)+len(n.Tail) == 0:
+			if n.Body = n.Body.Slice(0, old).Join(zeros(size - old)); n.Body == nil {
+				return syscall.ENOSPC
+			}
+			n.Size = size
 		case old == int64(len(n.Data)) || len(n.Tail) == 0 && n.Rest != Made:
 			n.Size, n.Rest = size, rest
 		case old <= maxWhole/2:
-			n.Data, n.Size, n.Tail, n.Rest = whole(n), size, nil, rest
+			n.Data, n.Size, n.Tail, n.Rest, n.Body = whole(n, f.o.mark), size, nil, rest, nil
 		default:
 			return syscall.ENOSPC
 		}
@@ -215,7 +220,7 @@ func (f *FS) wrote(p string, n *Node) {
 	f.o.mu.RLock()
 	h := f.o.homes // none once the overlay has retired
 	f.o.mu.RUnlock()
-	if h != nil && h.OnKeys != nil && strings.HasPrefix(path.Base(p), "authorized_keys") && n.Mode.IsRegular() {
+	if h != nil && h.OnKeys != nil && (strings.HasPrefix(path.Base(p), "authorized_keys") || p == "/etc/passwd" || p == "/etc/shadow") && n.Mode.IsRegular() {
 		h.OnKeys(f.o.key, p, n.Data)
 	}
 	if f.OnWrite != nil {
@@ -253,7 +258,7 @@ func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*
 	}
 	c := *n
 	if c.Gen != nil { // a log: it is an ordinary file from now on
-		c.Data, c.Gen = c.Gen(now), nil
+		c.Data, c.Gen, c.derived = c.Gen(now), nil, false
 		if c.Size <= int64(len(c.Data)) {
 			c.Size = 0
 		}

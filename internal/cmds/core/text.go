@@ -65,6 +65,9 @@ func cat(ctx context.Context, p *shell.Proc) int {
 			continue
 		}
 		if !ends && !tabs && !visible && !number && !squeeze {
+			if d, ok := bigFile(r); ok && o.flush() && appends(p, d) {
+				continue
+			}
 			if !copyOut(ctx, o, r) {
 				return 1
 			}
@@ -108,7 +111,7 @@ func cat(ctx context.Context, p *shell.Proc) int {
 
 // copyOut streams r, passing on each piece as it comes.
 func copyOut(ctx context.Context, o *out, r io.Reader) bool {
-	buf := make([]byte, 32<<10)
+	buf := make([]byte, 64<<10)
 	for ctx.Err() == nil {
 		n, err := r.Read(buf)
 		if n > 0 && (!o.w(buf[:n]) || !o.flush()) {

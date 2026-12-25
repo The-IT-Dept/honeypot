@@ -126,8 +126,8 @@ func hexdump(ctx context.Context, p *shell.Proc) int {
 	if len(rs) == 0 && !dirs {
 		return errf(p, "all input file arguments failed")
 	}
-	r := io.Reader(&quit{ctx, io.MultiReader(rs...)})
-	at, _ := io.CopyN(io.Discard, r, skip)
+	r := io.Reader(&quit{ctx, &chained{rs}})
+	at := passOver(r, skip)
 	r = io.LimitReader(r, limit)
 
 	width := 1

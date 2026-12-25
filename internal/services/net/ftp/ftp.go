@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/netip"
 	"path"
@@ -30,6 +31,9 @@ func New(d svc.Deps) (any, error) { return &service{d}, wire.Options(d, "ftp") }
 
 // transfer bounds one data connection.
 var transfer = svc.Limits{Idle: 30 * time.Second, Session: 10 * time.Minute, Bytes: 64 << 20}
+
+// giving is the same for a file that a client takes. What goes out has a pace, and may take days.
+var giving = svc.Limits{Idle: 5 * time.Minute, Session: 96 * time.Hour, Bytes: math.MaxInt64 / 2}
 
 type conn struct {
 	*service
@@ -261,7 +265,7 @@ func (x *conn) command(verb, arg string) bool {
 			_, arg, _ = strings.Cut(arg, " ")
 			file = x.root + path.Clean(vfs.Abs(x.cwd, arg))
 		}
-		return x.send("150 Here comes the directory listing.", "226 Directory send OK.", []byte(x.list(file, verb == "LIST")), false)
+		return x.send("150 Here comes the directory listing.", "226 Directory send OK.", []byte(x.list(file, verb == "LIST")))
 	case "RETR":
 		from := x.rest
 		x.rest = 0
@@ -269,12 +273,11 @@ func (x *conn) command(verb, arg string) bool {
 		if err != nil || !i.Mode.IsRegular() {
 			return x.say("550 Failed to open file.")
 		}
-		b, err := x.fs.ReadFile(file)
-		if err != nil && i.Size == 0 {
+		f, err := x.fs.Open(file)
+		if err != nil {
 			return x.say("550 Failed to open file.")
 		}
-		size := max(i.Len(), int64(len(b)))
-		return x.send(fmt.Sprintf("150 Opening BINARY mode data connection for %s (%d bytes).", wire.OneLine(arg, 4096), size), "226 Transfer complete.", b[min(from, int64(len(b))):], size > int64(len(b)))
+		return x.give(fmt.Sprintf("150 Opening BINARY mode data connection for %s (%d bytes).", wire.OneLine(arg, 4096), f.Size()), f, from)
 	case "STOR", "APPE", "STOU":
 		return x.receive(verb, file)
 	}
@@ -435,7 +438,7 @@ func (x *conn) passive(verb, arg string) bool {
 }
 
 // open waits for the data connection. It answers for itself when there is none.
-func (x *conn) open(hello string) (*svc.Conn, bool) {
+func (x *conn) open(hello string, l svc.Limits) (*svc.Conn, bool) {
 	p := x.data
 	if x.data = nil; p == nil {
 		if x.active {
@@ -453,20 +456,46 @@ func (x *conn) open(hello string) (*svc.Conn, bool) {
 		_ = nc.Close()
 		return nil, false
 	}
-	return svc.NewConn(nc, x.c.Sess, transfer), true
+	return svc.NewConn(nc, x.c.Sess, l), true
 }
 
-func (x *conn) send(hello, bye string, b []byte, short bool) bool {
-	c, ok := x.open(hello)
+func (x *conn) send(hello, bye string, b []byte) bool {
+	c, ok := x.open(hello, transfer)
 	if c == nil {
 		return ok
 	}
 	_, err := c.Write(b)
 	_ = c.Close()
-	if err != nil || short {
+	if err != nil {
 		bye = "426 Failure writing network stream."
 	}
 	return x.say(bye)
+}
+
+// give sends a file from a place in it on, of which no more is held than a piece.
+func (x *conn) give(hello string, f *vfs.File, from int64) bool {
+	c, ok := x.open(hello, giving)
+	if c == nil {
+		return ok
+	}
+	at, begun := time.Now(), from
+	b, err := make([]byte, 32<<10), error(nil)
+	for from < f.Size() && err == nil && x.ctx.Err() == nil {
+		n, _ := f.ReadAt(b, from)
+		if n <= 0 {
+			break
+		}
+		if _, err = c.Write(b[:n]); err == nil {
+			x.c.Sess.Sends(f, from, int64(n), "ftp")
+			from += int64(n)
+		}
+	}
+	_ = c.Close()
+	x.log("DOWNLOAD", f.Path, from-begun, time.Since(at))
+	if err != nil || from < f.Size() {
+		return x.say("426 Failure writing network stream.")
+	}
+	return x.say("226 Transfer complete.")
 }
 
 func (x *conn) receive(verb, name string) bool {
@@ -492,7 +521,7 @@ func (x *conn) receive(verb, name string) bool {
 	if verb == "STOU" {
 		hello = "150 FILE: " + wire.OneLine(path.Base(name), 255)
 	}
-	c, ok := x.open(hello)
+	c, ok := x.open(hello, transfer)
 	if c == nil {
 		return ok
 	}

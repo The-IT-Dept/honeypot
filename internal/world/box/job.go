@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -39,12 +40,16 @@ type Job struct {
 	Port          uint16          // on the host, 0 if it is not published
 	first         bool            // it has run since long before the source came
 	idle          time.Duration   // how long the GPUs had nothing to do before it
+	workers       map[int]int     // the processes on the GPUs, or nil if nobody has looked
+	guests        []Tenant
 }
 
 // JobOf reads the job as src sees it.
 func JobOf(d svc.Deps, src netip.Addr, now time.Time) Job {
 	d = Outside(d)
-	return jobIn(d.Machine, recordAt(d, src, now), now)
+	j := jobIn(d.Machine, recordAt(d, src, now), now)
+	j.look(d.Machine, shell.ProcsOf(d.Homes, shell.HomeKey(src)), now)
+	return j
 }
 
 // recordAt is what src had done to the containers by a moment that may be long ago, for who asks about the past:
@@ -209,8 +214,8 @@ func share(age time.Duration, over float64) float64 {
 	return 1 - math.Exp(-max(0, age.Seconds())/over)
 }
 
-// GPUs reads the GPUs: busy with the job, filling up while it loads, or cooling down since it went.
-func (j Job) GPUs(m *identity.Machine, now time.Time) []telemetry.GPU {
+// own reads the GPUs: busy with the job, filling up while it loads, or cooling down since it went.
+func (j Job) own(m *identity.Machine, now time.Time) []telemetry.GPU {
 	busy, idle := telemetry.Read(m, now), telemetry.Idle(m, now)
 	if j.first {
 		return busy
@@ -329,6 +334,21 @@ func Began(s *shell.Sys, src netip.Addr, c world.Container, tty bool, now time.T
 	for _, x := range tree(s.Deps.Machine, c, now) {
 		x.PPID = pids[x.PPID]
 		pids = append(pids, s.Procs.Add(x))
+	}
+	if !c.HostNet {
+		docker := 1
+		for _, x := range s.Procs.List() {
+			if world.Name(x) == "dockerd" {
+				docker = x.PID
+			}
+		}
+		at := cmp.Or(c.Address, Address(s.Deps.Machine, c.ID))
+		for _, n := range c.Ports {
+			for i, ip := range []string{"0.0.0.0", "::"} {
+				s.Procs.Add(shell.Process{PPID: docker, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1893456 - int64(i)*256, RSS: 4224 - int64(i)*128,
+					Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip %s -host-port %d -container-ip %s -container-port %d -use-listen-fd", ip, n[0], at, n[1])})
+			}
+		}
 	}
 	d := Outside(s.Deps)
 	full := false

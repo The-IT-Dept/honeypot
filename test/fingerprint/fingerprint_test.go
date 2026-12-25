@@ -52,20 +52,30 @@ import (
 //go:embed product.txt
 var productText string
 
+// names stands for the web server when it is asked by a name that another program answers to.
+const names = "http by name"
+
 // asks is what a scanner sends each service. A path is a GET request; anything else goes as it is, once the server has
 // said what it says by itself. A service that is not here is asked for "/".
 var asks = map[string][]string{
 	"http":  {"/", "/robots.txt", "/sitemap.xml", "/login", "/api/v1", "/swagger.json", "/wp-login.php", "/remote/login", "/owa/auth/logon.aspx", "/.env", "/server-status", "/wp-json/", "/phpinfo.php", "/nothing-here", "/favicon.ico"},
 	"https": {"/", "/robots.txt", "/remote/login", "/favicon.ico"},
+	names: {of("whm", "/"), of("whm", "/json-api/version"), of("cpanel", "/"), of("webmail", "/"), of("gitlab", "/users/sign_in"), of("gitlab", "/explore"), of("gitlab", "/no/such"), of("wiki", "/login.action"), of("wiki", "/none"), of("jira", "/login.jsp"), of("jira", "/none"),
+		of("sso", "/realms/master"), of("sso", "/realms/master/protocol/openid-connect/auth?client_id=account"), of("sso", "/admin/"), of("cloud", "/index.php/login"), of("cloud", "/status.php"), of("owncloud", "/index.php/login"), of("zabbix", "/"), of("zabbix", "/zabbix.php"),
+		of("phpmyadmin", "/"), of("adminer", "/"), of("vpn", "/"), of("vpn", "/dana-na/auth/url_default/welcome.cgi"), of("vpn", "/vpn/index.html"), of("vpn", "/global-protect/login.esp"),
+		of("whm", "/favicon.ico"), of("cpanel", "/favicon.ico"), of("webmail", "/favicon.ico"), of("gitlab", "/favicon.ico"), of("wiki", "/favicon.ico"), of("jira", "/favicon.ico"), of("sso", "/favicon.ico"), of("cloud", "/favicon.ico"), of("zabbix", "/favicon.ico"), of("phpmyadmin", "/favicon.ico"), of("adminer", "/favicon.ico"),
+		of("webmail", "/skins/elastic/styles/styles.min.css"), of("gitlab", "/assets/application.css"), of("adminer", "/?file=default.css")},
 
 	"ollama": {"/", "/api/tags", "/api/version", "/api/ps", post("/api/generate", `{"model":"{model}","prompt":"Say hello.","stream":false}`)}, "vllm": {"/v1/models", "/version", "/metrics", "/docs", post("/tokenize", `{"prompt":"hello world, 1234567 times over"}`), post("/v1/completions", `{"model":"{model}","prompt":"The sky","max_tokens":20}`)}, "triton": {"/v2", "/metrics"}, "chroma": {"/api/v2/version", "/api/v2/tenants/default_tenant/databases/default_database/collections"},
 	"mcp": {"/", "/sse", post("/", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)}, "litellm": {"/", "/v1/models", "/health/readiness", "GET /v1/models HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer sk-1\r\nConnection: close\r\n\r\n"}, "openwebui": {"/", "/api/config", "/api/version"}, "jupyter": {"/", "/login", "/api", "/api/contents", "/api/kernels"}, "ray": {"/", "/api/version", "/api/jobs/", "/nodes?view=summary"},
 	"comfyui": {"/", "/system_stats", "/queue", "/history"}, "langflow": {"/", "/api/v1/version", "/api/v1/flows/"}, "sdwebui": {"/", "/sdapi/v1/sd-models", "/config", post("/sdapi/v1/txt2img", `{"prompt":"a cat","steps":1,"seed":1}`)}, "gradio": {"/", "/config"}, "mlflow": {"/", "/api/2.0/mlflow/experiments/search?max_results=100", "/version"},
-	"n8n": {"/", "/rest/settings"}, "qdrant": {"/", "/collections"}, "dcgm-exporter": {"/", "/metrics"},
+	"n8n": {"/", "/rest/settings"}, "qdrant": {"/", "/collections"}, "flowise": {"/", "/api/v1/version", "/api/v1/settings", "/api/v1/chatflows"}, "anythingllm": {"/", "/api/setup-complete", "/api/system/multi-user-mode", "/api/utils/metrics", "/api/workspaces"}, "marimo": {"/", "/auth/login", "/health", "/api/version"},
+	"openclaw": {"/", "/__openclaw/control-ui-config.json"}, "mcp-inspector": {"/", "/health", "/config"}, "mcp-inspector-ui": {"/"}, "sglang": {"/v1/models", "/get_model_info", "/get_server_info", "/metrics"}, "lmdeploy": {"/", "/v1/models", "/openapi.json"}, "crawl4ai": {"/", "/playground/", "/health", "/openapi.json"}, "kestra": {"/ui/", "/api/v1/configs", "/api/v1/main/flows/search", "/api/v1/main/flows/x/configs"}, "dcgm-exporter": {"/", "/metrics"},
 
 	"docker": {"/version", "/info", "/containers/json", "/containers/json?all=1", "/images/json", "/networks", "/volumes"}, "registry": {"/v2/", "/v2/_catalog"}, "kube-apiserver": {"/version", "/api/v1/namespaces", "/api/v1/pods", "/api/v1/nodes", "/api/v1/secrets"},
 	"kubelet": {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
-	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
+	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "argo-workflows": {"/", "/api/v1/version", "/api/v1/info", "/api/v1/userinfo", "/api/v1/workflows/argo", "/api/v1/workflows/argo/x"},
+	"ingress-nginx": {"/", post("/", `{"kind":"AdmissionReview","apiVersion":"admission.k8s.io/v1","request":{"uid":"1","kind":{"group":"networking.k8s.io","version":"v1","kind":"Ingress"},"object":{"metadata":{"name":"x"}}}}`)}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
 	"kibana": {"/", "/api/status"}, "prometheus": {"/", "/api/v1/targets", "/api/v1/status/buildinfo", "/metrics"}, "grafana": {"/", "/login", "/api/health"},
 	"clickhouse": {"/", "/?query=SHOW%20DATABASES"}, "couchdb": {"/", "/_all_dbs"},
 
@@ -74,6 +84,11 @@ var asks = map[string][]string{
 	"whois": {"example.org\r\n"}, "minecraft": {"\x0f\x00\xff\xff\xff\xff\x0f\x04host\x63\xdd\x01\x01\x00"}, "vnc": {"RFB 003.008\n"}, "mysql": {""}, "rtsp": {"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n"}, "sip": {"OPTIONS sip:a@b SIP/2.0\r\nVia: SIP/2.0/TCP a;branch=z9hG4bKx\r\nFrom: <sip:a@b>;tag=1\r\nTo: <sip:a@b>\r\nCall-ID: 1\r\nCSeq: 1 OPTIONS\r\n\r\n"},
 	"mqtt": {"\x10\x0f\x00\x04MQTT\x04\x02\x00\x3c\x00\x03abc\x82\x06\x00\x01\x00\x01#\x00"}, "s7comm": {"\x03\x00\x00\x16\x11\xe0\x00\x00\x00\x01\x00\xc0\x01\x0a\xc1\x02\x01\x00\xc2\x02\x01\x02"}, "modbus": {"\x00\x01\x00\x00\x00\x05\x01\x2b\x0e\x01\x00"},
 	"bgp": {""}, "ldap": {"0\x25\x02\x01\x01c\x20\x04\x00\x0a\x01\x00\x0a\x01\x00\x02\x01\x00\x02\x01\x00\x01\x01\x00\x87\x0bobjectClass0\x00"}, "adb": {"CNXN\x00\x00\x00\x01\x00\x10\x00\x00\x07\x00\x00\x00\x32\x02\x00\x00\xbc\xb1\xa7\xb1host::\x00"},
+}
+
+// of asks a web server for a path by a name, which chooses what answers.
+func of(name, path string) string {
+	return "GET " + path + " HTTP/1.1\r\nHost: " + name + ".example.com\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
 }
 
 // post is a request with a body. {model} in it is the first model that the server lists.
@@ -143,7 +158,7 @@ func TestInstallsShareNothing(t *testing.T) {
 	shared := map[string][]string{}
 	var wg sync.WaitGroup
 	busy := make(chan struct{}, 8)
-	for _, name := range svc.Names() {
+	for _, name := range append(svc.Names(), names) {
 		wg.Go(func() {
 			busy <- struct{}{}
 			defer func() { <-busy }()
@@ -197,6 +212,7 @@ func said(t *testing.T, name string, d svc.Deps) map[string]bool {
 // serve starts a service until the test ends, for some answers never do. A datagram's answer is no longer than its
 // question, so there is little to keep of those, and no address.
 func serve(t *testing.T, name string, d svc.Deps) (addr string) {
+	name = strings.TrimSuffix(name, " by name")
 	f, _ := svc.Lookup(name)
 	x, err := f(d)
 	if err != nil {
@@ -226,7 +242,7 @@ func ask(t *testing.T, name, addr, q string, out map[string]bool) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	if strings.HasPrefix(q, "/") {
-		if name == "https" || name == "kube-apiserver" || name == "kubelet" {
+		if name == "https" || name == "kube-apiserver" || name == "kubelet" || name == "ingress-nginx" {
 			x := tls.Client(c, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // our own server
 			if x.HandshakeContext(context.Background()) != nil {
 				return

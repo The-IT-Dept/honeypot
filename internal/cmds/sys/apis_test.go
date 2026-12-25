@@ -21,8 +21,8 @@ func TestTheTrainingsPrograms(t *testing.T) {
 
 	b.has("HF_TOKEN=hf_x hf auth whoami", "Error: Invalid user token. The token from HF_TOKEN")
 	b.has("hf download a/b --local-dir /tmp/x", "Error: Model 'a/b' not found.")
-	b.has("aws sts get-caller-identity", "aws: [ERROR]: Could not connect to the endpoint URL: \"https://sts."+b.d.Machine.Region()+".amazonaws.com/\"")
-	b.has("aws s3 ls s3://some/x", "https://some.s3.", "list-type=2&prefix=x&")
+	b.has("aws s3 ls s3://some/x", "An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied")
+	b.has("aws --endpoint-url http://192.0.2.9:9000 s3 ls", "endpoint URL: \"http://192.0.2.9:9000/\"")
 	b.has("AWS_ACCESS_KEY_ID=AKIDEXAMPLE1234 AWS_SECRET_ACCESS_KEY=abcdefgh aws configure list", "access_key : ****************1234     : env")
 	b.has("printf 'AKIAX\\nsecret\\n\\n\\n' | aws configure; cat ~/.aws/credentials", "AWS Access Key ID [****************", "aws_access_key_id = AKIAX", "aws_secret_access_key = secret")
 	b.has("wandb login 0123456789012345678901234567890123456789; cat ~/.netrc", "Appending key for api.wandb.ai", "password 0123456789012345678901234567890123456789")
@@ -31,7 +31,7 @@ func TestTheTrainingsPrograms(t *testing.T) {
 	for _, e := range append(b.events(Connect), b.events(event.Download)...) {
 		got += e.Host + e.URL + " "
 	}
-	for _, want := range []string{"huggingface.co", "https://huggingface.co/a/b", "sts.", "api.wandb.ai"} {
+	for _, want := range []string{"huggingface.co", "https://huggingface.co/a/b", "s3.", "api.wandb.ai"} {
 		if want != "api.wandb.ai" && !strings.Contains(got, want) {
 			t.Errorf("not recorded: %s in %s", want, got)
 		}

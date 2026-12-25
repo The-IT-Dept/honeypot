@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -43,9 +44,14 @@ type request struct {
 	whole        time.Duration // give up altogether
 	lines        []string      // the header
 	insecure     bool          // any certificate will do
+	cafile       string        // where the authorities are that the client was given
+	roots        []byte        // what is in it
+	pair         []byte        // its own certificate and key
 	via          *url.URL      // the proxy
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 	again        bool          // the same once more, after no answer
+	sending
+	tick func(done, all int64, took time.Duration) // told how far that is; may be nil
 }
 
 // netErr is how a transfer failed before there was an answer.
@@ -100,7 +106,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		if err != nil {
 			return a, refused, 0
 		}
-		a, e = ask(ctx, p, c, r)
+		a, e = ask(ctx, p, c, r.here())
 		return a, e, 0
 	}
 	outcome, sum, size := "answered here", "", int64(0)
@@ -116,6 +122,22 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
 	}
+	if x, ok := k8sRelease(p, r.u); ok {
+		size = int64(x.came())
+		pause(ctx, p, 400*time.Millisecond)
+		if r.method == http.MethodHead {
+			x.body, x.program = nil, nil
+		}
+		return x, fine, 0
+	}
+	account, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body))
+	if account {
+		if a, e = atAccount(ctx, p, r); e == fine {
+			size = int64(len(a.body))
+			return a, e, 0
+		}
+		e = fine
+	}
 	addr, ok := found(ctx, p, r)
 	if _, up := socketAt(p, netip.IPv6Loopback(), r.port, false); up && r.six && strings.EqualFold(r.host, "localhost") {
 		addr = netip.IPv6Loopback()
@@ -129,7 +151,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	if addr.String() == "169.254.169.254" {
 		tag(p, "cloud-metadata")
 		if p.Deps.Machine.Story.AllBait() {
-			return metadata(p, r.method, r.u), fine, 0
+			q := &http.Request{Method: r.method, URL: r.u, Host: r.host, Header: headerOf(r.lines)}
+			a, _ := accounts.Metadata(p.Deps.Machine, p.Now(), r.host, q)
+			return pageReply(pageOf(a), r.method), fine, 0
 		}
 	}
 	at, port := addr, r.port
@@ -141,9 +165,13 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 	}
 	start := p.Now()
-	if locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
+	if fetch && locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
 		if a, sum, outcome = fromOutside(ctx, p, r.method, r.u); a.code != 0 {
 			size = int64(len(a.body))
+			if len(r.files) > 0 && r.method != http.MethodGet {
+				sendOff(ctx, p, r)
+				a = thanks(r.method, a)
+			}
 			return a, fine, p.Now().Sub(start)
 		}
 	}
@@ -170,7 +198,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			if locate(p, at) == outside {
 				outcome = "answered here"
 			}
-			a, e = ask(ctx, p, c, r)
+			a, e = ask(ctx, p, c, r.here())
 			took = p.Now().Sub(start)
 		} else {
 			outcome = "refused"
@@ -221,13 +249,43 @@ func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) 
 // it, where that is allowed: the download would come next anyway.
 func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	a, err := resolve(p, r.host)
-	if errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
+	if _, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
 		back := shell.Idle(ctx)
 		_, _, _ = p.Deps.Fetch.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
 		back()
 		a, err = resolve(p, r.host)
 	}
 	return a.First(), err == nil
+}
+
+// saveAll is save for an answer of which only the start was kept, or came: the file is as long as the server said it is,
+// in the second case after about the time that so much takes.
+func (a reply) saveAll(ctx context.Context, p *shell.Proc, file string, b []byte) error {
+	switch {
+	case a.huge > 0:
+		return keepSized(p, file, b, int64(len(b)-len(a.body))+a.huge)
+	case a.rest == 0:
+		return a.keep(p, file, b)
+	}
+	pause(ctx, p, min(time.Duration(float64(a.rest)/1.1e8*float64(time.Second)), 9*time.Second))
+	return keepSized(p, file, b, int64(len(b)+a.rest))
+}
+
+// more prints what comes after the body that was kept.
+func (a reply) more(ctx context.Context, p *shell.Proc) bool {
+	if a.huge == 0 {
+		return true
+	}
+	f := vfs.Sized(a.body, a.huge)
+	b := make([]byte, 64<<10)
+	for off := int64(len(a.body)); off < a.huge && ctx.Err() == nil; {
+		n, _ := f.ReadAt(b, off)
+		if _, err := p.Stdout.Write(b[:n]); err != nil {
+			return false
+		}
+		off += int64(n)
+	}
+	return ctx.Err() == nil
 }
 
 // save writes a download where the client was told to.
@@ -350,7 +408,7 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	if u.Path == "" {
 		u.Path = "/"
 	}
-	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("U", "Wget/1.21.4"), 1024), file: out, body: clip(o.get("post-data", o.get("body-data", "")), maxPost), connect: secs("T"), whole: secs("read-timeout"), insecure: o.has("no-check-certificate")}
+	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("U", "Wget/1.21.4"), 1024), file: out, body: clip(o.get("post-data", o.get("body-data", "")), maxPost), connect: secs("T"), whole: secs("read-timeout"), insecure: o.has("no-check-certificate"), roots: pemFile(p, o.get("ca-certificate", "")), pair: append(pemFile(p, o.get("certificate", "")), pemFile(p, o.get("private-key", ""))...)}
 	if c := secs("connect-timeout"); c > 0 {
 		r.connect = c
 	}
@@ -362,12 +420,12 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	}
 	r.method = clip(strings.ToUpper(strings.Join(strings.Fields(o.get("method", r.method)), "")), 32)
 	if f := cmp.Or(o.get("post-file", ""), o.get("body-file", "")); f != "" {
-		b, err := p.FS.ReadFile(p.Path(f))
+		b, err := r.attach(p, f)
 		if err != nil {
 			note("BODY data file ‘%s’ missing: %s\n", clip(f, 4096), vfs.Errno(err))
 			return 3
 		}
-		r.body = string(b[:min(len(b), maxPost)])
+		r.body = b
 	}
 	if o.has("spider") && !brief {
 		note("Spider mode enabled. Check if remote file exists.\n")
@@ -493,7 +551,7 @@ again:
 		_, port, _ = parseURL(next.String())
 		u, r.u, r.host, r.port, r.raw = next, next, next.Hostname(), port, clip(next.String(), 8192)
 		if r.method == "POST" && a.code < 307 {
-			r.method, r.body = "GET", ""
+			r.method, r.body, r.sending = "GET", "", sending{}
 		}
 		goto again
 	}
@@ -535,14 +593,14 @@ again:
 		if !brief {
 			note("Saving to: ‘STDOUT’\n%s", pick(p.IsTTY(2), "\n", ""))
 		}
-		if !put(p, string(a.body)) {
+		if !put(p, string(a.body)) || !a.more(ctx, p) {
 			return 3
 		}
 	} else {
 		if d := o.get("P", ""); d != "" {
 			_ = p.FS.MkdirAll(p.Path(d), 0o755)
 		}
-		if err := save(p, out, a.body); err != nil {
+		if err := a.saveAll(ctx, p, out, a.body); err != nil {
 			note("%s: %s\n\nCannot write to ‘%[1]s’ (%[2]s).\n", out, vfs.Errno(err))
 			return 3
 		}
@@ -552,7 +610,10 @@ again:
 	}
 	name := pick(stdout, "-", out)
 	took, tick := 0.02, "0.02s"
-	if a.at.IsValid() { // it came from this machine
+	if a.rest > 0 {
+		took = float64(n) / 1.1e8
+		tick = pick(took < 60, fmt.Sprintf("%.2gs", took), fmt.Sprintf("%dm %ds", int(took)/60, int(took)%60))
+	} else if a.at.IsValid() { // it came from this machine
 		took, tick = 0.0000011+float64(n)/2.1e9, "0s"
 	}
 	rate := wgetRate(float64(n) / took)
@@ -606,7 +667,7 @@ func wgetHeader(o *opts, r request, login string) []string {
 		l = slices.Insert(l, len(l)-1, "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte(clip(login, 4096))))
 	}
 	if r.body != "" || r.method == "POST" {
-		l = append(l, "Content-Type: application/x-www-form-urlencoded", "Content-Length: "+strconv.Itoa(len(r.body)))
+		l = append(l, "Content-Type: application/x-www-form-urlencoded", "Content-Length: "+strconv.Itoa(r.length()))
 	}
 	for _, h := range o.all("header") {
 		k, _, ok := strings.Cut(clip(h, 8192), ":")

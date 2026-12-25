@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"context"
@@ -41,6 +42,7 @@ type browser struct {
 	s    svc.Service
 	port uint16
 	host string
+	from string // where it comes from, if not from the usual place
 }
 
 func machine(seed string, all bool) *identity.Machine {
@@ -52,7 +54,7 @@ func openAs(t testing.TB, m *identity.Machine, port uint16) *browser {
 	d, _, stop := testkit.Deps()
 	t.Cleanup(stop)
 	d.Machine, d.Homes = m, vfs.NewHomes(world.Build(m, testkit.Now), 16)
-	return &browser{t, d, New(d, false), port, "gpu.example.test"}
+	return &browser{t, d, New(d, false), port, "gpu.example.test", ""}
 }
 
 // open is a server with everything there is.
@@ -100,7 +102,7 @@ func (b *browser) raw(in string) *reply {
 	bus := event.NewBus("test", log)
 	c, server := net.Pipe()
 	_ = c.SetDeadline(time.Now().Add(25 * time.Second)) // more than a command gets
-	sess := svc.NewSession(bus, "http", netip.MustParseAddrPort("198.51.100.7:40000"), b.port)
+	sess := svc.NewSession(bus, "http", netip.MustParseAddrPort(cmp.Or(b.from, "198.51.100.7:40000")), b.port)
 	conn := svc.NewConn(server, sess, svc.DefaultLimits)
 	done := make(chan struct{})
 	go func() {
@@ -251,7 +253,7 @@ func TestBaitAgrees(t *testing.T) {
 		case p == "/robots.txt" || p == "/.aws/config" || p == "/.DS_Store", strings.HasPrefix(p, "/.git/"), !strings.Contains(string(f.body), k.DBPassword) && !strings.Contains(string(f.body), k.AWSSecret):
 			continue
 		}
-		if bytes.Equal(f.body, other[p].body) {
+		if o := other[p]; o != nil && bytes.Equal(f.body, o.body) { // Subversion's copies are named by what is in them
 			t.Errorf("%s is the same for another seed", p)
 		}
 	}
@@ -310,6 +312,24 @@ func TestGit(t *testing.T) {
 	}
 	if commits < 2 || files["public/index.php"] == "" || !strings.Contains(files[".env"], secretsOf(b.d.Machine).DBPassword) {
 		t.Errorf("%d commits, files %v", commits, sorted(files))
+	}
+	// A clone by plain HTTP begins with these two, and what is put aside is found too.
+	b.check(b.get("/.git/objects/info/packs"), 200)
+	refs := b.check(b.get("/.git/info/refs"), 200, "refs/heads/main", "refs/stash", "refs/tags/v", "refs/remotes/origin/main").body
+	for l := range strings.Lines(refs) {
+		id, name, _ := strings.Cut(strings.TrimSpace(l), "\t")
+		kind, body := read(id)
+		if kind != "commit" {
+			t.Errorf("%s is a %s", name, kind)
+		}
+		if clear(files); name == "refs/stash" {
+			if walk(body[5:45], ""); !strings.Contains(files["config/deploy.yml"], secretsOf(b.d.Machine).Registry) {
+				t.Errorf("put aside: %v", files)
+			}
+		}
+	}
+	for _, p := range []string{"packed-refs", "ORIG_HEAD", "FETCH_HEAD", "logs/refs/stash"} {
+		b.check(b.get("/.git/"+p), 200)
 	}
 }
 
@@ -387,11 +407,12 @@ func TestLabels(t *testing.T) {
 
 func TestHosts(t *testing.T) {
 	b := open(t)
-	for host, to := range map[string]string{"jenkins.example.test": "/jenkins/", "vpn.example.test:80": "/remote/login", "mail.example.org": "/owa/", "db.example.test": "/phpmyadmin/"} {
+	for host, to := range map[string]string{"fortigate.example.test:80": "/remote/login", "owa.example.test": "/owa/"} {
 		b.check(b.get("/", "Host", host), 302, "Location: "+to)
 	}
+	b.check(b.get("/login", "Host", "jenkins.example.test"), 200, "X-Jenkins: ", "Sign in")
 	for _, host := range []string{"203.0.113.10", "[2001:db8::1]", "anything.at.all.example.test", "", "a\"b"} {
-		if r := b.get("/", "Host", host); r.StatusCode != http.StatusOK && r.StatusCode != http.StatusBadRequest {
+		if r := b.get("/", "Host", host); r.StatusCode > http.StatusBadRequest { // a made-up name may be a program that sends to its login
 			t.Errorf("host %q: %d", host, r.StatusCode)
 		}
 	}
@@ -414,7 +435,7 @@ func TestTLSAndChallenge(t *testing.T) {
 	d, _, stop := testkit.Deps()
 	defer stop()
 	d.TLS = &acme{certs.SelfSigned{Default: d.Machine.FQDN()}}
-	b := &browser{t, d, New(d, false), 80, "gpu.example.test"}
+	b := &browser{t, d, New(d, false), 80, "gpu.example.test", ""}
 	if r := b.check(b.get("/.well-known/acme-challenge/token", "Host", "new.example.test"), 200); r.body != "token.thumbprint" {
 		t.Errorf("challenge: %q", r.body)
 	}

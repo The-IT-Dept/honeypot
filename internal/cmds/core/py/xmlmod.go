@@ -130,7 +130,7 @@ func (p *xmlParser) expand(t *Thread, s string, at int, attr bool, inside []stri
 			j := strings.IndexByte(s[i:], ';')
 			n := 0
 			if strings.HasPrefix(s[i:], "&#") {
-				for n = 2; i+n < len(s) && (s[i+n] == 'x' && n == 2 || digitOf(rune(s[i+n])) < 16); n++ {
+				for n = 2; i+n < len(s) && (s[i+n] == 'x' && n == 2 || strings.IndexByte("0123456789abcdefABCDEF", s[i+n]) >= 0); n++ {
 				}
 			} else {
 				n = 1 + xmlName(s[i+1:])

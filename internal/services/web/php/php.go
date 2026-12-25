@@ -46,6 +46,7 @@ type Env struct {
 	Hold                      *budget.Hold
 	Run                       func(line string) (out string, status int) // a command
 	Wrote                     func(path string, data []byte)             // is told of a file written
+	Moved                     func(dir string)                           // is told where commands run from now on
 	Dialled                   func(target string)                        // is told of a connection that was asked for
 	Info                      func() string                              // the page of phpinfo
 	Disk                      func() (total, free float64)

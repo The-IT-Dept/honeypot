@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -50,6 +51,9 @@ func texts(m *identity.Machine, now time.Time) (out []string) {
 			return
 		}
 		out = append(out, hash(b))
+		if path.Base(p) == "tokenizer.json" { // common words and pieces of them, which are no sign of us
+			return
+		}
 		if len(b) > most || bytes.IndexByte(b, 0) >= 0 {
 			return
 		}

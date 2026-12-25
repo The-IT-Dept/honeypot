@@ -464,8 +464,8 @@ func (j batchJob) file(name string) string {
 	return name
 }
 
-// ended notes the end of a job.
-func ended(o *vfs.Overlay, id, code int, now time.Time) {
+// jobEnded notes the end of a job.
+func jobEnded(o *vfs.Overlay, id, code int, now time.Time) {
 	slurmRecord(o, func(r *slurmed) {
 		for i := range r.Jobs {
 			if x := &r.Jobs[i]; x.ID == id && x.End == 0 {
@@ -550,7 +550,7 @@ func batch(ctx context.Context, p *shell.Proc, of *vfs.Overlay, sess *svc.Sessio
 	if box.Busy(sh.Sys().Procs.List(), begun) {
 		return
 	}
-	ended(of, j.ID, code, time.Now())
+	jobEnded(of, j.ID, code, time.Now())
 }
 
 // spooled is a job's output, which is there on the node and where the job was submitted.
@@ -617,7 +617,7 @@ func srun(ctx context.Context, p *shell.Proc) int {
 				}
 			}
 			if ctx.Err() != nil {
-				ended(files, j.ID, 1, p.Now())
+				jobEnded(files, j.ID, 1, p.Now())
 				return 130
 			}
 			slurmRecord(files, func(r *slurmed) {
@@ -630,7 +630,7 @@ func srun(ctx context.Context, p *shell.Proc) int {
 			warn(p, "%s: job %d has been allocated resources", tool, j.ID)
 		}
 		code := 1
-		defer func() { ended(files, j.ID, code, time.Now()) }()
+		defer func() { jobEnded(files, j.ID, code, time.Now()) }()
 		if !pause(ctx, p, 300*time.Millisecond) {
 			return 130
 		}

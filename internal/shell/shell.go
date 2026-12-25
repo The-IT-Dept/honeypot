@@ -53,7 +53,7 @@ func (s *Sys) umask() uint32 { return s.mask ^ 0o22 }
 func (s *Sys) forProcess(p *process, umask uint32) *Sys {
 	ufs := *s.FS
 	if p != nil {
-		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine}
+		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine, sys: s}
 	}
 	c := &Sys{Deps: s.Deps, Sess: s.Sess, User: s.User, FS: &ufs, Start: s.Start, TTY: s.TTY, Now: s.Now, Procs: s.Procs,
 		parent: s.first(), visit: s.visit, mask: umask ^ 0o22}
@@ -98,6 +98,9 @@ type Proc struct {
 	Environ func() []string
 	// Sh is the shell running it, for commands that run others (sh, xargs, sudo). It is nil in some unit tests.
 	Sh *Shell
+
+	// Unit is that of systemd's whose program it is: see Serve.
+	Unit string
 
 	// Entry is set for what docker run and docker exec start: its parent is none that the container could see.
 	Entry Entrance
@@ -188,7 +191,9 @@ type Process struct {
 	VSZ, RSS  int64 // KiB
 	Time      time.Duration
 	Args      string // the command line
+	Exe, Dir  string // what file a program is that nobody here runs, and where it was started
 	Comm      string // its name, if it told one: world.Name has it for all
+	CUDA      string // CUDA_VISIBLE_DEVICES when it started
 }
 
 // Procs is the process table one login sees: the machine's own, and what the attacker started.
@@ -202,6 +207,7 @@ type Procs struct {
 	small       bool     // a persona with few process numbers
 	fresh       bool     // a PID namespace, whose numbers begin at 1 and move only with its own processes
 	first       *Process // what stood for process 1 while a command of the shell's is that
+	grips       map[gripper]grips
 }
 
 // NewProcs returns a table holding list.
@@ -250,6 +256,9 @@ var Built = func([]byte) Command { return nil }
 // through the FS it was given. The package that records what lets an attacker back in sets it.
 var OnWrite func(s *Sys, path string)
 
+// OnRun, if set, is told of each line before it is run.
+var OnRun func(s *Sys, line string)
+
 // OnFile, if set, is told of each file with content that the visitor made, once they are done with it: when a line has
 // passed without a change to it, when it is given a mode or another name, just before it goes, and at the end of the
 // session. The package that records what attackers bring sets it.
@@ -270,12 +279,15 @@ func (s *Sys) watched(f *vfs.FS) {
 		f.By, f.OnLost = s.Sess, func(w vfs.Written) { OnFile(s, w) }
 	}
 	if OnWrite != nil {
-		f.OnWrite = func(p string, _ *vfs.Node) { OnWrite(s, p) }
+		f.OnWrite = func(p string, _ *vfs.Node) { s.wrote(p) }
 	}
 }
 
 // wrote is for a file that was written through quiet.
 func (s *Sys) wrote(path string) {
+	if Tuned != nil && (strings.HasPrefix(path, "/proc/sys/") || strings.HasPrefix(path, "/sys/")) {
+		Tuned(s, path)
+	}
 	if OnWrite != nil {
 		OnWrite(s, path)
 	}
@@ -344,8 +356,12 @@ type Options struct {
 	Sess *svc.Session
 	User string // any name works; root and the accounts in /etc/passwd get their own homes
 	Env  map[string]string
+	Dir  string   // where it begins, in place of the user's home
 	Bare []string // the whole environment of a command in a container, where a login's has more
 	Init bool     // what is run is process 1, in place of the one that stood for it
+	// Ungreeted is a terminal that a program opened, not sshd or login, which print the message of the day. Plain is one
+	// whose shell the program did not even ask to be a login shell.
+	Ungreeted, Plain bool
 	// TTY makes it a terminal session of Cols by Rows; otherwise it is an exec request.
 	TTY        bool
 	Line       string // the name of the terminal; empty for pts/0
@@ -356,11 +372,21 @@ type Options struct {
 	// Stays is set below sshd and its like: Run and Interactive return when ctx ends, since the client has gone, and what
 	// they ran goes on without it. See stay.go. What is put in the background always does.
 	Stays bool
+	// Paced says that Stdout is a connection, which has a pace of its own: how much goes there has no other limit, since
+	// it is held nowhere.
+	Paced bool
 	// Life ends everything that the login starts, as the end of a container does. Without one, what a container's shell
 	// starts ends with ctx, and on the machine only its own limits end it.
 	Life context.Context
 	// Remote is the peer as "ip port ip port", for SSH_CONNECTION; empty for none.
 	Remote string
+	// OnStart, when set, is called once the shell is in the process table and has not run anything.
+	OnStart func()
+	// PID is that of sshd's process for it, as the logs have it; 0 for whichever is next.
+	PID int
+	// Last is when the user was here before and from where, as the logs have it: "Wed Dec 23 04:41:07 2026 from
+	// 198.51.100.7". Empty for what the shell remembers.
+	Last string
 	// OnCommand, when set, sees the record of each command line just before it is logged. It may change the event (a
 	// different Data field, a tag) or return false to leave the logging to the service. It is called on the goroutine
 	// that ran the line, once for a line, after the line has finished, and also for lines cut short by a disconnect.

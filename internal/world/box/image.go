@@ -21,7 +21,11 @@ import (
 
 // kindOf is what an image has: the files of its base, more programs, what it runs and where. program is for one that
 // nobody here has heard of: the name of the program that it is taken to start.
-type kindOf struct{ base, more, run, dir, program string }
+type kindOf struct {
+	base, more, run, dir, program string
+	wheels                        string // what pip put there
+	once                          bool   // it does its work and ends
+}
 
 // images says what the well-known ones have, by the last part of their names.
 var images = map[string]kindOf{
@@ -30,9 +34,13 @@ var images = map[string]kindOf{
 	"nginx": {base: "debian", more: "nginx curl", run: "nginx: master process nginx -g daemon off;"}, "httpd": {base: "debian", more: "apachectl", run: "httpd -DFOREGROUND", dir: "/usr/local/apache2"}, "redis": {base: "debian", more: "redis-server redis-cli", run: "redis-server *:6379", dir: "/data"},
 	"postgres": {base: "debian", more: "psql pg_dump", run: "postgres"}, "mysql": {base: "debian", more: "mysql mysqldump", run: "mysqld"}, "python": {base: "debian", more: "python3 python pip pip3 curl wget git gcc make openssl ssh", run: "python3"},
 	"node": {base: "debian", more: "node npm npx yarn python3 curl wget git gcc make openssl ssh", run: "node"}, "golang": {base: "debian", more: "go gofmt curl wget git gcc make openssl", run: "bash", dir: "/go"}, "php": {base: "debian", more: "php curl", run: "php -a"},
-	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter torchrun nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace"},
+	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace", wheels: "huggingface_hub numpy ray safetensors torch tqdm transformers vllm"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace", wheels: "numpy torch tqdm"},
+	"ray": {base: "ubuntu", more: "python3 python pip pip3 curl wget git gcc g++ make vim openssl ssh", run: "bash", dir: "/home/ray", wheels: "numpy ray"}, "tensorflow": {base: "ubuntu", more: "python3 python pip pip3 curl", run: "/bin/bash", wheels: "numpy tensorflow"},
+	"gpu-burn": {base: "ubuntu", more: "gpu_burn", run: "./gpu_burn 60", dir: "/app", program: "./gpu_burn", once: true}, "nvbandwidth": {base: "ubuntu", more: "nvbandwidth", run: "nvbandwidth", once: true},
+	"cuda-sample:devicequery": {base: "ubuntu", more: "deviceQuery", run: "deviceQuery", once: true}, "cuda-sample:nbody": {base: "ubuntu", more: "nbody", run: "nbody", once: true}, "cuda-sample:vectoradd": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true}, "cuda-vector-add": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true},
 	"cuda": {base: "ubuntu", more: "nvidia-smi", run: "/bin/bash"}, "k8s-device-plugin": {base: "ubuntu", more: "nvidia-smi", run: "/usr/bin/nvidia-device-plugin"}, "kube-proxy": {base: "debian", more: "iptables iptables-save", run: "/usr/local/bin/kube-proxy"}, "ollama": {base: "ubuntu", more: "ollama", run: "/bin/ollama serve"},
 	"centos": {base: "rpm", run: "/bin/bash"}, "rockylinux": {base: "rpm", run: "/bin/bash"}, "almalinux": {base: "rpm", run: "/bin/bash"}, "fedora": {base: "rpm", run: "/bin/bash"}, "amazonlinux": {base: "rpm", run: "/bin/bash"}, "oraclelinux": {base: "rpm", run: "/bin/bash"},
+	"controller": {base: "alpine", more: "bash curl nginx openssl", run: "/nginx-ingress-controller", dir: "/etc/nginx"}, "argocli": {base: "none", run: "argo"}, "workflow-controller": {base: "none", run: "workflow-controller"},
 	"dcgm-exporter": {base: "none", run: "/usr/bin/dcgm-exporter"}, "coredns": {base: "none", run: "/coredns"}, "etcd": {base: "none", run: "etcd"}, "kube-apiserver": {base: "none", run: "kube-apiserver"}, "kube-scheduler": {base: "none", run: "kube-scheduler"},
 	"kube-controller-manager": {base: "none", run: "kube-controller-manager"}, "pause": {base: "none", run: "/pause"}, "hello-world": {base: "none", run: "/hello"},
 }
@@ -70,6 +78,10 @@ func kind(image string) (name, tag string, k kindOf) {
 	repo, tag := SplitImage(image)
 	name = path.Base(repo)
 	k, ok := images[name]
+	if !ok && name == "cuda-sample" { // whose tags are different programs
+		what, _, _ := strings.Cut(strings.ToLower(tag), "-")
+		k, ok = images[name+":"+what]
+	}
 	if ok && k.base == "none" && !official.MatchString(repo) {
 		ok = false
 	}
@@ -103,8 +115,14 @@ var programs = sync.OnceValue(shell.Programs)
 
 var notName = regexp.MustCompile(`[^\w.-]`)
 
+// Bare reports whether an image has nothing but its own program, not even a shell.
+func Bare(image string) bool { _, _, k := kind(image); return k.base == "none" }
+
 // Command is what an image runs when it is told nothing.
 func Command(image string) string { _, _, k := kind(image); return k.run }
+
+// Ends reports whether an image does its work and ends, when it is told nothing.
+func Ends(image string) bool { _, _, k := kind(image); return k.once }
 
 // entries are the programs that some images begin every command with, and wrappers the scripts that some start it from:
 // Docker shows the script, and what it started is all that is left to see inside.
@@ -158,12 +176,30 @@ func Front(image string, args []string) []string {
 	return append(w[:1:1], args...)
 }
 
+// lastNginx are the last releases of nginx's older branches, which is what their tags have.
+var lastNginx = map[string]string{"1.20": "2", "1.21": "6", "1.22": "1", "1.23": "4", "1.24": "0", "1.25": "5", "1.26": "3", "1.27": "5", "1.28": "0", "1.29": "4"}
+
+// nginxOf is the version of nginx in the image of that tag.
+func nginxOf(tag string) string {
+	v, _, _ := strings.Cut(tag, "-")
+	if p := lastNginx[v]; p != "" {
+		return v + "." + p
+	}
+	if f := strings.Split(v, "."); len(f) == 3 && lastNginx[f[0]+"."+f[1]] != "" && len(f[2]) < 3 && strings.Trim(f[2], "0123456789") == "" && f[2] != "" {
+		return v
+	}
+	return "1.31.11"
+}
+
 // Setting is an image's configuration but for what it runs: its environment, which Docker adds to what a container is
 // given, the ports it names, its directory and its user.
 func Setting(image string) (env []string, ports []string, dir, user string) {
 	name, tag, _ := kind(image)
 	c := configs[name]
 	env = slices.Clone(c.env)
+	if name == "nginx" {
+		env[0] = "NGINX_VERSION=" + nginxOf(tag)
+	}
 	if len(env) == 0 || !strings.HasPrefix(env[0], "PATH=") {
 		env = append([]string{"PATH=" + usualPath}, env...)
 	}
@@ -269,7 +305,7 @@ func Foreign(image string, args []string) bool {
 		return false
 	}
 	_, _, k := kind(image)
-	if k.program == "" || slices.ContainsFunc(args[1:], func(s string) bool {
+	if k.program == "" || k.once || slices.ContainsFunc(args[1:], func(s string) bool {
 		return s == "--version" || s == "-V" || s == "--help" || s == "-h"
 	}) {
 		return false
@@ -285,7 +321,7 @@ var called = regexp.MustCompile(`(?:^|[;&|(]\s*|\b(?:exec|nohup|then|do)\s+)(/[\
 
 // foreign lists the paths at which an image that nobody here has heard of must have programs for args to work.
 func foreign(k kindOf, args []string) (l []string) {
-	if k.program == "" {
+	if k.program == "" || k.once {
 		return nil
 	}
 	l = append(l, "/usr/local/bin/"+k.program)
@@ -352,6 +388,14 @@ func (b *Box) Runs(ctx context.Context, args []string, write func(string) bool) 
 	}
 }
 
+// PoolOf is the server that a miner's command line names, if it does.
+func PoolOf(line string) string {
+	if x := pools.FindStringSubmatch(line); x != nil {
+		return x[1]
+	}
+	return ""
+}
+
 var pools = regexp.MustCompile(`(?:-o|--url)[ =](?:\w+=)?(?:\w+(?:\+\w+)?://)?([\w.-]{1,200}:\d{1,5})\b`)
 
 func after(ctx context.Context, d time.Duration) bool {
@@ -379,7 +423,7 @@ func (b *Box) greeting() string {
 	case name == "nginx" && strings.HasPrefix(args, "nginx"):
 		var s strings.Builder
 		s.WriteString("/docker-entrypoint.sh: /docker-entrypoint.d/ is not empty, will attempt to perform configuration\n/docker-entrypoint.sh: Looking for shell scripts in /docker-entrypoint.d/\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh\n10-listen-on-ipv6-by-default.sh: info: Getting the checksum of /etc/nginx/conf.d/default.conf\n10-listen-on-ipv6-by-default.sh: info: Enabled listen on IPv6 in /etc/nginx/conf.d/default.conf\n/docker-entrypoint.sh: Sourcing /docker-entrypoint.d/15-local-resolvers.envsh\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/20-envsubst-on-templates.sh\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/30-tune-worker-processes.sh\n/docker-entrypoint.sh: Configuration complete; ready for start up\n")
-		lines := []string{"using the \"epoll\" event method", "nginx/1.31.11", pick(strings.Contains(tag, "alpine"), "built by gcc 15.2.0 (Alpine 15.2.0) ", "built by gcc 14.2.0 (Debian 14.2.0-19) "), "OS: Linux " + kernel, "getrlimit(RLIMIT_NOFILE): 1048576:1048576", "start worker processes"}
+		lines := []string{"using the \"epoll\" event method", "nginx/" + nginxOf(tag), pick(strings.Contains(tag, "alpine"), "built by gcc 15.2.0 (Alpine 15.2.0) ", "built by gcc 14.2.0 (Debian 14.2.0-19) "), "OS: Linux " + kernel, "getrlimit(RLIMIT_NOFILE): 1048576:1048576", "start worker processes"}
 		for i := range b.out.Machine.CPUs {
 			lines = append(lines, fmt.Sprintf("start worker process %d", 28+i))
 		}

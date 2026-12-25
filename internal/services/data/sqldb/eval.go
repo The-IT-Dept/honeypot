@@ -55,11 +55,14 @@ func (e *Error) Error() string { return e.Msg }
 // Result is what one statement gives back. Cols is nil when it has no result set.
 type Result struct {
 	Cols     []Column
+	Meta     []Meta // as many as Cols, from MySQL
 	Rows     [][]Value
 	Tag      string // PostgreSQL's command tag
 	Affected int
-	LastID   int64 // MySQL's insert id
+	LastID   int64  // MySQL's insert id
+	SQL      string // the statement, for a program that shows it beside this
 	Notices  []string
+	Warnings int // MySQL's
 	Err      *Error
 	Copy     *Copy
 }
@@ -84,6 +87,8 @@ type Session struct {
 	ID      int    // the connection's number
 	Version string
 	Args    []Value           // for $1 and ?
+	Halt    bool              // the client told the server to end
+	Again   bool              // with RESTART, so that it is not systemd's idea to have it back
 	Facts   map[string]string // status variables that only the server around it knows
 
 	ctx     context.Context
@@ -113,7 +118,11 @@ type Session struct {
 	changed int          // by the last statement, or -1
 	open    []descriptor // of large objects
 	stored  map[string]string
-	clause  string // the part of the statement being worked out, or "" for the list of columns
+	meta    []Meta // of the query that was worked out last
+	chars   charset
+	remarks []remark       // for SHOW WARNINGS
+	schema  map[string]any // of the JSON_SCHEMA_VALID being worked out
+	clause  string         // the part of the statement being worked out, or "" for the list of columns
 }
 
 // Tx is the transaction as PostgreSQL tells its client: none, one open, or one that failed.
@@ -440,6 +449,7 @@ func (s *Session) binary(x binary, sc *scope) Value {
 			if s.D == Postgres {
 				s.fail(fault(1365, "22012", "division by zero", ""))
 			}
+			s.remark("Warning", 1365, "Division by 0")
 			return Value{}
 		}
 		places := -1
@@ -469,6 +479,17 @@ func (s *Session) binary(x binary, sc *scope) Value {
 			return s.power(l, r)
 		}
 		return integer(int64(l.num()) ^ int64(r.num()))
+	case "<<", ">>":
+		n, by := uint64(int64(l.num())), r.num()
+		switch {
+		case by < 0 || by > 63:
+			n = 0
+		case x.op == "<<":
+			n <<= uint(by)
+		default:
+			n >>= uint(by)
+		}
+		return Value{strconv.FormatUint(n, 10), Int}
 	case "->", "->>":
 		return s.member(l.S, r, x.op == "->>")
 	case "[]":
@@ -586,6 +607,7 @@ type joined struct {
 
 	loose bool
 	table string // its real name, for a table
+	meta  []Meta // MySQL's
 }
 
 // from opens one source of a query.
@@ -616,7 +638,15 @@ func (s *Session) from(f source, sc *scope) (j joined) {
 	}
 	t := s.findAt(f.schema, f.table, f.at)
 	s.must(t, 'r')
-	return joined{f.name(), t.Cols, t.Rows, t.loose, t.Name}
+	j = joined{name: f.name(), cols: t.Cols, rows: t.Rows, loose: t.loose, table: t.Name}
+	if s.D == MySQL {
+		db := f.schema
+		if db == "" {
+			db = s.DB
+		}
+		j.meta = s.metas(t, db, f.name())
+	}
+	return j
 }
 
 // derived is a query in FROM. The server makes its rows once, however many rows of the query around it ask for them, unless
@@ -631,7 +661,10 @@ func (s *Session) derived(f source, sc *scope) joined {
 		sc = &scope{outer: sc, mark: &needs}
 	}
 	c, r := s.run(f.sub, sc)
-	j := joined{name: f.alias, cols: c, rows: r}
+	j := joined{name: f.alias, cols: c, rows: r, meta: slices.Clone(s.meta)}
+	for i := range j.meta {
+		j.meta[i].Alias = f.alias
+	}
 	if !needs && !s.dry && s.with == nil && s.named == nil {
 		if s.once == nil {
 			s.once = map[*query]joined{}
@@ -697,6 +730,10 @@ func (s *Session) run(q *query, outer *scope) ([]Column, [][]Value) {
 			}
 		}
 		rows = s.combine(p, rows, more)
+	}
+	s.meta = slices.Clone(s.meta)
+	for i, m := range s.meta {
+		s.meta[i] = unnamed(m)
 	}
 	return cols, rows
 }
@@ -835,7 +872,11 @@ func (s *Session) over(q *query, tabs []joined, outer *scope) ([]Column, [][]Val
 	s.clause = "group statement"
 	hits = s.gather(q, items, base, hits)
 	s.clause = ""
-	return s.project(q, items, base, hits)
+	cols, rows := s.project(q, items, base, hits)
+	if s.D == MySQL {
+		s.meta = s.told(items, tabs, cols, rows)
+	}
+	return cols, rows
 }
 
 func (s *Session) constants(q *query, outer *scope) (cols []Column, rows [][]Value) {
@@ -849,6 +890,7 @@ func (s *Session) constants(q *query, outer *scope) (cols []Column, rows [][]Val
 	for i := range rows[0] {
 		cols = append(cols, Column{"column" + integer(i+1).S, rows[0][i].T})
 	}
+	s.meta = nil
 	return cols, rows
 }
 

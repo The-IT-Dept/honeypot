@@ -2,6 +2,7 @@ package world
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io/fs"
@@ -95,7 +96,7 @@ func Guesses(m *identity.Machine, since, now time.Time) (out []Guess) {
 // lines is what sshd writes about a guess.
 func (g Guess) lines() (l []LogLine) {
 	add := func(after time.Duration, f string, a ...any) {
-		l = append(l, LogLine{g.At.Add(after), "ssh", "sshd", g.PID, fmt.Sprintf(f, a...)})
+		l = append(l, LogLine{At: g.At.Add(after), Unit: "ssh", Prog: "sshd", PID: g.PID, Text: fmt.Sprintf(f, a...)})
 	}
 	const ms = time.Millisecond
 	who, end := g.User, "authenticating user "+g.User
@@ -216,21 +217,106 @@ func wtmp(m *identity.Machine, now time.Time) []byte {
 }
 
 func lastlog(m *identity.Machine, now time.Time) []byte {
-	const size = 4 + 32 + 256
-	b := make([]byte, size*1003)
+	b := make([]byte, lastlogSize*1003)
 	for _, x := range slices.Backward(History(m, now)) {
 		for _, a := range Accounts(m) {
 			if a.Name != x.User || a.UID > 1002 {
 				continue
 			}
-			r := b[a.UID*size:][:size]
-			clear(r)
-			binary.LittleEndian.PutUint32(r, uint32(x.In.Unix())) //nolint:gosec // until 2106
-			copy(r[4:], x.TTY)
-			copy(r[36:], x.From)
+			lastlogEntry(b[a.UID*lastlogSize:][:lastlogSize], x)
 		}
 	}
 	return b
+}
+
+// Entry is a login of a visitor's, for the files that hold those of everybody.
+type Entry struct {
+	Login
+	UID, PID int
+	Failed   bool
+}
+
+// Records are the files in which logins are kept, with what each says once a visitor's are in it.
+var Records = map[string]func(was []byte, l []Entry) []byte{
+	"/var/log/wtmp": func(was []byte, l []Entry) []byte {
+		return entered(was, l, func(x Entry) (out []byte) {
+			if x.Failed || x.TTY == "" {
+				return nil
+			}
+			id := strings.TrimPrefix(x.TTY, "pts/")
+			if out = utmp(loggedIn, x.PID, x.TTY, id, x.User, x.From, x.In); !x.Out.IsZero() {
+				out = append(out, utmp(loggedOut, x.PID, x.TTY, "", "", "", x.Out)...)
+			}
+			return out
+		})
+	},
+	"/var/log/btmp": func(was []byte, l []Entry) []byte {
+		return entered(was, l, func(x Entry) []byte {
+			if !x.Failed {
+				return nil
+			}
+			return utmp(loginWait, x.PID, x.TTY, "", x.User, x.From, x.In)
+		})
+	},
+	"/run/utmp": func(was []byte, l []Entry) []byte {
+		return entered(was, l, func(x Entry) []byte {
+			if x.Failed || x.TTY == "" || !x.Out.IsZero() {
+				return nil
+			}
+			return utmp(loggedIn, x.PID, x.TTY, strings.TrimPrefix(x.TTY, "pts/"), x.User, x.From, x.In)
+		})
+	},
+	"/run/motd.dynamic": func(was []byte, l []Entry) []byte {
+		n := -1 // the one it greets is not counted yet
+		for _, x := range l {
+			if !x.Failed && x.TTY != "" && x.Out.IsZero() {
+				n++
+			}
+		}
+		const none = "Users logged in:        "
+		return bytes.Replace(was, []byte(none+"0"), []byte(none+strconv.Itoa(max(n, 0))), 1)
+	},
+	"/var/log/lastlog": func(was []byte, l []Entry) []byte {
+		b := bytes.Clone(was)
+		for _, x := range l {
+			if x.Failed || x.TTY == "" || x.UID < 0 || x.UID > 5000 {
+				continue
+			}
+			if n := (x.UID + 1) * lastlogSize; n > len(b) {
+				b = append(b, make([]byte, n-len(b))...)
+			}
+			lastlogEntry(b[x.UID*lastlogSize:][:lastlogSize], x.Login)
+		}
+		return b
+	},
+}
+
+// entered puts entries where they belong by their time among those that were there.
+func entered(was []byte, l []Entry, f func(Entry) []byte) []byte {
+	const size = 384
+	b := bytes.Clone(was)
+	for _, x := range l {
+		b = append(b, f(x)...)
+	}
+	n := len(b) / size
+	at := func(r []byte) int64 {
+		return int64(binary.LittleEndian.Uint32(r[340:]))*1e6 + int64(binary.LittleEndian.Uint32(r[344:]))
+	}
+	recs := make([][]byte, n)
+	for i := range recs {
+		recs[i] = b[i*size:][:size]
+	}
+	slices.SortStableFunc(recs, func(a, b []byte) int { return cmp.Compare(at(a), at(b)) })
+	return bytes.Join(recs, nil)
+}
+
+const lastlogSize = 4 + 32 + 256
+
+func lastlogEntry(r []byte, x Login) {
+	clear(r)
+	binary.LittleEndian.PutUint32(r, uint32(x.In.Unix())) //nolint:gosec // until 2106
+	copy(r[4:], x.TTY)
+	copy(r[36:], x.From)
 }
 
 func (b *builder) records() {

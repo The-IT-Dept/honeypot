@@ -114,6 +114,9 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 			c.Sess.Tag("scanner")
 			c.Sess.Log(event.Event{Kind: event.Payload, Size: int64(len(bad.Got)), Data: map[string]any{"raw": event.Printable(bad.Got)}})
 		}
+		if l.tries > 0 {
+			l.refused(box.Visit{Closed: true, Many: l.tries >= maxAuth})
+		}
 		return
 	}
 	defer func() { _ = conn.Close() }()
@@ -133,6 +136,8 @@ type login struct {
 	how     string // the method that was accepted
 	with    string // and the key, as sshd logs it
 	signed  func() // tells Access that the client has its private half, which it shows after it offered it
+	tries   int    // that were refused
+	pid     int    // of the process that the machine's log names for them
 	user    shell.User
 	visitor box.Visit // on Linux
 	watch   *capture.Watch
@@ -192,8 +197,9 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 		return l.ctx.Err()
 	}
 	if no {
-		if method != "publickey" {
-			l.visit(c.User(), true)
+		l.name = c.User()
+		if l.tries++; method != "publickey" || l.tries > maxAuth/2 { // sshd says nothing of the first keys, for clients offer all they have
+			l.refused(box.Visit{})
 		}
 		return errRefused
 	}
@@ -205,10 +211,24 @@ func (l *login) over() *vfs.Overlay {
 	return l.s.d.Homes.For(shell.HomeKey(l.sess.Src.Addr()))
 }
 
+// refused tells the machine's logs of a try that failed, or of the end of a connection with nothing but those.
+func (l *login) refused(v box.Visit) {
+	if l.s.persona == "windows" || l.s.persona == "auto" && windowsUser(l.name) {
+		return
+	}
+	v.Failed, v.PID = true, l.pid
+	l.pid = l.arrive(l.name, v).PID
+}
+
 // visit tells the machine's logs of this connection.
-func (l *login) visit(name string, failed bool) box.Visit {
-	v := box.Visit{User: name, UID: l.user.UID, From: l.sess.From().String(), Port: l.sess.Src.Port(), Method: l.how, Key: l.with, In: time.Now(), Failed: failed}
-	if failed && !box.Known(l.over(), name) {
+func (l *login) visit(name string) box.Visit { return l.arrive(name, box.Visit{PID: l.pid}) }
+
+func (l *login) arrive(name string, v box.Visit) box.Visit {
+	if v.PID == 0 {
+		v.PID = shell.NextPID(l.s.d, l.sess.Src.Addr(), time.Now())
+	}
+	v.User, v.UID, v.From, v.Port, v.To, v.Method, v.Key, v.In = name, l.user.UID, l.sess.From().String(), l.sess.Src.Port(), l.sess.DstPort, l.how, l.with, time.Now()
+	if v.Failed && !box.Known(l.over(), name) {
 		v.UID = -1
 	}
 	return box.Arrive(l.s.d.Seen(l.sess.Src.Addr()).Machine, l.over(), v)
@@ -306,7 +326,7 @@ func (l *login) serve(conn *ssh.Conn) {
 		l.user = shell.Account(l.s.d, l.sess.Src.Addr(), l.name)
 	}
 	if !l.windows {
-		l.visitor = l.visit(l.user.Name, false)
+		l.visitor = l.visit(l.user.Name)
 		defer func() { box.Depart(l.over(), l.visitor.ID, time.Now()) }()
 	}
 	l.watch = capture.Start(l.s.d, l.sess)

@@ -23,6 +23,11 @@ import (
 // reversed holds a file of line feeds in twenty commands that wait.
 const reversed = `yes "" | head -c 16000000 > /tmp/a; for i in $(seq 1 20); do tac /tmp/a | sleep 20 & done; wait`
 
+// inTheAccount makes and lists things in the pretend account for as long as it is let.
+const inTheAccount = `export $(curl -s http://127.0.0.1/.env | grep AWS_); b=$(aws s3 ls | awk 'NR==1{print $3}'); head -c 9000000 /dev/zero > /tmp/a; for i in $(seq 1 20); do (for j in $(seq 1 500); do
+aws s3 cp /tmp/a s3://$b/$RANDOM/$i/$j --quiet; aws s3api list-objects-v2 --bucket $b --query 'Contents[].[Key,Key,Key,Key]' --output table > /dev/null; aws s3 sync s3://$b /tmp/s$i --quiet
+aws iam create-user --user-name u$i.$j > /dev/null; aws iam create-access-key --user-name u$i.$j > /dev/null; aws iam list-users --query "sort_by(Users,&UserName)[].join(',',[UserName,Arn])" > /dev/null; done) & done; wait`
+
 // attacks are named after what they are; those that begin with "small" run with small limits for logs and samples.
 func attacks() []attack {
 	return []attack{
@@ -61,6 +66,20 @@ import time; time.sleep(20)" ;;
 		{name: "ssh-windows", do: windows(1, 62, "")},
 		{name: "ssh-windows-running", do: windows(10, 20, "sleep 60")},
 		{name: "smb-end-of-file", do: endOfFile(1, 60)},
+
+		// The account that the keys of the machine open.
+		{name: "cloud-things", do: lines(1, 60, 2, "root", inTheAccount)},
+		{name: "cloud-things-many", do: lines(200, 1, 2, "root", inTheAccount)},
+		{name: "cloud-python", do: lines(1, 8, 2, "root", `pip install --break-system-packages -q boto3 > /dev/null 2>&1; for n in 1 2 3 4; do python3 -c "
+import boto3, os
+s3 = boto3.client('s3', region_name='us-east-1'); b = s3.list_buckets()['Buckets'][0]['Name']; kept = []
+for i in range(100000):
+    s3.put_object(Bucket=b, Key='k%d/%d' % (os.getpid(), i), Body=b'x' * 4000000)
+    kept.append(s3.list_objects_v2(Bucket=b)); kept.append(s3.get_object(Bucket=b, Key='k%d/%d' % (os.getpid(), i))['Body'].read())" & done; wait`)},
+		// The programs that the web server hands its visitors to, by the name they ask.
+		{name: "names-echo", do: echoes},
+		{name: "names-bodies", do: post(20, 5, 80, named("POST", "chat", "/api/chat/completions", "Content-Type: application/json\r\n", objects()))},
+		{name: "names-crowd", do: crowd, take: 40 * time.Second},
 
 		// Records.
 		{name: "redis-flood", do: flood(1, 60, 6379, []byte(strings.Repeat("SET aaaa bbbb\r\n", 5000)))},
@@ -299,7 +318,7 @@ func endOfFile(n, k int) func(context.Context, *arena) {
 
 func TestNamesDiffer(t *testing.T) {
 	var l []string
-	for _, x := range slices.Concat(attacks(), bombs()) {
+	for _, x := range slices.Concat(attacks(), bombs(), thieves()) {
 		if slices.Contains(l, x.name) {
 			t.Errorf("two attacks are named %s", x.name)
 		}

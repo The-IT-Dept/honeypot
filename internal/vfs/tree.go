@@ -46,16 +46,6 @@ func (t *Tree) Add(p string, n *Node) {
 // Has reports whether something was added at p.
 func (t *Tree) Has(p string) bool { return t.nodes[path.Clean("/"+p)] != nil }
 
-// Remove takes out what is at the paths, with everything below. Only before Freeze.
-func (t *Tree) Remove(paths ...string) {
-	for _, r := range paths {
-		r = path.Clean("/" + r)
-		maps.DeleteFunc(t.nodes, func(p string, _ *Node) bool { return p == r || strings.HasPrefix(p, r+"/") })
-		maps.DeleteFunc(t.same, func(p, _ string) bool { return p == r || strings.HasPrefix(p, r+"/") })
-	}
-	t.kids = nil
-}
-
 // File adds a root-owned file.
 func (t *Tree) File(p string, mode fs.FileMode, at time.Time, data string) {
 	t.Add(p, &Node{Mode: mode, MTime: at, Data: []byte(data)})
@@ -74,6 +64,18 @@ func (t *Tree) Link(p, target string, at time.Time) {
 // Again gives the file at p, which must be there, what it holds once a visitor has had the machine restarted.
 func (t *Tree) Again(p string, f func(boot, now time.Time) []byte) {
 	t.nodes[path.Clean("/"+p)].Again = f
+}
+
+// Drop takes files out again, and directories with all that is in them. It must be called before Freeze.
+func (t *Tree) Drop(paths ...string) {
+	for p := range t.nodes {
+		for _, d := range paths {
+			if p == d || strings.HasPrefix(p, d+"/") {
+				delete(t.nodes, p)
+				delete(t.same, p)
+			}
+		}
+	}
 }
 
 // Each calls f with everything in the tree, a directory before what is in it. Only before Freeze may f change a node.

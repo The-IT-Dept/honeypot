@@ -69,8 +69,9 @@ func TestInstallers(t *testing.T) {
 	b.has("systemctl is-active nginx; systemctl is-enabled nginx; ss -tlnp; ps aux; netstat -tlnp; lsof -i :80; curl -sI localhost", "active\nenabled\n", `users:(("nginx",pid=`, "nginx: master process", "/nginx", "nginx", "Server: nginx/1.24.0 (Ubuntu)")
 	pid := first(t, `"nginx",pid=(\d+)`, b.run("ss -tlnp"))
 	b.has("systemctl status nginx; ps -o pid= -p "+pid, "Main PID: "+pid+" (nginx)", pid)
+	b.has("systemctl restart nginx; ss -tlnp | grep nginx; curl -sI localhost", ":80 ", `"nginx",pid=`, "Server: nginx")
 	b.run("systemctl stop nginx")
-	if s := b.run("systemctl is-active nginx; ss -tln | grep ':80 '; pgrep nginx; curl -s localhost; echo $?"); s != "inactive\n7\n" {
+	if s := b.run("systemctl is-active nginx; ss -tln | grep ':80 '; pgrep -x nginx; curl -s localhost; echo $?"); s != "inactive\n7\n" {
 		t.Errorf("after it was stopped: %q", s)
 	}
 }

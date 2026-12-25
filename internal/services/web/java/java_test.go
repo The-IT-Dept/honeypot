@@ -20,6 +20,7 @@ func TestCommands(t *testing.T) {
 		`com.tangosol.coherence.mvel2.sh.ShellSession("java.lang.Runtime.getRuntime().exec('curl x');")`:          "curl x",
 		`Runtime.getRuntime().exec(new String(Base64.getDecoder().decode("aWQ=")))`:                               "id",
 		"def p = '''id'''.execute()": "id",
+		`(#c='id; pwd').(#cs=(#win?{'cmd.exe','/c',#c}:{'/bin/bash','-c',#c})).(#p=new java.lang.ProcessBuilder(#cs))`: "/bin/bash -c 'id; pwd'",
 		`System.out.println("exec")`: "",
 	} {
 		if got := strings.Join(Commands(src), "|"); got != want {

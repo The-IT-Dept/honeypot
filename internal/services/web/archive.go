@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -15,6 +16,9 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
+
+// packed are the names of copies of everything, of which there is a record when somebody takes one.
+var packed = regexp.MustCompile(`(?i)\.(zip|tar|tgz|gz|bz2|xz|7z|rar|sql|dump|bak)$`)
 
 // archives are the backups left in the web root. They are small, whole, and full of bait.
 func (s *site) archives(prod string) map[string][]byte {

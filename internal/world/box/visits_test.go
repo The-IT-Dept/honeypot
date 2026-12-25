@@ -1,11 +1,13 @@
 package box
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -93,5 +95,70 @@ func TestNobodyWaitsForTheLogsOfOthers(t *testing.T) {
 	}
 	if took := time.Since(start); took > raced.Limit(200*time.Millisecond) {
 		t.Error(took)
+	}
+}
+
+// A flood of logins had each of them go through all processes once for every login before it.
+func TestSettle(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	o, now := d.Homes.For("a"), testkit.Now
+	var all []shell.Process
+	for i := range 20_000 {
+		all = append(all, shell.Process{PID: 100 + i, Args: "x", Start: now})
+	}
+	all[5].Args, all[9].Args = "sshd: root@notty", "sshd: root@notty"
+	procs := shell.NewProcs(all)
+	for range maxVisits {
+		Arrive(d.Machine, o, Visit{User: "root", In: now})
+	}
+	start := time.Now()
+	Settle(o, procs)
+	if took := time.Since(start); took > raced.Limit(100*time.Millisecond) {
+		t.Error(took)
+	}
+	if l := Visits(o); l[0].PID != 105 || l[1].PID != 109 || !l[1].Seen || l[2].Seen {
+		t.Errorf("%+v", l[:3]) // each has a process of its own
+	}
+}
+
+// A source that caused a line has a syslog of its own, which goes on with the machine's lines.
+func TestNote(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	now := d.Machine.First.Add(30 * time.Hour).Truncate(24 * time.Hour).Add(5 * time.Hour)
+	o, f := d.Homes.For("a"), d.Homes.For("a").As(0, 0)
+	lines := func() []string {
+		b, _ := f.ReadFile(Syslog)
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	Note(d, o, world.LogLine{At: now, Unit: "user", Prog: "me", PID: 7, Text: "one\ttwo"}, world.LogLine{At: now, Unit: "cron", Prog: "CRON", PID: 8, Text: "pam_unix(cron:session): x"})
+	l := lines()
+	if n := len(l); n < 50 || !strings.HasSuffix(l[n-1], " me[7]: one#011two") {
+		t.Fatalf("%d lines, the last %q", n, l[n-1])
+	}
+	Authlog(d, o, now.Add(time.Hour), true)
+	if m := lines(); len(m) < len(l)+10 || !slices.Equal(m[:len(l)], l) {
+		t.Errorf("an hour later it has %d lines after %d", len(m), len(l))
+	}
+	if b, _ := f.ReadFile(AuthLog); strings.Count(string(b), " CRON[8]: pam_unix(cron:session): x\n") != 1 {
+		t.Error("auth.log does not have its line once")
+	}
+	for range 3 * maxNoted {
+		Note(d, o, world.LogLine{At: now, Text: strings.Repeat("x", 3*maxNote)})
+	}
+	Note(d, o, world.LogLine{At: now, Text: "last"})
+	if x := noted(o, now, now); len(x) < 20 || len(x) > maxNoted || len(x[0].Text) != maxNote || x[len(x)-1].Text != "last" {
+		t.Errorf("%d lines are kept", len(x))
+	}
+	if x := noted(d.Homes.For("b"), now, now); len(x) != 0 {
+		t.Errorf("another source has %v", x)
+	}
+	if err := f.WriteFile(Syslog, make([]byte, maxLogged+1), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	Note(d, o, world.LogLine{At: now.Add(2 * time.Hour), Text: "more"})
+	if i, err := f.Stat(Syslog); err != nil || len(i.Data) != maxLogged+1 {
+		t.Errorf("it grew to %d (%v)", len(i.Data), err)
 	}
 }

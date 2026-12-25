@@ -1,0 +1,27 @@
+begin
+init
+log: ours
+log: from a shell
+log: from a program
+log: caught
+log: more
+log: to stderr
+0=a 1=b 2=c 
+0
+a b c
+abcdd
+x y z
+aabb
+31.30.2e.30.2e.32.30.30.2e.31 49.46.50.50.46.51.51.51 049.046.050 AB.CD
+unpacked 42
+ends at a zero
+padded
+error: late
+error: again
+345
+42
+Can't locate object method "nothing" via package "Thing" at x.pl line 14.
+Can't locate object method "new" via package "Nothing" (perhaps you forgot to load "Nothing"?) at x.pl line 14.
+end
+=> 0
+--

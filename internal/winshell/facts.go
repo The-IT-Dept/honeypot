@@ -64,6 +64,9 @@ func sid(m *identity.Machine, of string) string {
 	return fmt.Sprintf("S-1-5-21-%d-%d-%d", n(0), n(1), n(2))
 }
 
+// SID is the identifier of the domain, to which that of an account adds its number.
+func SID(m *identity.Machine) string { return sid(m, "domain") }
+
 // volume is a drive's serial number.
 func volume(m *identity.Machine, drive byte) string {
 	h := strings.ToUpper(m.Seed.Hex("win/volume/"+string(drive), 8))

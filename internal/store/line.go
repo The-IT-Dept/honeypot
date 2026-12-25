@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 var defang = strings.NewReplacer("http://", "hxxp://", "https://", "hxxps://", "HTTP://", "HXXP://", "HTTPS://", "HXXPS://", "ftp://", "fxp://")
@@ -79,6 +80,9 @@ func Line(e event.Event) string {
 		if w := str("where"); w != "" {
 			s += "  by " + w
 		}
+	case event.FileTaken:
+		t, _ := taken.Of(&e)
+		s = t.String()
 	case event.BaitUsed:
 		s = "came with the " + str("bait") + " in " + str("in")
 		if by := str("taken_by"); by != "" {

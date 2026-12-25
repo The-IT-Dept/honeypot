@@ -16,7 +16,9 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		rows    = "as many as the request has rows or columns, which spend has counted"
 	)
 	asked.First(t, map[string]string{
+		"binlog.go":     "of at most a thousand logs",
 		"catalog.go":    names,
+		"charset.go":    ours + ", or a word of the request",
 		"clickhouse.go": names,
 		"copy.go":       counted,
 		"dates.go":      "of the text of a date, which moment cuts, or of the names of its parts",
@@ -27,10 +29,13 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"funcs.go":      counted,
 		"function.go":   source,
 		"index.go":      names,
+		"jsonschema.go": counted + ", and jsonsize has said how large the JSON is",
 		"large.go":      counted,
 		"lex.go":        source,
+		"meta.go":       names + ", or " + rows,
 		"mlflow.go":     ours,
 		"mysql.go":      names + "; the values of functions " + counted,
+		"note.go":       "one word",
 		"parse.go":      source,
 		"pg.go":         names + "; the values of functions " + counted,
 		"plan.go":       source,
@@ -42,6 +47,7 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"types.go":      counted,
 		"users.go":      names,
 		"value.go":      counted,
+		"whole.go":      names,
 		"window.go":     rows,
 	})
 }

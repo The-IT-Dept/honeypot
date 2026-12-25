@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"path"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/web/js"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 const flightVary = "RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Router-Segment-Prefetch"
@@ -50,38 +52,67 @@ func (s *site) chunks() []string {
 	return []string{"/_next/static/chunks/webpack-" + s.m.Seed.Hex("next/webpack", 16) + ".js", "/_next/static/chunks/main-app-" + s.m.Seed.Hex("next/main", 16) + ".js"}
 }
 
-var flightPrefix = regexp.MustCompile(`(?s)\\?"_prefix\\?"\s*:\s*("(?:[^"\\]|\\.)*")`)
-
 // action answers a call of a server function. The public exploit has its script in the field from which React makes a
 // function, and reads what it prints from the digest of the error that it throws.
 func (q *req) action() {
-	m := flightPrefix.FindSubmatch(httpx.Body(q.r))
-	if m == nil {
+	src, broken := q.flight().script()
+	if src == "" && !broken {
 		q.dynamic(http.StatusNotFound, "text/plain", "Server action not found.", "X-Nextjs-Action-Not-Found", "1")
 		return
 	}
-	src, err := strconv.Unquote(string(m[1]))
-	if err != nil { // JSON has escapes that Go does not
-		src = strings.NewReplacer(`\"`, `"`, `\/`, "/", `\\`, `\`, `\n`, "\n", `\t`, "\t").Replace(strings.Trim(string(m[1]), `"`))
+	q.known("react2shell")
+	if src == "" {
+		q.actionFailed("Cannot read properties of undefined")
+		return
 	}
-	vars := map[string]string{"NODE_ENV": "production", "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname}
+	thrown := q.javascript(src, "production", "react2shell")
+	if thrown != nil && thrown.Digested {
+		q.actionThrew(thrown.Digest)
+		return
+	}
+	q.actionFailed(src)
+}
+
+// javascript runs a script in the site's own program, of which it is told what the program would throw.
+func (q *req) javascript(src, mode, hole string) *js.Thrown {
+	vars := map[string]string{"NODE_ENV": mode, "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname, "HOME": "/var/www", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	for _, l := range strings.Split(env(q.s.m, q.s.k, "production"), "\n") {
 		if n, v, ok := strings.Cut(l, "="); ok {
 			vars[n] = strings.Trim(v, `"`)
 		}
 	}
+	q.vars = vars // which the commands that it starts have from it
 	before := q.runs
 	_, thrown, why := js.Run(q.r.Context(), js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Start: q.start, Read: q.disk, Write: func(p string, b []byte) bool {
 		q.keep(p, b)
 		return q.put(path.Clean("/"+p), b)
-	}, Vars: vars, Host: q.s.m.Hostname, PID: 7}, src)
-	if q.runs == before && (why != "" || thrown == nil || !thrown.Digested) { // not understood, but not lost
-		httpx.Log(q.r, event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: []string{"react2shell"}, Data: map[string]any{"via": q.r.URL.Path, "language": "javascript", "unread": why}})
+	}, Disk: jsDisk{q}, Dir: root, Addr: q.s.m.PrivateIP.String(), MAC: q.s.m.MAC, Vars: vars, Host: q.s.m.Hostname, PID: q.s.nodePID(), Node: js.Ubuntu}, src)
+	if q.runs == before { // what it did without a command, or was not understood to do, is not lost
+		e := event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: tagged(hole), Data: map[string]any{"via": q.r.URL.Path, "language": "javascript"}}
+		if why != "" {
+			e.Data["unread"] = why
+		}
+		httpx.Log(q.r, e)
 	}
-	digest := fmt.Sprint(crc32.ChecksumIEEE([]byte(src))) // a number made from the error
-	if thrown != nil && thrown.Digested {
-		digest = thrown.Digest
+	return thrown
+}
+
+// nodePID is the number that the site's program has among those that run on the machine.
+func (s *site) nodePID() int {
+	for _, p := range world.Processes(s.m, time.Now()) {
+		if strings.HasPrefix(p.Args, "next-server") || strings.HasPrefix(p.Args, "/usr/bin/node "+root+"/") {
+			return p.PID
+		}
 	}
+	return 1000 + s.m.Seed.Int("web/node/pid", 30000) // where nobody has said what listens
+}
+
+// actionFailed is for an error of the program's own, of which a visitor is told a number.
+func (q *req) actionFailed(what string) {
+	q.actionThrew(fmt.Sprint(crc32.ChecksumIEEE([]byte(what))))
+}
+
+func (q *req) actionThrew(digest string) {
 	if to := strings.Split(digest, ";"); to[0] == "NEXT_REDIRECT" && len(to) >= 5 {
 		q.send(http.StatusSeeOther, "text/x-component", nil, "Vary", flightVary, "x-action-redirect", header(strings.Join(to[2:len(to)-2], ";"))+";"+header(to[1]), "Cache-Control", "no-store, must-revalidate", "X-Powered-By", "Next.js")
 		return
@@ -100,11 +131,14 @@ func header(s string) string {
 }
 
 // vite is a development server left running, of a release that hands out any file when the query is odd enough
-// (CVE-2025-30208, CVE-2025-31125).
+// (CVE-2025-30208, CVE-2025-31125), and puts a module's name into a script as it came (CVE-2026-140097).
 func (s *site) vite() product {
 	return product{name: "vite", exact: map[string]func(*req){"/@vite/client": func(q *req) {
-		q.dynamic(http.StatusOK, "text/javascript", "import \"/node_modules/vite/dist/client/env.mjs\";\n\nconsole.debug(\"[vite] connecting...\");\n", "Vary", "Origin", "Cache-Control", "no-cache")
+		q.dynamic(http.StatusOK, "text/javascript", "import \"/node_modules/vite/dist/client/env.mjs\";\n\nconsole.debug(\"[vite] connecting...\");\nconst listeners = {};\nfunction notifyListeners(event, data) {\n  (listeners[event] || []).forEach((cb) => cb(data));\n}\nconst socketHost = `${location.hostname}:${location.port}/`;\nconst socket = new WebSocket(`${location.protocol === \"https:\" ? \"wss\" : \"ws\"}://${socketHost}`, \"vite-hmr\");\nsocket.addEventListener(\"open\", () => notifyListeners(\"vite:ws:connect\", { webSocket: socket }), { once: true });\n", "Vary", "Origin", "Cache-Control", "no-cache")
 	}}, first: func(q *req) bool {
+		if q.external() {
+			return true
+		}
 		name, ok := strings.CutPrefix(q.path, "/@fs")
 		query := q.r.URL.RawQuery
 		if !ok && !viteAsk.MatchString(query) || !strings.HasPrefix(name, "/") {
@@ -112,6 +146,10 @@ func (s *site) vite() product {
 		}
 		fs := ok
 		b, ok := q.disk(name)
+		if fs && ok && query == "" && slices.Contains(strings.Split(q.noted(viteKnows), "\n"), path.Clean(name)) {
+			q.dynamic(http.StatusOK, typeOf(name), string(b), "Vary", "Origin", "Cache-Control", "no-cache")
+			return true
+		}
 		if !fs && !ok { // a path that is no file of the disk is one of the site
 			return false
 		}
@@ -136,31 +174,70 @@ func (s *site) vite() product {
 	}}
 }
 
+// viteKnows are the files that a module spoke of, which Vite hands out from then on.
+const viteKnows = "vite/graph"
+
+var (
+	viteImport = regexp.MustCompile("(?:\\bimport|\\bfrom)\\s*\\(?\\s*(?:\"(/[^\"\\n]+)\"|'(/[^'\\n]+)'|`(/[^`\\n]+)`)")
+	viteEval   = regexp.MustCompile(`\bnew\s+(?:Shared)?Worker\s*\(|\bimport\.meta\.glob\s*\(`)
+)
+
+// external is a module that stands for one of node's own, with its name in it as it was asked for. What is written behind
+// a quote in that name becomes part of the program: files that it imports are known from then on, and the options of a
+// worker are worked out on the server.
+func (q *req) external() bool {
+	name, ok := strings.CutPrefix(q.r.URL.Path, "/@id/__vite-browser-external:")
+	if !ok {
+		return false
+	}
+	if _, more, broken := strings.Cut(name, "`"); broken {
+		q.known("vite-external")
+		known := strings.Fields(q.noted(viteKnows))
+		for _, m := range viteImport.FindAllStringSubmatch(more, 20) {
+			if at := path.Clean(m[1] + m[2] + m[3]); !slices.Contains(known, strings.TrimPrefix(at, "/@fs")) && len(known) < 50 {
+				known = append(known, strings.TrimPrefix(at, "/@fs"))
+			}
+		}
+		q.note(viteKnows, strings.Join(known, "\n"))
+		for _, m := range viteEval.FindAllStringIndex(more, 4) {
+			if src := options(more[m[1]:]); src != "" {
+				q.javascript("return ("+src+")", "development", "vite-external")
+			}
+		}
+	}
+	q.dynamic(http.StatusOK, "text/javascript", "throw new Error(`Module \""+name+"\" has been externalized for browser compatibility. Cannot access it in client code. See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`)", "Vary", "Origin", "Cache-Control", "no-cache")
+	return true
+}
+
+// options is the second argument of a call whose first begins s.
+func options(s string) string {
+	depth, from, quote := 0, 0, byte(0)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case quote != 0:
+			switch c {
+			case '\\':
+				i++
+			case quote:
+				quote = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case strings.IndexByte("([{", c) >= 0:
+			depth++
+		case strings.IndexByte(")]}", c) >= 0:
+			if depth--; depth < 0 {
+				if from == 0 {
+					return ""
+				}
+				return strings.TrimSpace(s[from:i])
+			}
+		case c == ',' && depth == 0 && from == 0:
+			from = i + 1
+		}
+	}
+	return ""
+}
+
 // viteAsk is a query that makes a module of a file, for which Vite takes any path of the disk.
 var viteAsk = regexp.MustCompile(`(?:^|[?&])(?:raw|url|inline|init)\b`)
-
-func (s *site) graphQL() product {
-	answer := func(q *req) {
-		query := q.get("query")
-		field := func(n, of string) map[string]any {
-			return map[string]any{"name": n, "args": []any{}, "type": map[string]any{"kind": "LIST", "name": nil, "ofType": map[string]any{"kind": "OBJECT", "name": of}}}
-		}
-		switch {
-		case query == "":
-			q.dynamic(http.StatusBadRequest, "application/json", `{"errors":[{"message":"Must provide query string."}]}`)
-		case strings.Contains(query, "__schema"):
-			q.json(toJSON(map[string]any{"data": map[string]any{"__schema": map[string]any{"queryType": map[string]string{"name": "Query"}, "mutationType": map[string]string{"name": "Mutation"}, "types": []any{
-				map[string]any{"kind": "OBJECT", "name": "Query", "fields": []any{field("nodes", "Node"), field("jobs", "Job"), field("users", "User"), field("apiKeys", "ApiKey")}},
-				map[string]any{"kind": "OBJECT", "name": "User", "fields": []any{map[string]any{"name": "username"}, map[string]any{"name": "role"}, map[string]any{"name": "passwordHash"}}}}}}}))
-		case strings.Contains(query, "__typename") && len(query) < 40:
-			q.json(`{"data":{"__typename":"Query"}}`)
-		default:
-			q.json(`{"errors":[{"message":"Not authenticated","extensions":{"code":"UNAUTHENTICATED"}}],"data":null}`)
-		}
-	}
-	p := product{name: "graphql", exact: map[string]func(*req){}}
-	for _, at := range s.choose("graphql", 1, "/graphql", "/api/graphql", "/graphql/v1", "/v1/graphql") {
-		p.exact[at] = answer
-	}
-	return p
-}

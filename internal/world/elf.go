@@ -92,7 +92,7 @@ var sizes = map[string]int64{"ls": 142312, "cat": 39384, "echo": 35208, "bash": 
 	"ssh": 846888, "scp": 187608, "sftp": 203992, "sshd": 921416, "sudo": 277936, "su": 55680, "passwd": 64152, "mount": 51584, "umount": 39296, "ip": 775456, "ss": 137952,
 	"python3": 8020928, "python3.12": 8020928, "perl": 4019752, "vim": 4126400, "vi": 4126400, "nano": 279040, "git": 4011336, "docker": 41869632, "dockerd": 79892480,
 	"containerd": 41103488, "containerd-shim-runc-v2": 8302744, "docker-proxy": 2074616, "nvidia-smi": 1155480, "nvidia-persistenced": 59088, "nv-hostengine": 7205032, "nv-fabricmanager": 2391048,
-	"nvidia-ctk": 9871360, "nvidia-container-cli": 61520, "dcgmi": 6120448, "kubectl": 57401344, "helm": 58720256, "kubelet": 78872576, "systemctl": 1504632, "journalctl": 84848, "busybox": 2172376,
+	"nvidia-ctk": 9871360, "nvidia-container-cli": 61520, "dcgmi": 6120448, "kubectl": 60563640, "helm": 58720256, "kubelet": 78872576, "systemctl": 1504632, "journalctl": 84848, "busybox": 2172376,
 	"openssl": 1001528, "gcc": 1023000, "make": 236336, "nc": 43808, "nmap": 2905672, "node_exporter": 21954560, "systemd": 100080, "iptables": 224016, "tmux": 1111512}
 
 // binSize is how long a program claims to be.
@@ -139,7 +139,11 @@ var services = []string{"/usr/sbin/sshd", "/usr/bin/dockerd", "/usr/bin/docker-p
 
 // entryPoint is the script that pip makes for a command.
 func entryPoint(name string) string {
-	return "#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom " + strings.ReplaceAll(name, "-", "_") + ".cli import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n"
+	from := strings.ReplaceAll(name, "-", "_") + ".cli"
+	if name == "ray" {
+		from = "ray.scripts.scripts"
+	}
+	return "#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom " + from + " import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n"
 }
 
 // jvm is where Ubuntu's package of Java puts it.
@@ -162,7 +166,10 @@ func (b *builder) binaries() {
 		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {
 			t.File(f[1], 0o755, b.m.Installed, entryPoint(path.Base(f[1])))
 		}
-		for service, name := range map[string]string{"ray": "ray", "jupyter": "jupyter", "n8n": "n8n"} {
+		if f := strings.Fields(x.args); len(f) > 1 && f[0] == "/usr/bin/node" && strings.HasPrefix(f[1], "/usr/local/bin/") {
+			t.File(f[1], 0o755, b.m.Installed, "#!/usr/bin/env node\nrequire('../lib/node_modules/"+path.Base(f[1])+"/bin/cli.js')\n")
+		}
+		for service, name := range map[string]string{"ray": "ray", "jupyter": "jupyter"} {
 			if slices.Contains(strings.Fields(x.services), service) {
 				t.File("/usr/local/bin/"+name, 0o755, b.m.Installed, entryPoint(name))
 			}
@@ -181,6 +188,7 @@ func (b *builder) binaries() {
 		t.Add(p, Binary(b.m, name))
 	}
 	b.wheels()
+	b.ray()
 	b.python()
 	b.authorities()
 	if _, ok := all["python3"]; ok {

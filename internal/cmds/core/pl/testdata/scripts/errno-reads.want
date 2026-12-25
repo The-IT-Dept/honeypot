@@ -1,0 +1,9 @@
+read2=0 read2=0 read0=0 read0=0 read99=0 read0=0 
+sys2=0 sys2=0 sys0=0 sys0=0 
+l=5 l=5 eof=5 eof=5 l=5 l=5 
+l3=0 l=5 seek=5 getc=5 getc4=5 getc0=9 
+slurp=0 slurp2=5 close=5 
+syswrite=0 piperead=0 pipe eof=5 
+while=0 null=0 
+=> 0
+--

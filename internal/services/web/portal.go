@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -66,8 +67,8 @@ func (s *site) portal() product {
 	}{{o.Dash, (*req).dashboard}, {o.Ping, (*req).ping}, {o.Upload, (*req).upload}, {o.Fetch, (*req).fetch}} {
 		for _, p := range x.paths {
 			exact[p] = func(q *req) {
-				if !q.signedIn(o.Cookie) {
-					q.redirect("/login")
+				if !q.signedIn(o.Cookie) && !q.middle() {
+					q.away()
 					return
 				}
 				x.page(q)
@@ -79,8 +80,11 @@ func (s *site) portal() product {
 	}
 	return product{name: "portal", front: (*req).front, exact: exact, under: map[string]func(*req){"/api/": (*req).api},
 		on: func(port uint16) bool {
+			if s.alone() {
+				return false
+			}
 			if port == 80 || port == 443 || s.m.Story.AllBait() {
-				return s.m.Story.AllBait() || !s.m.Story.HasOn("wordpress", port)
+				return s.m.Story.AllBait() || !slices.ContainsFunc(s.m.Story.Products(port), story.OwnsSite)
 			}
 			for i := range s.products {
 				if p := &s.products[i]; p.name != "portal" && p.front != nil && s.has(p, port) {
@@ -103,8 +107,7 @@ func (s *site) portal() product {
 
 // front is what the bare address of the server says.
 func (q *req) front() {
-	st := q.s.m.Story
-	if st.AllBait() || st.HasOn("nextjs", q.port) || st.HasOn("vite", q.port) { // a page of theirs is what they are known by
+	if q.s.appFront(q.port) { // a page of theirs is what they are known by
 		q.home()
 		return
 	}

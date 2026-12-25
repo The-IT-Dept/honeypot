@@ -22,6 +22,9 @@ type persona struct {
 // Of is the certificate that a program of the Linux machine shows. Keys, dates and serial numbers follow from the seed.
 // It must not be changed.
 func Of(m *identity.Machine, k Kind) *SelfSigned {
+	if k == Kubernetes || k == Webhook { // the cluster is one, whichever machine asks
+		m = m.Front()
+	}
 	key := persona{string(m.Own()), m.FQDN(), k}
 	if s, ok := made.Load(key); ok {
 		return s.(*SelfSigned)
@@ -33,6 +36,9 @@ func Of(m *identity.Machine, k Kind) *SelfSigned {
 		l := label + "/key"
 		if authority {
 			l = label + "/authority"
+		}
+		if k == Webhook {
+			return elliptic256(m.Own().Rand(l).Uint64)
 		}
 		return RSA(m.Own().Rand(l).Uint64)
 	}}
@@ -59,6 +65,9 @@ func Of(m *identity.Machine, k Kind) *SelfSigned {
 		s.Default, s.Issuer, s.Life = fmt.Sprintf("%s@%d", m.Hostname, s.Since.Unix()), fmt.Sprintf("%s-ca@%d", m.Hostname, s.Since.Unix()), year
 		s.Names = []string{m.Hostname}
 		s.Since = s.Since.Add(-time.Hour)
+	case Webhook: // its Helm chart has a job that makes one, for a hundred years
+		s.Default, s.Issuer, s.Life = "ingress-nginx-controller-admission", "nil1", 100*year
+		s.Names, s.Subject = []string{"ingress-nginx-controller-admission.ingress-nginx.svc"}, pkix.Name{Organization: []string{"nil2"}}
 	}
 	got, _ := made.LoadOrStore(key, s)
 	return got.(*SelfSigned)

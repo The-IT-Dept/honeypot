@@ -24,7 +24,7 @@ func pick[T any](b bool, x, y T) T {
 }
 
 // Firmware is what the board and its parts report.
-type Firmware struct{ Product, BIOS, BIOSDate, BMC, VBIOS, NIC, DPU, BoardPart, GPUPart, InfoROM string }
+type Firmware struct{ Vendor, Product, BIOS, BIOSDate, BMC, VBIOS, NIC, DPU, BoardPart, GPUPart, InfoROM string }
 
 // FirmwareOf returns the machine's firmware set.
 func FirmwareOf(m *identity.Machine) Firmware {
@@ -32,10 +32,10 @@ func FirmwareOf(m *identity.Machine) Firmware {
 		return serverFirmware
 	}
 	if B300(m) {
-		return Firmware{"DGXB300", "01.01.03", "09/18/2026", "01.02.08", "97.10.86.00.0D", "40.49.1118", "32.49.1118",
+		return Firmware{"NVIDIA", "DGXB300", "01.01.03", "09/18/2026", "01.02.08", "97.10.86.00.0D", "40.49.1118", "32.49.1118",
 			"692-2G530-0200-501", "3182-886-A1", "G530.0200.00.04"}
 	}
-	return Firmware{"DGXB200", "1.8.2", "09/11/2026", "26.11.10", "97.00.02.80.2D", "28.49.1118", "32.49.1118",
+	return Firmware{"NVIDIA", "DGXB200", "1.8.2", "09/11/2026", "26.11.10", "97.00.02.80.2D", "28.49.1118", "32.49.1118",
 		"692-2G525-0220-501", "2901-886-A1", "G525.0220.00.03"}
 }
 
@@ -146,9 +146,10 @@ func NICs(m *identity.Machine) []NIC {
 		{Name: pick(B300(m), "enp83s0f1np1", "enp41s0f1np1"), MAC: m.Own().MAC("mac/stor2", oui), Driver: "mlx5_core", PCI: pick(B300(m), "53:00.1", "29:00.1"), MTU: 1500},
 		{Name: pick(B300(m), "enp204s0f1np1", "enp170s0f1np1"), MAC: m.Own().MAC("mac/stor", oui), Driver: "mlx5_core", PCI: pick(B300(m), "cc:00.1", "aa:00.1"),
 			MTU: 9000, Speed: 200000, Addr: st, Up: true, Rx: 41.2e6, Tx: 9.7e6}}
-	return append(l, NIC{Name: "docker0", MAC: docker("0"), Driver: "bridge", MTU: 1500, Addr: netip.MustParsePrefix("172.17.0.1/16"), Up: true, Rx: 3121, Tx: 9114},
+	l = append(l, NIC{Name: "docker0", MAC: docker("0"), Driver: "bridge", MTU: 1500, Addr: netip.MustParsePrefix("172.17.0.1/16"), Up: true, Rx: 3121, Tx: 9114},
 		NIC{Name: "veth" + m.Own().Hex("veth/0", 7), MAC: m.Own().MAC("mac/veth0", veth(0)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 2204, Tx: 611},
 		NIC{Name: "veth" + m.Own().Hex("veth/1", 7), MAC: m.Own().MAC("mac/veth1", veth(1)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 917, Tx: 8503})
+	return append(l, overlayNICs(m)...)
 }
 
 // ContainerMAC is the hardware address of container n on docker0.
@@ -284,7 +285,7 @@ func Mounts(m *identity.Machine) []Mount {
 		{Source: "/dev/nvme0n1p1", Target: "/boot/efi", FS: "vfat", Opts: "rw,relatime,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro", Size: 523248, Used: 6220, Avail: 517028, Dev: "259:1"},
 		{Source: "/dev/md1", Target: "/raid", FS: "ext4", Opts: "rw,relatime,stripe=1024", Size: 29770210304, Used: used, Avail: 29770210304 - 300<<20 - used, Inodes: 937652224, IUsed: 81240, Dev: "9:1"},
 		{Source: nfs.String() + ":/export/models", Target: pl.Share, FS: "nfs4", Opts: "rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,proto=tcp,nconnect=16,timeo=600,retrans=2,sec=sys,clientaddr=" + st.Addr().String() + ",local_lock=none,addr=" + nfs.String(),
-			Size: share, Used: held, Avail: share - held, Inodes: share / 32, IUsed: 900_000 + int64(m.Seed.Int("df/nfs/files", 4_000_000)), Dev: "0:52"},
+			Size: share, Used: held, Avail: share - held, Inodes: share / 32, IUsed: 900_000 + int64(m.Own().Int("df/nfs/files", 4_000_000)), Dev: "0:52"},
 		{Source: "tmpfs", Target: "/run/user/0", FS: "tmpfs", Opts: fmt.Sprintf("rw,nosuid,nodev,relatime,size=%dk,nr_inodes=%d,mode=700,inode64", ram/10, ram/40), Size: ram / 10, Used: 4, Avail: ram/10 - 4, Inodes: 52832541, IUsed: 27, Dev: "0:58"},
 	}
 	if m.Serves() {
