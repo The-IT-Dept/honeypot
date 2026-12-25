@@ -42,6 +42,9 @@ func TestTheSiteIsThere(t *testing.T) {
 	b.has("curl -s http://"+watch+":9090/api/v1/targets", m.PrivateIP.String()+":9400", `"health":"up"`)
 	b.has("curl -s http://"+watch+":9090/api/v1/query?query=DCGM_FI_DEV_GPU_TEMP", m.PrivateIP.String()+":9400", "GPU-")
 	b.has("curl -s http://"+watch+":9093/-/ready", "OK")
+	proxy := "http://" + p[world.Bastion].Name + ":3128"
+	b.has("curl -svx "+proxy+" http://"+git.Name+"/", "> GET http://"+git.Name+"/ HTTP/1.1", "403 Forbidden", "<b>Access Denied.</b>")
+	b.has("curl -s "+proxy+"/", "<b>Invalid URL</b>")
 	b.has("gitlab-ctl status 2>&1", "command not found")
 	b.has("curl -s http://mlflow."+m.Domain+":5000/version; echo; curl -sk https://"+head.Name+":6443/version", "\"gitVersion\"")
 }

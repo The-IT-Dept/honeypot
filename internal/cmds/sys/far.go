@@ -175,6 +175,8 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 			return
 		}
 		code, reason = 400, "ERR_INVALID_REQ 0"
+	} else if q.URL.Host == "" { // as a browser asks that takes it for a web server
+		code, reason = 400, "ERR_INVALID_URL 0"
 	} else {
 		port := pick(q.Method == http.MethodConnect, 443, 80)
 		if v, err := strconv.Atoi(q.URL.Port()); err == nil {
@@ -197,7 +199,13 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
 	}
 	name := box.Outside(s.p.Deps).Machine.Hostname
-	body := "<html><head><title>" + http.StatusText(code) + "</title></head><body><h1>" + pick(code == 403, "Access Denied", "Invalid Request") + "</h1></body></html>\n"
+	id, _, _ := strings.Cut(reason, " ")
+	what, why := "Access Denied.", "Access control configuration prevents your request from being allowed at this time. Please contact your service provider if you feel this is incorrect."
+	if code == 400 {
+		what, why = pick(q == nil, "Invalid Request", "Invalid URL"), pick(q == nil, "Some aspect of the HTTP Request is invalid.", "Some aspect of the requested URL is incorrect.")
+	}
+	body := fmt.Sprintf("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://www.w3.org/TR/html4/strict.dtd\">\n<html><head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>ERROR: The requested URL could not be retrieved</title>\n</head><body id=%s>\n<div id=\"titles\">\n<h1>ERROR</h1>\n<h2>The requested URL could not be retrieved</h2>\n</div>\n<hr>\n\n<div id=\"content\">\n<blockquote id=\"error\">\n<p><b>%s</b></p>\n</blockquote>\n\n<p>%s</p>\n\n<p>Your cache administrator is <a href=\"mailto:webmaster\">webmaster</a>.</p>\n</div>\n\n<hr>\n<div id=\"footer\">\n<p>Generated %s by %s (squid/%s)</p>\n</div>\n</body></html>\n",
+		id, what, why, s.p.Now().UTC().Format(http.TimeFormat), name, world.Squid.Version)
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/"+world.Squid.Version+"\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/"+world.Squid.Version+")\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)
 }

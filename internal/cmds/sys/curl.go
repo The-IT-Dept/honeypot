@@ -581,7 +581,11 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		say("* Server auth using Basic with user '%s'", u)
 	}
 	path := r.u.RequestURI()
-	say("> %s %s HTTP/1.1\n> %s\n> ", r.method, pick(path == "", "/", path), strings.Join(r.lines, "\n> "))
+	path, lines := pick(path == "", "/", path), r.lines
+	if r.via != nil && r.u.Scheme != "https" { // the proxy is told all of it
+		path, lines = "http://"+r.u.Host+path, append(slices.Clone(lines), "Proxy-Connection: Keep-Alive")
+	}
+	say("> %s %s HTTP/1.1\n> %s\n> ", r.method, path, strings.Join(lines, "\n> "))
 	if r.body != "" {
 		bytes("}", len(r.body))
 	}

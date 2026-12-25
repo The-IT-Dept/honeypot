@@ -94,7 +94,7 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		// Nobody has a password that is right at the first try: only what lies about opens anything, or what they set.
 		d.Access = access.New(access.Options{RejectFirst: math.MaxInt})
 		b := world.Bait(m)
-		for _, x := range [][2]string{{"mlflow", b.DBPassword}, {"slurm", world.SlurmDB(m)}, {b.S3ID, b.S3Secret}, {"ci", b.Registry}} {
+		for _, x := range [][2]string{{"mlflow", b.DBPassword}, {"litellm", world.ProxyDB(m)}, {"slurm", world.SlurmDB(m)}, {b.S3ID, b.S3Secret}, {"ci", b.Registry}} {
 			d.Access.Own(x[0], x[1])
 		}
 		svc.Remember(main.Memory, "peer-"+m.Hostname, d.Homes)
