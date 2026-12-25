@@ -108,7 +108,7 @@ What it is not:
 
 ## What you get
 
-Events as JSON Lines, terminal recordings, and the files attackers leave, all under size limits; a dashboard on loopback, with Prometheus metrics; and `honeypot report`, `sessions`, `replay` and `tail` for the command line. Both search everything that was kept, by address, command, path, prompt, password or hash.
+Events as JSON Lines, terminal recordings, and the files attackers leave, all under size limits; a dashboard on loopback, with Prometheus metrics, which begins with the story of the last day: who got in, how, and what they did and left; a message to a webhook when it matters, if you want one; and `honeypot report`, `sessions`, `replay` and `tail` for the command line. Both search everything that was kept, by address, command, path, prompt, password or hash.
 
 Both also say what is worth your time: what this sensor has never seen before, which sessions belong to one campaign by the keys, files, addresses and wallets they share, and whether a script, a person or an AI agent was there, with the reasons. `honeypot export` writes a block list, STIX or Suricata rules, and with `-public` a list that you can hand to anybody. [docs/logs.md](docs/logs.md) describes all of it.
 

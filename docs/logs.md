@@ -125,6 +125,20 @@ Some attacks have a name. `internal/evidence/families.go` has a table of what on
 
 Ten million events take about half a minute on two fast processors, and 130 MB. With `-json` the story is in `story`. There is none with `-kind` or `-grep`, which leave out parts of it.
 
+## Being told
+
+With an address in `notify.url` the honeypot sends a message when
+
+- somebody broke in and changed the machine whom it did not know from before, by anything they brought (`break-in`);
+- a credential that was left as bait came back (`bait`);
+- somebody left a demand for money (`ransom`).
+
+```json
+{"text":"[honeypot] Bait came back: 198.51.100.7 came with the database password over ssh, 4 minutes after 192.0.2.1 was shown it.","content":"(the same)","event":"bait","sensor":"honeypot","time":"2026-12-24T03:04:05Z","source":"198.51.100.7","service":"ssh","session":"96da8b409e7c3fe8"}
+```
+
+Slack and Mattermost show `text`, and Discord shows `content`. A break-in is told of a minute or two late, when it is clear who it is. The same thing from the same address is told of once an hour, and at most `per_hour` messages are sent. No commands, prompts, passwords or file names are in them, since those can hold the secrets of others. The address must be `https://`, is never written to the log, and is asked again only after an error of the server; a redirect is not followed. The honeypot has to go out for this: take the `#` off the line "For certificates, fetch or notify" in the [firewall](install.md#4-the-firewall), and see there what a resolver with a private address needs.
+
 ## New, campaigns, and who it was
 
 The honeypot remembers what it has seen, so that you can pass over the rest. All three are in `honeypot report`, and in the dashboard. The report leaves out the campaigns that its story has told of.

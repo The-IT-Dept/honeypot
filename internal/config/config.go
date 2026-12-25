@@ -57,6 +57,7 @@ type Config struct {
 	Fetch      Fetch      `yaml:"fetch"`
 	Log        Log        `yaml:"log"`
 	Admin      Admin      `yaml:"admin"`
+	Notify     Notify     `yaml:"notify"`
 	Limits     Limits     `yaml:"limits"`
 	// PassivePorts is the range for FTP data connections, "50100-50150". Empty means FTP transfers are refused.
 	PassivePorts string   `yaml:"passive_ports"`
@@ -142,6 +143,12 @@ type Log struct {
 type Admin struct {
 	Addr  string `yaml:"addr"` // empty: off
 	Token string `yaml:"token"`
+}
+
+// Notify is where the owner is told of the few things that matter; internal/notify says which.
+type Notify struct {
+	URL     string `yaml:"url"`      // empty: nowhere
+	PerHour int    `yaml:"per_hour"` // messages
 }
 
 // Limits overrides svc.DefaultLimits, and what each service does by itself, where set.
@@ -339,6 +346,12 @@ func Parse(b []byte) (*Config, error) {
 	errs = append(errs, c.numbers()...)
 	errs = append(errs, c.domains()...)
 	errs = append(errs, c.ACME.authority()...)
+	if u, err := url.Parse(c.Notify.URL); c.Notify.URL != "" && (err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil) {
+		errs = append(errs, errors.New("notify: url: it is not an https:// address")) // which is not said here, since it may be a secret
+	}
+	if c.Notify.PerHour < 0 || c.Notify.PerHour > 1000 {
+		errs = append(errs, fmt.Errorf("notify: per_hour: %d is not from 0 to 1000", c.Notify.PerHour))
+	}
 	c.Log.MaxBytes, c.Log.Quarantine, c.Log.Recordings = cmp.Or(c.Log.MaxBytes, usual.MaxBytes), cmp.Or(c.Log.Quarantine, usual.Quarantine), cmp.Or(c.Log.Recordings, usual.Recordings)
 	return c, errors.Join(errs...)
 }

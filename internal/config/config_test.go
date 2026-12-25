@@ -56,6 +56,7 @@ func TestWhatCannotWork(t *testing.T) {
 		"limits: {connections: -5}": "limits: connections:", "limits: {connections_per_source: -1}": "connections_per_source", "limits: {bytes: -1}": "limits: bytes", "limits: {idle: -3s}": "limits: idle", "limits: {session: 5ms}": "limits: session",
 		"log: {max_bytes: 100}": "log: max_bytes", "log: {quarantine: -1}": "log: quarantine", "log: {recordings: 5}": "log: recordings",
 		"fetch: {max_bytes: -1}": "fetch: max_bytes", "fetch: {total_hourly: -1}": "fetch: total_hourly", "fetch: {per_source_hourly: -2}": "fetch: per_source_hourly",
+		"notify: {url: 'http://hooks.example.com/x'}": "notify: url", "notify: {url: hooks.example.com}": "notify: url", "notify: {url: 'https://hooks.example.com/x', per_hour: -1}": "per_hour",
 		"acme: {per_host_daily: 900}": "per_host_daily", "acme: {per_host_daily: -3}": "per_host_daily",
 		"acme: {enabled: true, email: me}": "email", "acme: {enabled: true, email: 'Me <me@example.com>'}": "email",
 		"acme: {enabled: true, email: me@example.com, ca: letsencrypt}": "acme: ca", "acme: {enabled: true, email: me@example.com, ca: 'http://ca.example.com/dir'}": "acme: ca",
@@ -66,7 +67,7 @@ func TestWhatCannotWork(t *testing.T) {
 		}
 	}
 	for _, good := range []string{"zones: [Example.COM., xn--bcher-kva.example]", "name_servers: [ns1.example.com]", "limits: {connections: 0, connections_per_source: 64, idle: 90s}", "log: {max_bytes: 134217728, quarantine: 62914560}",
-		"acme: {enabled: true}", "acme: {enabled: true, email: me@example.com, per_host_daily: 5, ca: 'https://acme-staging-v02.api.letsencrypt.org/directory'}"} {
+		"notify: {url: 'https://hooks.example.com/x', per_hour: 5}", "acme: {enabled: true}", "acme: {enabled: true, email: me@example.com, per_host_daily: 5, ca: 'https://acme-staging-v02.api.letsencrypt.org/directory'}"} {
 		if _, err := Parse([]byte(good)); err != nil {
 			t.Errorf("%s: %v", good, err)
 		}

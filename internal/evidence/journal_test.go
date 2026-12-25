@@ -121,6 +121,24 @@ func TestBaitTiesTwoTogether(t *testing.T) {
 	}
 }
 
+func TestWhoIsNew(t *testing.T) {
+	j := NewJournal()
+	key := event.Event{Kind: "persistence.key", User: "SECRET", Key: "SHA256:SECRET", Data: map[string]any{"comment": "mdrfckr"}}
+	tale(j, "192.0.2.1", "a", began, login("root", "SECRET", true), key)
+	tale(j, "198.51.100.1", "b", began.Add(time.Minute), login("root", "SECRET", true), key)
+	if what, ok := j.First("b"); !ok { // nobody has asked who a is yet, so for now it is the first
+		t.Errorf("%q", what)
+	}
+	if what, ok := j.First("a"); !ok || what != "Outlaw, also called Dota, 192.0.2.1 over ssh. Left behind: SSH key." {
+		t.Errorf("%q", what)
+	}
+	for _, id := range []string{"b", "nobody"} {
+		if what, ok := j.First(id); ok {
+			t.Errorf("%s: %q", id, what)
+		}
+	}
+}
+
 // TestNobodyMakesOneOfTwo has a visitor with the keys of two parties that are each known from three networks.
 func TestNobodyMakesOneOfTwo(t *testing.T) {
 	j := NewJournal()

@@ -24,8 +24,8 @@ var never = []string{"os/exec", "plugin", "unsafe", "syscall/js", "net/rpc", "te
 var mayUseOS = []string{"cmd/honeypot", "internal/config", "internal/quarantine", "internal/store", "internal/record",
 	"internal/certs", "internal/report"}
 
-// Only these may open a connection to somewhere else.
-var mayDial = []string{"cmd/honeypot", "internal/fetch", "internal/certs"}
+// Only these may open a connection to somewhere else. That of internal/notify goes to one address of the owner's.
+var mayDial = []string{"cmd/honeypot", "internal/fetch", "internal/certs", "internal/notify"}
 
 // Functions that open connections or listeners, by package.
 var dials = map[string][]string{

@@ -123,7 +123,7 @@ table inet honeypot {
   chain output {
     type filter hook output priority 0; policy accept;
     oif lo accept
-    # For certificates, or fetch:
+    # For certificates, fetch or notify:
     # meta skuid "honeypot" meta l4proto { tcp, udp } th dport { 53, 80, 443 } accept
     meta skuid "honeypot" ct state new drop
   }
@@ -254,7 +254,7 @@ With a domain, every name under it leads to the honeypot, and it can have real c
 
 Every certificate is published in the transparency logs for good, with the name in it, and scanners read those logs. That is the reason to have some, and the reason not to put your own name in the domain. `wildcard: true` gets two for each zone, `*.example.com` and `example.com`, proven through the honeypot's own DNS service. `per_host_daily` gets them for single names, as clients ask for those, and needs `http` on port 80 or `https` on port 443.
 
-For this the honeypot has to go out: take the `#` off the line "For certificates, or fetch" in the [firewall](#4-the-firewall), and load it again. If the machine's resolver has a private address, that needs a line in [the unit](#the-unit) too.
+For this the honeypot has to go out: take the `#` off the line "For certificates, fetch or notify" in the [firewall](#4-the-firewall), and load it again. If the machine's resolver has a private address, that needs a line in [the unit](#the-unit) too.
 
 Authorities limit how often one may try and fail, so begin with the one that Let's Encrypt has for tests, whose certificates no browser accepts:
 

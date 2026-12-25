@@ -31,6 +31,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/fetch"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/notify"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	_ "github.com/the-it-dept/honeypot/internal/services" // everything that can listen
@@ -340,6 +341,17 @@ func (unrecorded) Input([]byte)    {}
 func (unrecorded) Resize(_, _ int) {}
 func (unrecorded) Close()          {}
 
+// newcomer says what a session has come to if nobody knows its party: not the journal, which has the last day, nor the
+// casebook, which goes back further.
+func newcomer(book *evidence.Casebook, j *evidence.Journal) func(session string) (string, bool) {
+	return func(session string) (string, bool) {
+		if c, ok := book.Campaign(book.Of(session)); ok && time.Since(c.First) > time.Hour {
+			return "", false
+		}
+		return j.First(session)
+	}
+}
+
 // readBack gives the journal the last day before the start, slowly, since there are visitors to answer.
 func readBack(ctx context.Context, dir string, started time.Time, j *evidence.Journal) {
 	past, n := evidence.NewJournal(), 0
@@ -428,7 +440,13 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	journal := evidence.NewJournal()
 	journal.Own = book.Own
 	started := time.Now()
-	bus := event.NewBus(cfg.Sensor, events, stats, recent, index, prompts, book, journal)
+	sinks := []event.Sink{events, stats, recent, index, prompts, book, journal}
+	var teller *notify.Notifier
+	if cfg.Notify.URL != "" {
+		teller = notify.New(notify.Options{URL: cfg.Notify.URL, PerHour: cfg.Notify.PerHour, Sensor: cfg.Sensor, New: newcomer(book, journal), Log: log})
+		sinks = append(sinks, teller)
+	}
+	bus := event.NewBus(cfg.Sensor, sinks...)
 	defer bus.Close() // before the log, so that what is queued is written
 	bus.Pace(200, 2000)
 
@@ -531,6 +549,8 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 				log.Error("the dashboard has stopped", "error", err)
 			}
 		})
+	}
+	if board != nil || teller != nil {
 		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
 	}
 	wg.Go(func() {
@@ -542,6 +562,9 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			log.Warn("memory is short: what it grew by has been stopped", "source", s.From, "what", s.What, "grew by", s.Grew, "charged", s.Held, "in use", s.All)
 		})
 	})
+	if teller != nil {
+		wg.Go(func() { teller.Run(ctx) })
+	}
 	tls.Start(ctx)
 	log.Info("listening", "version", versionString(), "listeners", len(listeners), "posing as", m.FQDN(), "model", m.Model, "state", cfg.StateDir, "dashboard", cfg.Admin.Addr)
 	bus.Emit(event.Event{Kind: event.Internal, Data: map[string]any{"message": "started", "version": versionString()}})

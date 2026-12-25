@@ -92,6 +92,13 @@ admin:
   addr: 127.0.0.1:8099
   token: ""
 
+# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a demand for
+# money. It sends a line of JSON to this https:// address, which Slack, Discord, Mattermost or a program of your own can
+# take. Empty turns it off. docs/logs.md says what is in it.
+notify:
+  url: ""
+  per_hour: 10          # at most; the next message says how many were left out
+
 # What one source, and all of them together, may cost. Where it says 0 each service has a limit of its own, as the real
 # one has: how many connections a port keeps, and for how long, is a fingerprint too if it is the same everywhere.
 limits:
