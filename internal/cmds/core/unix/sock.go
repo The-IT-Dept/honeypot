@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,7 +122,7 @@ func (n near) Read(b []byte) (int, error) {
 	defer t.Stop()
 	k, err := n.in.take(n.ctx, b, t.C, false)
 	if errors.Is(err, syscall.EAGAIN) {
-		err = os.ErrDeadlineExceeded
+		err = context.DeadlineExceeded
 	}
 	return k, err
 }
