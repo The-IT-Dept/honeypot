@@ -304,8 +304,8 @@ func (r *runner) background(ctx context.Context, st *stmt) {
 	}
 }
 
-// startsIn is how long a shell gives what it puts into the background to be there.
-const startsIn = 30 * time.Millisecond
+// startsIn is how long a shell gives what it puts into the background to be there, which takes far less unless many are busy.
+const startsIn = 300 * time.Millisecond
 
 // spawn starts a background job. fds are descriptors it has in place of the shell's.
 func (r *runner) spawn(ctx context.Context, text string, f func(context.Context, *runner), fds map[int]*file) *job {

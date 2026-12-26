@@ -32,7 +32,7 @@ func TestATableThatNobodyNeedsGoes(t *testing.T) {
 	if len(all) < 1000 {
 		t.Fatalf("the machine runs only this:\n%s", all)
 	}
-	run(killer, "kill -9 $(pgrep -x cron)")
+	run(killer, "systemctl stop cron") // which systemd would start again after a kill
 	run(busy, "nohup sleep 300 >/dev/null 2>&1 &")
 	there := func(who string) bool { return shell.ProcsOf(d.Homes, who) != nil }
 	if !there(idle) || !there(killer) || !there(busy) {

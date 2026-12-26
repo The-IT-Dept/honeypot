@@ -20,7 +20,8 @@ const (
 // loose closes fd once nobody has v, which it belongs to, any more. That is not done where the collector calls: all
 // programs share that place, and nobody there recovers.
 func loose[T any](os *unix.Proc, v *T, fd int) runtime.Cleanup {
-	return runtime.AddCleanup(v, func(fd int) { os.Sh.Sess.Go(func() { _ = os.Close(fd) }) }, fd)
+	s := os.Sh.Sess // now, as the next cell of a notebook has another
+	return runtime.AddCleanup(v, func(fd int) { s.Go(func() { _ = os.Close(fd) }) }, fd)
 }
 
 var sweeps struct {
