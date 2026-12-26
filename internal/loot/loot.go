@@ -246,6 +246,15 @@ func (v *Visit) Lost(host, raw string, q *http.Request, body []byte, outcome str
 	v.sent(host, raw, d)
 }
 
+// Kept records files that a command had ready for a host that nobody reached. how is the command's name.
+func (v *Visit) Kept(host, how string, names []string, data [][]byte) {
+	d := drop{service: "server", to: host, how: how, outcome: "nobody answered"}
+	for i, n := range names {
+		d.files = append(d.files, part{file: n, data: data[i]})
+	}
+	v.sent(host, "", d)
+}
+
 // secrets are what an address may have in it that lets one in at a bot or a webhook.
 var secrets = regexp.MustCompile(`(/bot[0-9]{5,16}(?::|%3[Aa]))([A-Za-z0-9_-]{20,})|(/webhooks/[0-9]{15,22}/)([A-Za-z0-9_-]{30,})|(hooks\.slack\.com/(?:services|workflows|triggers)/[A-Z0-9]+/[A-Z0-9]+/)([A-Za-z0-9/]{12,})`)
 

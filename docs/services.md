@@ -64,7 +64,7 @@ A script that waits in vain for the place it sends things to does nothing more. 
 | `ntfy.sh` | The message, as published |
 | Tunnels of ngrok, Cloudflare, localtonet, `serveo.net` and others | Take what is posted. A GET is only answered with `fetch` |
 | Gmail, Outlook, Yahoo, Amazon SES, SendGrid, Mailgun and others, on 25, 465, 587 and 2525 | A login, which takes any password, and the message |
-| A server of their own | With `fetch`, one that something was fetched from takes what is posted to it with an empty 200, unless the request shows a key. One that is not there stays silent, and what was to go there is recorded all the same |
+| A server of their own | With `fetch`, one that something was fetched from takes what is posted to it with an empty 200, unless the request shows a key. One that is not there stays silent, and what was to go there with `curl`, `wget`, `scp`, `rsync` or `nc … < file` is recorded all the same |
 
 A request to a bot, a webhook or a host that notes who asks is never fetched, whatever `fetch` allows: it would be a message to its owner.
 
@@ -180,7 +180,7 @@ The pretend machine belongs to a site, whose other machines its files, history a
 | The bastion | `ssh`, and the proxy |
 | The monitor | Prometheus, Alertmanager and Grafana |
 | The head | DNS for every name of the site in both directions, also as a whole zone; the Kubernetes API, etcd, Slurm, MLflow, and the PostgreSQL behind it, which has the database of the LiteLLM proxy too. The run whose checkpoints are on the disk is in both |
-| The file server | NFS exports, for `showmount` and `mount`, and MinIO with the files of MLflow's runs |
+| The file server | NFS exports, for `showmount` and `mount`, an rsync daemon with the same models and checkpoints, and MinIO with the files of MLflow's runs |
 | The git server | GitLab, with its `gitlab-ctl`, and the registry. Repositories can be cloned, and what is pushed stays there for the one who pushed it |
 | The switches and the management controllers | `ssh` with a password, their web pages and APIs, and IPMI. The gateway is one of the switches. A machine that is turned off through its controller is gone for whoever did it, until it is turned on again |
 

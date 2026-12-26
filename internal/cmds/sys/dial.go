@@ -142,6 +142,9 @@ func nc(ctx context.Context, p *shell.Proc) int {
 			warn(p, "nc: connect to %s port %d (%s) failed: %s", label, port, proto, e)
 		}
 		if e == unreachable || e == timedOut {
+			if l, err := p.FS.Lstat("/proc/self/fd/0"); err == nil && strings.HasPrefix(l.Target, "/") && !strings.HasPrefix(l.Target, "/dev/") && !o.has("z") {
+				unsent(p, self(p), host, l.Target)
+			}
 			break // the rest would only take longer
 		}
 	}
@@ -355,6 +358,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	c, err := t.dial(ctx, p, o.all("o"), o.get("F", ""), 0)
 	if err != nil {
+		if _, _, up := remotePath(o.args[len(o.args)-1]); name == "scp" && up {
+			unsent(p, name, t.host, o.args[:len(o.args)-1]...)
+		}
 		return last()
 	}
 	defer func() { _ = c.Close() }()

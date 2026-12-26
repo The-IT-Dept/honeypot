@@ -699,7 +699,7 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 	if slices.Contains(p.Args, "--server") && RsyncServer != nil {
 		return RsyncServer(ctx, p)
 	}
-	o, bad := getopt("v,verbose q a,archive r,recursive l t p o g D z,compress h,human-readable n,dry-run u,update P progress partial delete e:,rsh exclude: include: bwlimit: remove-source-files stats i c x H A X R W S info: rsync-path: port: timeout: V,version no-owner no-group", p.Args)
+	o, bad := getopt("v,verbose q a,archive r,recursive l t p o g D z,compress h,human-readable n,dry-run u,update P progress partial delete e:,rsh exclude: include: bwlimit: remove-source-files stats i c x H A X R W S info: rsync-path: port: timeout: password-file: V,version no-owner no-group", p.Args)
 	switch {
 	case bad != "":
 		warn(p, "rsync: %s: unknown option\nrsync error: syntax or usage error (code 1) at main.c(1782) [client=3.2.7]", bad)
@@ -707,37 +707,23 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 	case o.has("V"):
 		put(p, "rsync  version 3.2.7  protocol version 31\nCopyright (C) 1996-2022 by Andrew Tridgell, Wayne Davison, and others.\nWeb site: https://rsync.samba.org/\n")
 		return 0
-	case len(o.args) < 2:
+	case len(o.args) == 0 || len(o.args) == 1 && !moduleIn(o.args[0]):
 		put(p, "rsync  version 3.2.7  protocol version 31\n\nUsage: rsync [OPTION]... SRC [SRC]... DEST\n  or   rsync [OPTION]... SRC [SRC]... [USER@]HOST:DEST\n  or   rsync [OPTION]... [USER@]HOST:SRC [DEST]\n\nPlease see the rsync(1) and rsyncd.conf(5) manpages for full documentation.\nrsync error: syntax or usage error (code 1) at main.c(1782) [client=3.2.7]\n")
 		return 1
 	}
 	for _, a := range o.args {
-		host, _, remote := strings.Cut(strings.TrimPrefix(a, "rsync://"), ":")
-		if !remote && !strings.HasPrefix(a, "rsync://") || strings.Contains(host, "/") && !strings.HasPrefix(a, "rsync://") {
+		if d, ok := daemonModule(a, o.num("port", 873, 1, 65535)); ok {
+			return daemonCopy(ctx, p, o, d)
+		}
+		host, _, remote := strings.Cut(a, ":")
+		if !remote || strings.Contains(host, "/") {
 			continue
 		}
-		host, _, _ = strings.Cut(host[strings.LastIndexByte(host, '@')+1:], "/")
-		host = clip(host, 255)
-		if daemon := strings.HasPrefix(a, "rsync://") || strings.Contains(a, "::"); daemon {
-			port := o.num("port", 873, 1, 65535)
-			connectEvent(p, "rsync", host, port)
-			if a, e := reach(ctx, p, host, port, 0); e == noName {
-				warn(p, "rsync: getaddrinfo: %s %d: %s\nrsync error: error in socket IO (code 10) at clientserver.c(139) [sender=3.2.7]", host, port, unresolved(p, host))
-				return 10
-			} else if e != fine {
-				warn(p, "rsync: [sender] failed to connect to %s (%s): %s (%d)\nrsync error: error in socket IO (code 10) at clientserver.c(139) [sender=3.2.7]", host, a, e, map[netErr]int{refused: 111, unreachable: 113}[e])
-				return 10
-			}
-		} else {
-			who, _, _ := strings.Cut(a, ":")
-			with := strings.Fields(o.get("e", "ssh")) // -e "ssh -p 2222 -i key"
-			if len(with) == 0 || path.Base(with[0]) != "ssh" {
-				with = []string{"ssh"}
-			}
-			return rsyncOver(ctx, p, o, with[1:], who)
+		with := strings.Fields(o.get("e", "ssh")) // -e "ssh -p 2222 -i key"
+		if len(with) == 0 || path.Base(with[0]) != "ssh" {
+			with = []string{"ssh"}
 		}
-		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\nrsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]")
-		return 255
+		return rsyncOver(ctx, p, o, with[1:], host)
 	}
 	if o.has("n") {
 		return 0
@@ -750,8 +736,10 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 
 // rsyncOver copies over SSH. What crosses the wire is not rsync's own protocol, which nobody here can look at.
 func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who string) int {
+	to := o.args[len(o.args)-1]
+	_, there, up := remotePath(to)
 	fail := func(code int) int {
-		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [%s]\nrsync error: %s (code %d) at io.c(232) [%[1]s=3.2.7]", pick(o.args[len(o.args)-1] == who, "Receiver", "sender"), pick(code == 255, "unexplained error", "error in rsync protocol data stream"), code)
+		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [%s]\nrsync error: %s (code %d) at io.c(232) [%[1]s=3.2.7]", pick(up, "sender", "Receiver"), pick(code == 255, "unexplained error", "error in rsync protocol data stream"), code)
 		return code
 	}
 	s, bad := getopt("p: i: o: l: F: J: A C T q x 4 6", given)
@@ -764,6 +752,9 @@ func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who 
 	connectEvent(p, "rsync", t.host, t.port)
 	c, err := t.dial(ctx, p, s.all("o"), s.get("F", ""), 0)
 	if err != nil {
+		if up {
+			unsent(p, "rsync", t.host, o.args[:len(o.args)-1]...)
+		}
 		return fail(255)
 	}
 	defer func() { _ = c.Close() }()
@@ -772,8 +763,6 @@ func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who 
 		return fail(12)
 	}
 	defer func() { _ = x.c.Close() }()
-	to := o.args[len(o.args)-1]
-	_, there, up := remotePath(to)
 	deep := o.has("a", "r")
 	if o.has("v") {
 		put(p, pick(up, "sending", "receiving")+" incremental file list\n")
