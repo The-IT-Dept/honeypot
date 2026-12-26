@@ -197,6 +197,9 @@ func mix(x uint64) uint64 {
 	return x ^ x>>31
 }
 
+// Mix makes a number of another, as good as at random, for who fills a file by places in it.
+func Mix(x uint64) uint64 { return mix(x) }
+
 // fill makes the bytes from off on.
 func (t *tensor) fill(p []byte, off int64, k *Key, mark uint64) {
 	var held [chunk]byte

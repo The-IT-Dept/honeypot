@@ -587,12 +587,13 @@ func (b *builder) exports(now time.Time) {
 				t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: g.Size(), Body: vfs.NewBody("/export/backup/"+name, g, g.Size())})
 				continue
 			}
-			size := m.Own().About("backup/"+name, map[string]int64{"gitlab": 9 << 30, "etcd": 68 << 20}[x[0]], 2)
-			if x[0] == "etcd" && Etcd != nil {
-				t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: size, Rest: vfs.Zeros, Gen: func(time.Time) []byte { return Etcd(f, at) }})
+			if x[0] == "etcd" {
+				if Etcd.Backup != nil {
+					t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: Etcd.BackupSize(f), Gen: func(time.Time) []byte { return Etcd.Backup(f, at) }})
+				}
 				continue
 			}
-			x := gitlabBackup(m, projects, at, size)
+			x := gitlabBackup(m, projects, at, m.Own().About("backup/"+name, 9<<30, 2))
 			t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: x.Size(), Body: vfs.NewBody("/export/backup/"+name, x, x.Size())})
 		}
 	}
@@ -614,8 +615,11 @@ func gitlabBackup(m *identity.Machine, projects []*Project, at time.Time, size i
 		at.UTC().Format("2006-01-02 15:04:05.000000000 Z"), at.Format("20060102"), at.AddDate(0, -2, 0).Format("20060102")+"150405", GitLabVersion(m))
 	add("backup_information.yml", int64(len(about)), about)
 	add("db/", 0, "")
-	const packed = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03"
-	add("db/database.sql.gz", m.Own().About(label+"/db", 61<<20, 2), packed)
+	made := func(name string, g *big.Gzipped) {
+		add(name, g.Size(), "")
+		l[len(l)-1].Body = g
+	}
+	made("db/database.sql.gz", gitlabDump(m, projects, at, m.Own().About(label+"/db", 9<<20, 2)))
 	add("repositories/", 0, "")
 	for _, p := range projects {
 		h := fmt.Sprintf("%x", sha256.Sum256(fmt.Append(nil, p.ID)))
@@ -629,7 +633,12 @@ func gitlabBackup(m *identity.Machine, projects []*Project, at time.Time, size i
 		name string
 		part int64 // of a thousand
 	}{{"uploads", 9}, {"builds", 21}, {"artifacts", 302}, {"pages", 0}, {"lfs", 344}, {"terraform_state", 0}, {"registry", 0}, {"packages", 324}, {"ci_secure_files", 0}} {
-		add(x.name+".tar.gz", max(151, rest*x.part/1000), packed)
+		if x.part == 0 {
+			none := noFiles(m.Installed)
+			add(x.name+".tar.gz", int64(len(none)), string(none))
+			continue
+		}
+		made(x.name+".tar.gz", packedFiles(m, x.name, at, rest*x.part/1000))
 	}
 	return big.NewTar(m.Own().Rand(label).Uint64(), l)
 }

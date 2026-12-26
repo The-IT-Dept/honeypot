@@ -94,14 +94,7 @@ func OurBucket(m *identity.Machine, host, path string) bool {
 	if bucket == "" {
 		bucket, _, _ = strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	}
-	return bucket != "" && slices.Contains(bucketNames(m), bucket)
-}
-
-func bucketNames(m *identity.Machine) (l []string) {
-	for _, b := range world.Buckets(m, m.Installed) {
-		l = append(l, b.Name)
-	}
-	return l
+	return bucket != "" && slices.Contains(world.BucketNames(m), bucket)
 }
 
 // Ours reports whether a request has one of the pretend credentials about it, in the address, the head or the body. Such

@@ -95,7 +95,7 @@ func TestEtcdSnapshot(t *testing.T) {
 		db += m[k : k+int(n)]
 	}
 	db, sum := db[:len(db)-32], db[len(db)-32:]
-	if h := sha256.Sum256([]byte(db)); string(h[:]) != sum || len(db)%4096 != 0 || len(db) < 3<<20 {
+	if h := sha256.Sum256([]byte(db)); string(h[:]) != sum || len(db)%4096 != 0 || len(db) < 1<<20 {
 		t.Fatalf("%d bytes, and the hash is wrong", len(db))
 	}
 	le := binary.LittleEndian

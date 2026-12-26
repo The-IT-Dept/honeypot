@@ -29,7 +29,7 @@ type etcdLoad struct {
 func newEtcdLoad(r *web.Req, n *etcdNotes) *etcdLoad {
 	e := &etcdLoad{r: r, up: r.Now.Sub(etcdStart(r)).Seconds(), keys: float64(len(n.all(r))), rev: float64(n.rev(r))}
 	e.index, e.used = e.rev+4100, float64(len(n.file(r)))
-	e.size = max(float64(etcdSize(r)), e.used)
+	e.size = max(float64(etcdSize(r.M)), e.used)
 	e.reads, e.writes, e.watches, e.gc = e.grown("range", 17), e.rev-1, e.grown("watch", 0.012), e.grown("gc", 1.0/38)
 	return e
 }

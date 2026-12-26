@@ -31,6 +31,7 @@
 | `internal/names` | The resolver of the pretend clients. It asks nobody |
 | `internal/vfs` | The in-memory file system and each attacker's overlay |
 | `internal/world` | The files, processes and hardware of the pretend GPU server, and of [the other machines of its site](docs/cluster.md) (`nodes.go`, `peers.go`, `roles.go`, `forge.go`) |
+| `internal/world` (`databases.go`) | The files in which services keep their data are real ones of their kind. The package of a service makes its own with `world.AddStore`, when it is read; `TestNoFileIsFiller` finds any database that is only zeros or noise, and any other file that is only zeros or shorter than it says |
 | `internal/world/box` | What runs on a machine: its daemons, logs, jobs and power. `peer.go` makes the other machines when somebody first gets to one |
 | `internal/world/cluster`, `raylet`, `bmc`, `eos` | The Kubernetes cluster, the Ray cluster, the management controllers and the switches, as each source sees them |
 | `internal/telemetry` | The live readings of the hardware. Whatever shows a temperature, a load or a use of a GPU asks it, so that all agree |
@@ -38,7 +39,7 @@
 | `internal/winshell` | cmd.exe and PowerShell |
 | `internal/accounts`, `internal/loot` | What the planted keys open at other people's services, and the places that loot is sent to. Both answer from here, and ask nobody |
 | `internal/coin` | The arithmetic of the pretend wallets and nodes |
-| `internal/git`, `grpc`, `jmes`, `textdiff`, `sqlitefile` | Formats and protocols that several commands or services share |
+| `internal/git`, `grpc`, `jmes`, `textdiff`, `sqlitefile`, `pgdump` | Formats and protocols that several commands or services share |
 | `internal/dnsd` | The name server of the operator's zones |
 | `internal/httpx` | An HTTP server that does not look like Go's |
 | `internal/xcrypto` | SSH host keys, primes, and the server half of `golang.org/x/crypto/ssh`, changed to answer as OpenSSH does |

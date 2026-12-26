@@ -225,18 +225,22 @@ func anythingDisk(m *identity.Machine) web.O {
 
 // anythingUsers are the accounts: who set it up first.
 func anythingUsers(r *web.Req) []web.O {
-	names := []string{r.M.Pick("anythingllm/owner", "admin", "admin", "admin", world.Staff(r.M)[0])}
-	for _, p := range r.M.Story.People[:min(len(r.M.Story.People), 2+r.M.Seed.Int("anythingllm/users", 4))] {
-		names = append(names, p.Login)
-	}
-	var l []web.O
-	for i, n := range names {
-		l = append(l, anythingAccount(i+1, n, pick(i == 0, "admin", "default"), anythingAt(r.M).Add(r.M.Story.Offset("anythingllm/user/"+n, time.Minute, 300*time.Hour)*time.Duration(min(i, 1)))))
-	}
+	l := anythingPeople(r.M)
 	s := anythingRooms.For(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append(l, s.users...)
+}
+
+func anythingPeople(m *identity.Machine) (l []web.O) {
+	names := []string{m.Pick("anythingllm/owner", "admin", "admin", "admin", world.Staff(m)[0])}
+	for _, p := range m.Story.People[:min(len(m.Story.People), 2+m.Seed.Int("anythingllm/users", 4))] {
+		names = append(names, p.Login)
+	}
+	for i, n := range names {
+		l = append(l, anythingAccount(i+1, n, pick(i == 0, "admin", "default"), anythingAt(m).Add(m.Story.Offset("anythingllm/user/"+n, time.Minute, 300*time.Hour)*time.Duration(min(i, 1)))))
+	}
+	return l
 }
 
 func anythingAccount(id int, name, role string, at time.Time) web.O {
@@ -294,21 +298,24 @@ func anythingNewUser(r *web.Req) {
 		r.JSON(200, web.O{"user", nil, "error", fail})
 		return
 	}
-	id := len(anythingUsers(r)) + 1
+	first := len(anythingPeople(r.M))
 	s := anythingRooms.For(r)
 	s.mu.Lock()
-	u := anythingAccount(id, name, role, r.Now)
+	u := anythingAccount(first+len(s.users)+1, name, role, r.Now)
 	if len(s.users) < anythingMost {
 		s.users = append(s.users, u)
 		r.Deps.Access.Set(r.Sess.Src.Addr(), name, pass)
 	}
 	s.mu.Unlock()
+	s.write(r)
 	r.JSON(200, web.O{"user", u, "error", nil})
 }
 
+func anythingKeyAt(m *identity.Machine) time.Time { return anythingAt(m).Add(26 * time.Hour) }
+
 func anythingKeys(r *web.Req) []web.O {
-	at := n8nTime(anythingAt(r.M).Add(26 * time.Hour))
-	l := []web.O{{"id", 1, "secret", anythingKey(r.M), "createdBy", web.O{"id", 1, "username", anythingUsers(r)[0].Get("username"), "role", "admin"}, "createdAt", at, "lastUpdatedAt", at}}
+	at := n8nTime(anythingKeyAt(r.M))
+	l := []web.O{{"id", 1, "secret", anythingKey(r.M), "createdBy", web.O{"id", 1, "username", anythingPeople(r.M)[0].Get("username"), "role", "admin"}, "createdAt", at, "lastUpdatedAt", at}}
 	s := anythingRooms.For(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -326,6 +333,7 @@ func anythingNewKey(r *web.Req) {
 		s.keys = append(s.keys, k)
 	}
 	s.mu.Unlock()
+	s.write(r)
 	r.JSON(200, web.O{"apiKey", k, "error", nil})
 }
 
@@ -337,15 +345,19 @@ func anythingSpace(m *identity.Machine, id int, name string, at time.Time) web.O
 }
 
 func anythingSpaces(r *web.Req) []web.O {
-	var l []web.O
-	for i := range 2 + r.M.Seed.Int("anythingllm/spaces", 3) {
-		what := itoa(i)
-		l = append(l, anythingSpace(r.M, i+1, r.M.Story.Codename(i)+r.M.Pick("anythingllm/space/"+what, "", " docs", " runbooks", " papers", " notes", " wiki"), anythingAt(r.M).Add(time.Duration(i)*r.M.Story.Offset("anythingllm/space/"+what, 10*time.Hour, 90*time.Hour))))
-	}
+	l := anythingPlaces(r.M)
 	s := anythingRooms.For(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append(l, s.spaces...)
+}
+
+func anythingPlaces(m *identity.Machine) (l []web.O) {
+	for i := range 2 + m.Seed.Int("anythingllm/spaces", 3) {
+		what := itoa(i)
+		l = append(l, anythingSpace(m, i+1, m.Story.Codename(i)+m.Pick("anythingllm/space/"+what, "", " docs", " runbooks", " papers", " notes", " wiki"), anythingAt(m).Add(time.Duration(i)*m.Story.Offset("anythingllm/space/"+what, 10*time.Hour, 90*time.Hour))))
+	}
+	return l
 }
 
 func anythingFind(r *web.Req) web.O {
@@ -373,14 +385,19 @@ func anythingNewSpace(r *web.Req) {
 		r.JSON(pick(strings.HasPrefix(r.URL.Path, "/api/v1/"), 400, 200), web.O{"workspace", nil, "message", "name cannot be null"})
 		return
 	}
-	id := len(anythingSpaces(r)) + 1
-	w := anythingSpace(r.M, id, name, r.Now)
+	l := anythingPlaces(r.M)
 	s := anythingRooms.For(r)
 	s.mu.Lock()
+	l = append(l, s.spaces...)
+	w := anythingSpace(r.M, len(l)+1, name, r.Now)
+	if slug := web.Str(w, "slug"); slices.ContainsFunc(l, func(o web.O) bool { return o.Get("slug") == slug }) {
+		w = w.Set("slug", slug+"-"+web.RandomDigits(8))
+	}
 	if len(s.spaces) < anythingMost {
 		s.spaces = append(s.spaces, w)
 	}
 	s.mu.Unlock()
+	s.write(r)
 	r.JSON(200, web.O{"workspace", w, "message", nil})
 }
 
@@ -453,10 +470,11 @@ func anythingTalk(stream bool) web.Handler {
 		if len(s.chats) > 0 {
 			c.id = s.chats[len(s.chats)-1].id + 1
 		} else {
-			c.id = 40 + r.M.Seed.Int("anythingllm/chats", 900) // others were here before
+			c.id = anythingChats(r.M) + 1
 		}
 		s.chats = append(s.chats[max(0, len(s.chats)-anythingMost+1):], c)
 		s.mu.Unlock()
+		s.write(r)
 		took := max(a.total.Seconds(), 0.001)
 		metrics := web.O{"prompt_tokens", a.tokens, "completion_tokens", n, "total_tokens", a.tokens + n, "outputTps", float64(n) / took, "duration", took}
 		if stream {

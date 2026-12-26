@@ -1,11 +1,15 @@
 package sys
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -64,6 +68,20 @@ func TestStatements(t *testing.T) {
 	}
 }
 
+// A string that goes on over many lines is read once, and not again from its beginning with every line of it.
+func TestLongStatements(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{5432: "postgres"}})()
+	b := newSeat(t)
+	b.serve(map[int]string{5432: "postgres"})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	b.has("(echo \"select 1; select length('\"; yes ';' | head -n 60000; echo \"');\"; echo '\\echo and on') | sudo -u postgres psql -At", "1\n120001\nand on\n")
+	runtime.ReadMemStats(&after)
+	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 200 {
+		t.Errorf("it took %d MB", mb)
+	}
+}
+
 func FuzzStatements(f *testing.F) {
 	for _, s := range []string{"a;b", "$a$;$a$;", "/*", "--", "'\\", "$1;$"} {
 		f.Add(s)
@@ -72,6 +90,14 @@ func FuzzStatements(f *testing.F) {
 		l, rest := statements(s)
 		if got := strings.Join(append(l, rest), ";"); got != s {
 			t.Errorf("%q came back as %q", s, got)
+		}
+		var x splitter // line by line it is the same
+		var by []string
+		for line := range strings.Lines(s) {
+			by = append(by, x.add(line)...)
+		}
+		if !slices.Equal(l, by) || x.sql.String() != rest {
+			t.Errorf("%q is %q and %q line by line, not %q and %q", s, by, x.sql.String(), l, rest)
 		}
 	})
 }
@@ -86,8 +112,20 @@ func TestPythonReachesTheServicesHere(t *testing.T) {
 func TestPgRestore(t *testing.T) {
 	defer world.Expose(world.Ports{TCP: map[uint16]string{5432: "postgres"}})()
 	b := newSeat(t)
+	b.serve(map[int]string{5432: "postgres"})
 	b.has("pg_restore --version; pg_dump --version", "pg_restore (PostgreSQL) 16", "\npg_dump (PostgreSQL) 16")
 	b.has("cd /tmp; printf 'PGDMP\\1\\20\\0' > a.dump; printf -- '--\\n-- PostgreSQL database dump\\n--\\n' > b.dump; printf 'something else' > c.dump; : > d.dump; for f in a b c d e; do pg_restore -l $f.dump 2>&1; done; pg_restore a.dump 2>&1; echo $?",
 		"pg_restore: error: could not read from input file: end of file\npg_restore: error: input file appears to be a text format dump. Please use psql.\npg_restore: error: input file does not appear to be a valid archive\n"+
 			"pg_restore: error: input file is too short (read 0, expected 5)\npg_restore: error: could not open input file \"e.dump\": No such file or directory\npg_restore: error: one of -d/--dbname and -f/--file must be specified\n1\n")
+
+	// The backup that lies in the bucket of the account.
+	at := testkit.Now.Add(-9 * time.Hour)
+	if err := b.d.Homes.For(shell.HomeKey(b.src())).As(0, 0).WriteFile("/tmp/app.dump", world.AppDump(b.d.Machine, at), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := world.AppDB(b.d.Machine)
+	b.has("pg_restore -l /tmp/app.dump", "; Archive created at "+at.UTC().Format(time.DateTime)+" UTC\n;     dbname: "+db+"\n", "\n;     Dump Version: 1.15-0\n;     Format: CUSTOM\n", " 1259 ", " TABLE public jobs "+db+"\n", " TABLE DATA public jobs "+db+"\n")
+	b.has("pg_restore -a -f - /tmp/app.dump | grep -A1 '^COPY public.jobs'", "FROM stdin;\n")
+	b.has("cat /tmp/app.dump | pg_restore -s -f /tmp/app.sql; grep -c 'CREATE TABLE' /tmp/app.sql; grep -c '^COPY' /tmp/app.sql", "3\n0\n")
+	b.has("sudo -u postgres psql -c 'CREATE DATABASE old' && sudo -u postgres pg_restore -d old /tmp/app.dump; sudo -u postgres psql -At -d old -c 'SELECT count(*) > 100, min(id) > 0 FROM jobs'", "CREATE DATABASE\nt|t\n")
 }

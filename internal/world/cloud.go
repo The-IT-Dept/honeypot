@@ -3,6 +3,7 @@ package world
 import (
 	"cmp"
 	"crypto/hmac"
+	"crypto/md5" //nolint:gosec // see Object
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -26,6 +27,7 @@ type Object struct {
 	Size int64
 	At   time.Time
 	Head func() []byte // the first of it, which is all where it is as long as Size
+	Sum  string        // its MD5, where Head takes long enough that it is worked out once
 }
 
 // Bucket is one of the organisation's.
@@ -132,6 +134,13 @@ func CheckpointBucket(m *identity.Machine) string {
 // ModelBucket is what the website's settings call its bucket.
 func ModelBucket(m *identity.Machine) string { return m.Story.Name(story.Bucket, "models") }
 
+// BucketNames are the names of Buckets.
+func BucketNames(m *identity.Machine) []string {
+	l := []string{CheckpointBucket(m), ModelBucket(m), m.Story.Name(story.Bucket, "backups"), m.Story.Name(story.Bucket, "config")}
+	slices.Sort(l)
+	return slices.Compact(l)
+}
+
 var inCloud kept[bucketsOf, []Bucket]
 
 type bucketsOf struct {
@@ -157,7 +166,7 @@ func listBuckets(m *identity.Machine, night time.Time) []Bucket {
 	var ckpt, held []Object
 	for _, f := range raidFiles(m) {
 		if name, ok := strings.CutPrefix(f.path, pl.Ckpt+"/"); ok {
-			ckpt = append(ckpt, Object{name, f.size, f.at.Add(41 * time.Minute).Truncate(time.Second), f.head})
+			ckpt = append(ckpt, Object{Key: name, Size: f.size, At: f.at.Add(41 * time.Minute).Truncate(time.Second), Head: f.head})
 		}
 	}
 	ckpt = append(ckpt, text(RunOf(m)+"/config.yaml", run.begun.Add(41*time.Minute), "data: "+run.set+"\nsave_every: 2000\nsteps: 600000\n"))
@@ -165,7 +174,7 @@ func listBuckets(m *identity.Machine, night time.Time) []Bucket {
 	name := shared(m)[m.Seed.Int("aws/model", len(shared(m)))]
 	_, small := published(name)
 	for i, f := range modelBlobs(m, name) {
-		held = append(held, Object{name + "/" + f.path, f.size, at.Add(time.Duration(i*23) * time.Second), f.head})
+		held = append(held, Object{Key: name + "/" + f.path, Size: f.size, At: at.Add(time.Duration(i*23) * time.Second), Head: f.head})
 	}
 	for f, s := range small {
 		held = append(held, text(name+"/"+f, at, s))
@@ -176,8 +185,9 @@ func listBuckets(m *identity.Machine, night time.Time) []Bucket {
 	for i := range 14 {
 		t := night.AddDate(0, 0, -i)
 		key := db + "/" + t.Format("2006/01/02/") + db + "-" + t.Format("20060102") + ".dump"
-		dumps = append(dumps, Object{key, 38_000_000 + int64(m.Seed.Int("aws/backup/size", 90_000_000)) - int64(i)*31_337 - int64(m.Seed.Int("aws/backup/"+t.Format("0102"), 9000)), t.Add(17 * time.Second),
-			func() []byte { return dump(m, key) }})
+		dump := func() []byte { return AppDump(m, t) }
+		made := dump()
+		dumps = append(dumps, Object{Key: key, Size: int64(len(made)), At: t.Add(2 * time.Second), Head: dump, Sum: fmt.Sprintf("%x", md5.Sum(made))}) //nolint:gosec // it is what the service calls an ETag
 	}
 	state := fmt.Sprintf(`{
   "version": 4,
@@ -236,16 +246,11 @@ func listBuckets(m *identity.Machine, night time.Time) []Bucket {
 }
 
 func text(key string, at time.Time, s string) Object {
-	return Object{key, int64(len(s)), at.Truncate(time.Second), func() []byte { return []byte(s) }}
+	return Object{Key: key, Size: int64(len(s)), At: at.Truncate(time.Second), Head: func() []byte { return []byte(s) }}
 }
 
-// dump is the start of a database's backup.
-func dump(m *identity.Machine, name string) []byte {
-	b := make([]byte, 64<<10)
-	noise(m.Seed.Rand("aws/dump/"+name), b)
-	copy(b, "PGDMP\x01\x10\x00\x04\x08\x01\x01\x01\x00\x00\x00\x00")
-	return b
-}
+// AppDump is what pg_dump -Fc made of the application's database at a time. The package that has the tables sets it.
+var AppDump = func(*identity.Machine, time.Time) []byte { return nil }
 
 // ModelFiles are the small files of the model that is served here, and the sizes of its weights by name.
 func ModelFiles(name string) (sizes map[string]int64, small map[string]string) {

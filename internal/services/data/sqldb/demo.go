@@ -270,9 +270,11 @@ func (g *maker) service() []*Table {
 	models := g.table(g.name("models"), "id integer*+, name text!, revision character varying(40), path text!, gpus integer!=1, max_model_len integer, enabled boolean!=true")
 	jobs := g.table("jobs", "id bigint*+, user_id integer!, kind text!, model text, state character varying(16)!, gpus integer, submitted_at timestamp with time zone!, finished_at timestamp with time zone, exit_code integer")
 	n := g.people(users)
-	for i := range 6 {
+	var names [6]string
+	for i := range names {
 		r := g.dice("model", i)
 		name := g.m.Story.Model(i)
+		names[i] = name
 		g.row(models, i+1, name, r.Letters(40, HexDigits), telemetry.ModelsDir(g.m)+"/"+name, 1<<r.IntN(4), 8192<<r.IntN(4), r.Pick("t", "t", "t", "f"))
 	}
 	g.each("job", g.began(), 5*time.Hour, 500, func(k int, at time.Time, r Dice) {
@@ -285,7 +287,7 @@ func (g *maker) service() []*Table {
 				code, state = []int{1, 137, 143}[r.IntN(3)], "failed"
 			}
 		}
-		g.row(jobs, k, 1+r.IntN(max(1, n)), r.Pick("finetune", "eval", "batch", "embed"), g.m.Story.Model(r.IntN(6)), state, 1<<r.IntN(4), at, done, code)
+		g.row(jobs, k, 1+r.IntN(max(1, n)), r.Pick("finetune", "eval", "batch", "embed"), names[r.IntN(6)], state, 1<<r.IntN(4), at, done, code)
 	})
 	return []*Table{users, models, jobs}
 }

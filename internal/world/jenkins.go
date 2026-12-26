@@ -141,10 +141,12 @@ func (b *builder) jenkins(now time.Time) {
 	}
 	for _, p := range JenkinsPlugins {
 		file := JenkinsHome + "/plugins/" + p[0]
-		b.t.Add(file+".jpi", &vfs.Node{Mode: 0o644, UID: who.UID, GID: who.GID, MTime: at, Data: []byte("PK\x03\x04\x14\x00\x08\x08\x08\x00"), Size: 30_000 + int64(m.Seed.Int("jenkins/plugin/"+p[0]+p[1], 900_000))})
+		size := 30_000 + int64(m.Seed.Int("jenkins/plugin/"+p[0]+p[1], 900_000))
+		about := "Manifest-Version: 1.0\r\nExtension-Name: " + p[0] + "\r\nShort-Name: " + p[0] + "\r\nLong-Name: " + p[2] + "\r\nPlugin-Version: " + p[1] + "\r\n\r\n"
+		b.t.Add(file+".jpi", &vfs.Node{Mode: 0o644, UID: who.UID, GID: who.GID, MTime: at, Size: size, Body: vfs.NewBody(file+".jpi", jarOf(m, p[0], about, size), size)})
 		dir("/plugins/" + p[0])
 		dir("/plugins/" + p[0] + "/META-INF")
-		add("/plugins/"+p[0]+"/META-INF/MANIFEST.MF", 0o644, "Manifest-Version: 1.0\r\nExtension-Name: "+p[0]+"\r\nShort-Name: "+p[0]+"\r\nLong-Name: "+p[2]+"\r\nPlugin-Version: "+p[1]+"\r\n\r\n")
+		add("/plugins/"+p[0]+"/META-INF/MANIFEST.MF", 0o644, about)
 	}
 	version := m.Story.Release("jenkins").Version
 	master, _, sealed := jenkinsKeys(m)

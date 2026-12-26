@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/pgdump"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
@@ -32,7 +35,7 @@ type psqlClient struct {
 
 func psqlCmd(ctx context.Context, p *shell.Proc, n string) int {
 	if n == "pg_restore" {
-		return pgRestore(p)
+		return pgRestore(ctx, p)
 	}
 	o, bad := getopt("h:,host p:,port U:,username d:,dbname W,password w,no-password c:,command f:,file l,list t,tuples-only A,no-align x,expanded F:,field-separator q,quiet X,no-psqlrc v:,set P:,pset 1,single-transaction a,echo-all e,echo-queries o:,output s,schema-only data-only O,no-owner clean C,create F:,format T: n: inserts table: if-exists", p.Args)
 	if bad != "" {
@@ -180,34 +183,28 @@ func (m *psqlClient) each(ctx context.Context, l []string) (status int) {
 }
 
 func (m *psqlClient) script(ctx context.Context, src string) {
-	var sql strings.Builder
-	flush := func(end bool) {
-		l, rest := statements(sql.String())
-		for _, q := range l {
+	var x splitter
+	for l := range strings.Lines(src) {
+		if ctx.Err() != nil {
+			return
+		}
+		if !x.some {
+			x.sql.Reset()
+			if t := strings.TrimSpace(l); strings.HasPrefix(t, `\`) {
+				if t == `\q` {
+					return
+				}
+				m.meta(ctx, t)
+				continue
+			}
+		}
+		for _, q := range x.add(l) {
 			m.one(strings.TrimLeft(q, " \n\t")+";", q)
 		}
-		if sql.Reset(); strings.TrimSpace(rest) == "" {
-			return
-		} else if end {
-			m.one(strings.TrimSpace(rest), rest)
-			return
-		}
-		sql.WriteString(rest)
 	}
-	for l := range strings.Lines(src) {
-		if t := strings.TrimSpace(l); strings.HasPrefix(t, `\`) && strings.TrimSpace(sql.String()) == "" {
-			if t == `\q` {
-				return
-			}
-			m.meta(ctx, t)
-			continue
-		}
-		sql.WriteString(l)
-		if flush(false); ctx.Err() != nil {
-			return
-		}
+	if rest := x.sql.String(); x.some {
+		m.one(strings.TrimSpace(rest), rest)
 	}
-	flush(true)
 }
 
 // one runs a statement and shows what it gives. It reports whether all went well.
@@ -514,8 +511,10 @@ func (m *psqlClient) dump(o *opts) int {
 	return 0
 }
 
-// pgRestore reads no archive to its end: what lies about as one is noise after its head.
-func pgRestore(p *shell.Proc) int {
+const mostRestored = 4 << 20 // of the rows of an archive
+
+// pgRestore lists an archive, writes it out as statements, or has the server run these.
+func pgRestore(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("h:,host p:,port U:,username d:,dbname W,password w,no-password l,list f:,file F:,format a,data-only s,schema-only c,clean C,create t:,table T: n:,schema N: I: P: S: L:,use-list j:,jobs O,no-owner x,no-privileges 1,single-transaction v,verbose e,exit-on-error if-exists", p.Args)
 	fail := func(f string, a ...any) int {
 		warn(p, "pg_restore: error: "+f, a...)
@@ -541,15 +540,86 @@ func pgRestore(p *shell.Proc) int {
 		}
 		r = f
 	}
-	head := make([]byte, 512)
-	n, _ := io.ReadFull(r, head)
-	switch head = head[:n]; {
-	case n < 5:
-		return fail("input file is too short (read %d, expected 5)", n)
+	in := bufio.NewReader(io.LimitReader(r, 64<<20))
+	switch head, _ := in.Peek(512); {
+	case len(head) < 5:
+		return fail("input file is too short (read %d, expected 5)", len(head))
 	case bytes.HasPrefix(head, []byte("--\n-- PostgreSQL database")):
 		return fail("input file appears to be a text format dump. Please use psql.")
-	case !bytes.HasPrefix(head, []byte("PGDMP")):
-		return fail("input file does not appear to be a valid archive")
 	}
-	return fail("could not read from input file: end of file")
+	a, err := pgdump.Read(in)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if o.has("l") {
+		put(p, a.List())
+		return 0
+	}
+	out := budget.NewText(ctx, 2*mostRestored, nil)
+	if err := a.Script(out, in, !o.has("a"), !o.has("s"), mostRestored); err != nil {
+		return fail("%v", err)
+	}
+	if out.Err() != nil {
+		return fail("out of memory")
+	}
+	switch f := o.get("f", ""); {
+	case o.has("d"):
+		return restoreInto(ctx, p, o, out.String())
+	case f == "-":
+		put(p, out.String())
+	default:
+		if err := p.FS.WriteFile(p.Path(f), []byte(out.String()), 0o644); err != nil {
+			return fail("could not open output file \"%s\": %s", f, pick(errors.Is(err, fs.ErrPermission), "Permission denied", "No such file or directory"))
+		}
+	}
+	return 0
 }
+
+// restoreInto has psql run the script. Only what goes wrong is said.
+func restoreInto(ctx context.Context, p *shell.Proc, o *opts, script string) int {
+	q := *p
+	q.Args = nil
+	for _, k := range []string{"h", "p", "U", "d"} {
+		if o.has(k) {
+			q.Args = append(q.Args, "-"+k, o.get(k, ""))
+		}
+	}
+	q.Stdin, q.Stdout = strings.NewReader(inserts(ctx, script)), io.Discard
+	return psqlCmd(ctx, &q, "psql")
+}
+
+// inserts turns the rows that COPY would read into statements.
+func inserts(ctx context.Context, script string) string {
+	b := budget.NewText(ctx, 4*mostRestored, nil)
+	write := func(s string) { _, _ = b.WriteString(s) }
+	into, n := "", 0
+	for l := range strings.Lines(script) {
+		l = strings.TrimSuffix(l, "\n")
+		switch to, ok := strings.CutSuffix(l, " FROM stdin;"); {
+		case into == "" && ok && strings.HasPrefix(to, "COPY "):
+			into, n = "INSERT INTO "+to[len("COPY "):]+" VALUES", 0
+			continue
+		case into == "":
+			write(l + "\n")
+			continue
+		case l == `\.`:
+			write(pick(n > 0, ";\n", ""))
+			into = ""
+			continue
+		}
+		write(pick(n%200 > 0, ",", pick(n > 0, ";\n", "")+into) + " (")
+		for i, v := range strings.Split(l, "\t") {
+			write(pick(i > 0, ", ", ""))
+			if v == `\N` {
+				write("NULL")
+				continue
+			}
+			write("'" + strings.ReplaceAll(copied.Replace(v), "'", "''") + "'")
+		}
+		write(")")
+		n++
+	}
+	return b.String()
+}
+
+var copied = strings.NewReplacer(`\\`, `\`, `\b`, "\b", `\f`, "\f", `\n`, "\n", `\r`, "\r", `\t`, "\t", `\v`, "\v")

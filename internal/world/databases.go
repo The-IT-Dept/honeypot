@@ -7,34 +7,80 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/sqlitefile"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// The SQLite files of services: whoever finds one opens it. What is in them is what the service itself says.
+// Store is a file in which a service keeps its data: whoever finds one opens it, so it is a real one of its kind, and what is
+// in it is what the service says. Nothing of it is held in memory.
+type Store struct {
+	Size func(m *identity.Machine) int64 // how large it always is, for whoever lists the directory; not less than what Make gives
+	Make func(m *identity.Machine) func(now time.Time) []byte
+	Body func(m *identity.Machine) vfs.Maker // instead of Make, of a file too large to make in one piece
+}
 
-var databases = map[string]func(*identity.Machine) []sqlitefile.Table{"/var/lib/grafana/grafana.db": grafanaDB, "/opt/open-webui/data/webui.db": webuiDB}
+// stores are they by the last two names of their paths. Those of services in other packages come with AddStore.
+var stores = map[string]Store{
+	"grafana/grafana.db": {Size: Pages(27, 24), Make: sqlFile(grafanaDB, Pages(27, 24))},
+	"data/webui.db":      {Size: Pages(25, 21), Make: sqlFile(webuiDB, Pages(25, 21))},
+}
 
-// database makes one when it is first looked at, for the hash of a password takes a while.
-func database(m *identity.Machine, name string) func(time.Time) []byte {
-	of := databases[name]
-	if of == nil {
-		return nil
+// AddStore says how the file of a service is made. Call it from init.
+func AddStore(name string, s Store) { stores[name] = s }
+
+// StoreAt is how the file at a path is made, if a service keeps its data in it.
+func StoreAt(p string) (Store, bool) {
+	s, ok := stores[path.Join(path.Base(path.Dir(p)), path.Base(p))]
+	return s, ok
+}
+
+// store makes a node such a file if the path is that of one.
+func store(m *identity.Machine, p string, n *vfs.Node) {
+	s, ok := StoreAt(p)
+	switch {
+	case !ok:
+	case s.Body != nil:
+		n.Data, n.Size, n.Body = nil, s.Size(m), vfs.NewBody(p, s.Body(m), s.Size(m))
+	default:
+		n.Data, n.Gen, n.Size, n.Rest = nil, s.Make(m), s.Size(m), vfs.Zeros
 	}
-	data := sync.OnceValue(func() []byte {
-		d, err := sqlitefile.File(0, of(m))
-		if err != nil {
-			panic(err) // they are all small
+}
+
+// Pages is a size of so many pages of 4096 bytes and up to some more, for no two installs have as much in their files.
+func Pages(least, more int) func(*identity.Machine) int64 {
+	return func(m *identity.Machine) int64 {
+		return 4096 * int64(least+m.Seed.Int("store/"+strconv.Itoa(least), more))
+	}
+}
+
+// sqlFile makes a SQLite file of tables. What takes long to work out in them, their maker works out once.
+func sqlFile(of func(*identity.Machine) func() []sqlitefile.Table, size func(*identity.Machine) int64) func(*identity.Machine) func(time.Time) []byte {
+	return func(m *identity.Machine) func(time.Time) []byte {
+		tables, pages := of(m), int(size(m)/4096)
+		return func(time.Time) []byte {
+			d := sqlitefile.DB{Pages: pages}
+			d.Tables(tables()...)
+			b, err := d.File()
+			if err != nil {
+				panic(err) // they are all small
+			}
+			return b
 		}
-		return d
-	})
-	return func(time.Time) []byte { return data() }
+	}
+}
+
+// Bcrypt is a hash of a password that nobody knows, as $2b$12$ and the like begin it.
+func Bcrypt(m *identity.Machine, label, begins string) string {
+	return begins + Token(m.Seed, label+"/salt", alnum+"./", 21) + Token(m.Seed, label+"/salt/end", ".Oeu", 1) + Token(m.Seed, label+"/hash", alnum+"./", 30) + Token(m.Seed, label+"/hash/end", ".CGKOSWaeimquy26", 1) // the last letters of both have bits to spare
 }
 
 // aKey is a key that SQLite makes an index for. Without that the real one takes the file for a broken one.
@@ -67,7 +113,18 @@ const (
 // GrafanaKey is the secret_key of the Grafana here, which everything secret in its database is encrypted with.
 func GrafanaKey(m *identity.Machine) string { return m.Seed.Hex("grafana/secret", 32) }
 
-func grafanaDB(m *identity.Machine) []sqlitefile.Table {
+func grafanaDB(m *identity.Machine) func() []sqlitefile.Table {
+	word := func(label string, n int) string { return Token(m.Seed, "grafana/"+label, alnum, n) }
+	// The hash of a password and the seal of another take long, on purpose.
+	slow := sync.OnceValues(func() (hash, sealed string) {
+		k, _ := pbkdf2.Key(sha256.New, Bait(m).IPMI, []byte(word("salt/admin", 10)), 10000, 50) // it fails for short keys, in a mode that we do not have
+		return hex.EncodeToString(k), grafanaSeal(GrafanaKey(m), word("seal", 8), m.Seed.Hex("grafana/iv", 32), Bait(m).DBPassword)
+	})
+	return func() []sqlitefile.Table { return grafanaTables(m, slow) }
+}
+
+func grafanaTables(m *identity.Machine, slow func() (hash, sealed string)) []sqlitefile.Table {
+	admin, password := slow()
 	const id = "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL; "
 	at := m.Installed.UTC().Format("2006-01-02 15:04:05")
 	word := func(label string, n int) string { return Token(m.Seed, "grafana/"+label, alnum, n) }
@@ -76,14 +133,12 @@ func grafanaDB(m *identity.Machine) []sqlitefile.Table {
 	for i, u := range append([]string{"admin"}, staff[:]...) {
 		salt, email, hash := word("salt/"+u, 10), u+"@"+m.Domain, m.Seed.Hex("grafana/hash/"+u, 64)+m.Seed.Hex("grafana/hash/more/"+u, 36)
 		if i == 0 {
-			email = "admin@localhost"
-			k, _ := pbkdf2.Key(sha256.New, Bait(m).IPMI, []byte(salt), 10000, 50) // it fails for short keys, in a mode that we do not have
-			hash = hex.EncodeToString(k)
+			email, hash = "admin@localhost", admin
 		}
 		users = append(users, []any{i + 1, 0, u, email, "", hash, salt, word("rands/"+u, 10), "", 1, oneIf(i == 0), 0, "", at, at, 0, m.Boot.UTC().Format("2006-01-02 15:04:05"), 0})
 		members = append(members, []any{i + 1, 1, i + 1, pick(i == 0, "Admin", "Viewer"), at, at})
 	}
-	sealed, _ := json.Marshal(map[string]string{"password": grafanaSeal(GrafanaKey(m), word("seal", 8), m.Seed.Hex("grafana/iv", 32), Bait(m).DBPassword)})
+	sealed, _ := json.Marshal(map[string]string{"password": password})
 	source := func(id int, uid, kind, name, url, user, db string, first bool, secret string) []any {
 		return []any{id, 1, 1, kind, name, "proxy", url, "", user, db, 0, "", "", oneIf(first), "{}", at, at, 0, secret, 1, uid}
 	}
@@ -152,13 +207,17 @@ func WebUIUpstream(m *identity.Machine) (url, key string) {
 	return "http://" + m.Story.Host("head") + ":4000/v1", "sk-" + Token(m.Seed, "litellm/master", alnum, 32)
 }
 
-func webuiDB(m *identity.Machine) []sqlitefile.Table {
+func webuiDB(m *identity.Machine) func() []sqlitefile.Table {
+	return func() []sqlitefile.Table { return webuiTables(m) }
+}
+
+func webuiTables(m *identity.Machine) []sqlitefile.Table {
 	at := int(m.Installed.Unix())
 	var users, auths [][]any
 	if email := "admin@" + m.Domain; !WebUIFresh(m) {
 		id := WebUIUser(m, email)
 		users = [][]any{{id, "Admin", email, "admin", "/user.png", at, at, int(m.Boot.Unix()), nil, nil, nil, nil}}
-		auths = [][]any{{id, email, "$2b$12$" + Token(m.Seed, "owui/salt", alnum+"./", 21) + Token(m.Seed, "owui/salt/end", ".Oeu", 1) + Token(m.Seed, "owui/hash", alnum+"./", 30) + Token(m.Seed, "owui/hash/end", ".CGKOSWaeimquy26", 1), 1}} // the last letters of both have bits to spare
+		auths = [][]any{{id, email, Bcrypt(m, "owui", "$2b$12$"), 1}}
 	}
 	url, key := WebUIUpstream(m)
 	config, _ := json.Marshal(map[string]any{"version": 0, "ui": map[string]any{"enable_signup": !WebUIFresh(m), "default_user_role": pick(WebUIFresh(m), "pending", "admin")},
@@ -185,3 +244,14 @@ func webuiDB(m *identity.Machine) []sqlitefile.Table {
 }
 
 func oneIf(b bool) int { return pick(b, 1, 0) }
+
+// N8nKey is what n8n encrypts the credentials in its database with. It is in its config, beside that.
+func N8nKey(m *identity.Machine) string { return unitKey(m, "n8n") }
+
+// FlowiseSecret is the same of Flowise, in a file of its own.
+func FlowiseSecret(m *identity.Machine) string { return unitKey(m, "flowise") }
+
+// unitKey is 24 bytes in base64 that a daemon made for itself.
+func unitKey(m *identity.Machine, unit string) string {
+	return Token(m.Seed, "daemon/"+unit, alnum+"+/", 32)
+}

@@ -560,7 +560,7 @@ func etcdMethods(notes *web.PerSource[etcdNotes]) func(*web.Req) *grpc.Server {
 
 		plain("Maintenance/Status", func(etcdMsg) (string, error) {
 			index, used := n.rev(r)+4100, len(n.file(r))
-			return pb(2, etcdVersion) + pn(3, max(etcdSize(r), used)) + pn(4, member) + pn(5, index) + pn(6, etcdTerm) + pn(7, index) + pn(9, used), nil
+			return pb(2, etcdVersion) + pn(3, max(etcdSize(r.M), used)) + pn(4, member) + pn(5, index) + pn(6, etcdTerm) + pn(7, index) + pn(9, used), nil
 		})
 		plain("Maintenance/Alarm", func(etcdMsg) (string, error) { return "", nil })
 		plain("Maintenance/Defragment", func(etcdMsg) (string, error) { r.Command("defrag", nil); return "", nil })
@@ -582,7 +582,7 @@ func etcdMethods(notes *web.PerSource[etcdNotes]) func(*web.Req) *grpc.Server {
 		on("Maintenance/Snapshot", true, func(c *grpc.Call, _ etcdMsg) (string, error) {
 			r.Command("snapshot", nil)
 			b := n.file(r)
-			c.Stream(len(b), etcdSnapshot(n.header(r), b, etcdSize(r)))
+			c.Stream(len(b), etcdSnapshot(n.header(r), b, etcdSize(r.M)))
 			return "", nil
 		})
 

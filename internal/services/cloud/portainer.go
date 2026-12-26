@@ -15,7 +15,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/yamlsize"
 )
@@ -100,16 +99,8 @@ func portainer(d svc.Deps) *web.App {
 				up++
 			}
 		}
-		snap := web.O{"Time", r.Now.Add(-3 * time.Minute).Unix(), "DockerVersion", r.M.Versions.Docker, "Swarm", false, "TotalCPU", r.M.CPUs, "TotalMemory", telemetry.MemoryAt(r.M, r.Now).Total << 10, "ContainerCount", len(all), "RunningContainerCount", up, "HealthyContainerCount", 0, "UnhealthyContainerCount", 0, "StoppedContainerCount", len(all) - up, "VolumeCount", len(box.OpenDocker(r.FS().Overlay()).Volumes), "ImageCount", len(e.images(r)), "ServiceCount", 0, "StackCount", stacks, "NodeCount", 1}
-		return web.O{"Id", 1, "Name", "local", "Type", 1, "ContainerEngine", "docker", "URL", "unix:///var/run/docker.sock", "GroupId", 1, "PublicURL", "", "Gpus", web.A{}, "TLSConfig", web.O{"TLS", false, "TLSSkipVerify", false}, "AzureCredentials", web.O{"ApplicationID", "", "TenantID", "", "AuthenticationKey", ""}, "TagIds", web.A{}, "Status", 1, "Snapshots", web.A{snap}, "UserAccessPolicies", web.O{}, "TeamAccessPolicies", web.O{},
-			"EdgeCheckinInterval", 5, "ComposeSyntaxMaxVersion", "3.9", "SecuritySettings", web.O{"allowBindMountsForRegularUsers", true, "allowPrivilegedModeForRegularUsers", true, "allowVolumeBrowserForRegularUsers", false, "allowHostNamespaceForRegularUsers", true, "allowDeviceMappingForRegularUsers", true, "allowStackManagementForRegularUsers", true, "allowSysctlSettingForRegularUsers", true, "allowContainerCapabilitiesForRegularUsers", true, "enableHostManagementFeatures", false}}
-	}
-	account := func(id int, name string) web.O {
-		return web.O{"Id", id, "Username", name, "Role", 1, "TokenIssueAt", 0, "ThemeSettings", web.O{"color", ""}, "UseCache", false, "PortainerAuthorizations", nil, "EndpointAuthorizations", nil}
-	}
-	stackJSON := func(s *stack) web.O {
-		id := strconv.Itoa(s.id)
-		return web.O{"Id", s.id, "Name", s.name, "Type", 2, "EndpointId", 1, "SwarmId", "", "EntryPoint", "docker-compose.yml", "Env", web.A{}, "ResourceControl", web.O{"Id", s.id, "ResourceId", "1_" + s.name, "SubResourceIds", web.A{}, "Type", 6, "UserAccesses", web.A{}, "TeamAccesses", web.A{}, "Public", false, "AdministratorsOnly", true, "System", false}, "Status", pick(s.stopped, 2, 1), "ProjectPath", "/data/compose/" + id, "CreationDate", s.at.Unix(), "CreatedBy", "admin", "UpdateDate", pick(s.change.IsZero(), 0, s.change.Unix()), "UpdatedBy", pick(s.change.IsZero(), "", "admin"), "AdditionalFiles", nil, "AutoUpdate", nil, "Option", nil, "GitConfig", nil, "FromAppTemplate", false, "Namespace", ""}
+		snap := portainerSnapshot(r.M, r.Now.Add(-3*time.Minute), len(all), up, len(box.OpenDocker(r.FS().Overlay()).Volumes), len(e.images(r)), stacks)
+		return portainerEndpoint(web.A{snap})
 	}
 	// one is a route to one of the source's stacks.
 	one := func(do func(*web.Req, *portainerState, *stack)) web.Handler {
@@ -119,7 +110,9 @@ func portainer(d svc.Deps) *web.App {
 			defer s.mu.Unlock()
 			for _, x := range s.stacks {
 				if strconv.Itoa(x.id) == r.Arg("id") {
-					do(r, s, x)
+					if do(r, s, x); r.Method != http.MethodGet {
+						s.write(r)
+					}
 					return
 				}
 			}
@@ -157,7 +150,8 @@ func portainer(d svc.Deps) *web.App {
 		if s.stacks = append(s.stacks, x); len(s.stacks) > 16 {
 			s.stacks = s.stacks[1:]
 		}
-		send(r, stackJSON(x))
+		s.write(r)
+		send(r, portainerStack(x))
 	})
 	// each does something with every container of a stack.
 	each := func(r *web.Req, x *stack, do func(e *engine, id string)) {
@@ -246,7 +240,7 @@ func portainer(d svc.Deps) *web.App {
 				if c := r.Claims(r.Bearer("portainer_api_key")); c != nil {
 					id, name = web.Int(c, 1, 1, 1000, "id"), web.Str(c, "username")
 				}
-				send(r, account(id, name).With("forceChangePassword", false))
+				send(r, portainerAccount(id, name).With("forceChangePassword", false))
 			})),
 			web.On("GET", "/api/users", user(func(r *web.Req) {
 				l, s := web.A{}, store.For(r)
@@ -273,9 +267,10 @@ func portainer(d svc.Deps) *web.App {
 				default:
 					if len(s.users) < 32 {
 						s.users = append(s.users, u)
+						s.write(r)
 						r.Deps.Access.Set(r.Sess.Src.Addr(), u, p)
 					}
-					send(r, account(len(s.users)+1, u))
+					send(r, portainerAccount(len(s.users)+1, u))
 				}
 			})),
 			web.On("GET", "/api/users/{id}/tokens", user(func(r *web.Req) {
@@ -292,6 +287,7 @@ func portainer(d svc.Deps) *web.App {
 				key := web.O{"id", len(s.keys) + 1, "userId", 1, "description", event.Cut(folded(r.In(), "description"), 200), "prefix", raw[:7], "dateCreated", r.Now.Unix(), "lastUsed", 0, "digest", web.RandomToken(43) + "="}
 				if len(s.keys) < 16 {
 					s.keys = append(s.keys, key)
+					s.write(r)
 				}
 				r.Command("create access token", map[string]any{"description": key.Get("description")})
 				r.Deps.Access.Set(r.Sess.Src.Addr(), r.Sess.Service+" token", raw) // a web token goes on being right for its signature
@@ -301,10 +297,7 @@ func portainer(d svc.Deps) *web.App {
 				send(r, web.O{"Title", "", "Message", "", "ContentLayout", nil, "Style", "", "Hash", nil})
 			})),
 			web.On("GET", "/api/settings", user(func(r *web.Req) {
-				off := web.O{"TLS", false, "TLSSkipVerify", false}
-				send(r, web.O{"LogoURL", "", "BlackListedLabels", web.A{}, "AuthenticationMethod", 1, "InternalAuthSettings", web.O{"RequiredPasswordLength", 12}, "LDAPSettings", web.O{"AnonymousMode", true, "ReaderDN", "", "URL", "", "TLSConfig", off, "StartTLS", false, "SearchSettings", web.A{web.O{"BaseDN", "", "Filter", "", "UserNameAttribute", ""}}, "GroupSearchSettings", web.A{web.O{"GroupBaseDN", "", "GroupFilter", "", "GroupAttribute", ""}}, "AutoCreateUsers", true},
-					"OAuthSettings", web.O{"ClientID", "", "AccessTokenURI", "", "AuthorizationURI", "", "ResourceURI", "", "RedirectURI", "", "UserIdentifier", "", "Scopes", "", "OAuthAutoCreateUsers", false, "DefaultTeamID", 0, "SSO", true, "LogoutURI", "", "KubeSecretKey", nil, "AuthStyle", 0}, "openAMTConfiguration", web.O{"enabled", false, "mpsServer", "", "mpsUser", "", "mpsPassword", "", "mpsToken", "", "certFileName", "", "certFileContent", "", "certFilePassword", "", "domainName", ""},
-					"FeatureFlagSettings", nil, "SnapshotInterval", "5m", "TemplatesURL", "", "GlobalDeploymentOptions", web.O{"hideStacksFunctionality", false}, "EdgeAgentCheckinInterval", 5, "EnableEdgeComputeFeatures", false, "UserSessionTimeout", "8h", "KubeconfigExpiry", "0", "EnableTelemetry", false, "HelmRepositoryURL", "https://charts.bitnami.com/bitnami", "KubectlShellImage", "portainer/kubectl-shell:" + portainerVersion, "TrustOnFirstConnect", false, "EnforceEdgeID", false, "AgentSecret", "", "EdgePortainerUrl", "", "Edge", web.O{"CommandInterval", 0, "PingInterval", 0, "SnapshotInterval", 0}})
+				send(r, portainerSettings(nil))
 			})),
 			web.On("GET", "/api/system/info", user(func(r *web.Req) { send(r, web.O{"platform", "", "edgeAgents", 0, "agents", 0}) })),
 			web.On("GET", "/api/system/nodes", user(func(r *web.Req) { send(r, web.O{"nodes", 1}) })),
@@ -312,7 +305,7 @@ func portainer(d svc.Deps) *web.App {
 				send(r, web.O{"UpdateAvailable", false, "LatestVersion", "", "ServerVersion", portainerVersion, "VersionSupport", "LTS", "ServerEdition", "CE", "DatabaseVersion", portainerVersion, "Build", web.O{"BuildNumber", "236", "ImageTag", portainerVersion + "-linux-amd64", "NodejsVersion", "18.20.8", "YarnVersion", "1.22.22", "WebpackVersion", "5.88.2", "GoVersion", "1.24.9", "GitCommit", "430f84e"},
 					"Dependencies", web.O{"DockerVersion", "v28.3.0", "HelmVersion", "v3.18.5", "KubectlVersion", "v1.33.3", "ComposeVersion", "v2.40.2"}, "Runtime", web.O{"Env", web.A{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOSTNAME=" + r.M.Seed.Hex("portainer/container", 12), "HOME=/"}}})
 			})),
-			web.On("GET", "/api/endpoint_groups", list(web.O{"Id", 1, "Name", "Unassigned", "Description", "Unassigned environments", "UserAccessPolicies", web.O{}, "TeamAccessPolicies", web.O{}, "TagIds", web.A{}, "Labels", web.A{}, "AuthorizedUsers", nil, "AuthorizedTeams", nil})),
+			web.On("GET", "/api/endpoint_groups", list(portainerGroup)),
 			web.On("GET", "/api/teams", list()), web.On("GET", "/api/registries", list()), web.On("GET", "/api/roles", list()), web.On("GET", "/api/tags", list()), web.On("GET", "/api/custom_templates", list()), web.On("GET", "/api/webhooks", list()),
 			web.On("GET", "/api/endpoints", user(func(r *web.Req) {
 				r.W.Set("X-Total-Available", "1")
@@ -327,12 +320,12 @@ func portainer(d svc.Deps) *web.App {
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				for _, x := range s.stacks {
-					l = append(l, stackJSON(x))
+					l = append(l, portainerStack(x))
 				}
 				send(r, l)
 			})),
 			web.On("POST", "/api/stacks", create), web.On("POST", "/api/stacks/create/{kind}/{how}", create),
-			web.On("GET", "/api/stacks/{id}", one(func(r *web.Req, _ *portainerState, x *stack) { send(r, stackJSON(x)) })),
+			web.On("GET", "/api/stacks/{id}", one(func(r *web.Req, _ *portainerState, x *stack) { send(r, portainerStack(x)) })),
 			web.On("GET", "/api/stacks/{id}/file", one(func(r *web.Req, _ *portainerState, x *stack) { send(r, web.O{"StackFileContent", x.text}) })),
 			web.On("PUT", "/api/stacks/{id}", one(func(r *web.Req, _ *portainerState, x *stack) {
 				_, text := upload(r)
@@ -343,7 +336,7 @@ func portainer(d svc.Deps) *web.App {
 					return
 				}
 				x.text, x.names, x.change, x.stopped = text, names, r.Now, false
-				send(r, stackJSON(x))
+				send(r, portainerStack(x))
 			})),
 			web.On("DELETE", "/api/stacks/{id}", one(func(r *web.Req, s *portainerState, x *stack) {
 				r.Command("remove stack "+x.name, nil)
@@ -354,7 +347,7 @@ func portainer(d svc.Deps) *web.App {
 			web.On("POST", "/api/stacks/{id}/stop", one(func(r *web.Req, _ *portainerState, x *stack) {
 				down(r, x, false)
 				x.stopped = true
-				send(r, stackJSON(x))
+				send(r, portainerStack(x))
 			})),
 			web.On("POST", "/api/stacks/{id}/start", one(func(r *web.Req, _ *portainerState, x *stack) {
 				each(r, x, func(e *engine, n string) {
@@ -363,7 +356,7 @@ func portainer(d svc.Deps) *web.App {
 					}
 				})
 				x.stopped = false
-				send(r, stackJSON(x))
+				send(r, portainerStack(x))
 			})),
 		}}
 }

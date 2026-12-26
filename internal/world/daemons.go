@@ -360,7 +360,7 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 	}
 	return strings.NewReplacer(append(more, "{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
 		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{caddyfile}", config, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
-		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", Token(m.Seed, "daemon/"+x.unit, alnum+"+/", 32),
+		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", unitKey(m, x.unit),
 		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{inspected}", Inspected(m).Name, "{mcpjson}", MCPJSON(MCPServers(m)), "{claw}", ClawConfig(m), "{qdrantkey}", QdrantKey(m), "{anything}", AnythingHome(m), "{jwt}", AnythingSecret(m), "{gateway}", GatewayKey(m), "{kestra}", KestraPassword(m), "{sidedir}", "models--"+strings.ReplaceAll(SideModel(m), "/", "--"), "{visiondir}", "models--"+strings.ReplaceAll(VisionModel(m), "/", "--"), "{db}", Bait(m).DBPassword, "{ipmi}", Bait(m).IPMI, "{grafanakey}", GrafanaKey(m), "{clawkeys}", ClawKeys(m), "{clawname}", ClawIdentity(m), "{clawuser}", ClawUser(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(m, nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
 }
 
@@ -481,8 +481,13 @@ func (b *builder) daemonFiles() {
 				n.Data, n.Rest = nil, vfs.Zeros
 				n.Size, _ = strconv.ParseInt(size, 10, 64)
 			}
-			if g := database(m, name); g != nil {
-				n.Data, n.Gen, n.Size = nil, g, vfs.Measured
+			if n.Size > 0 && strings.HasSuffix(name, ".jar") {
+				n.Rest, n.Body = vfs.Made, vfs.NewBody(name, jarOf(m, strings.TrimSuffix(path.Base(name), ".jar"), "Manifest-Version: 1.0\r\nCreated-By: Maven JAR Plugin 3.4.1\r\nBuild-Jdk-Spec: 17\r\n\r\n", n.Size), n.Size)
+			}
+			store(m, name, n)
+			// The last that is in a database is that somebody logged in, some hours after the machine was started.
+			if last := m.Boot.Add(8*time.Hour + m.Story.Offset("store"+name, time.Minute, time.Hour)); (strings.Contains(name, ".sqlite") || strings.HasSuffix(name, ".db")) && n.MTime.Before(last) {
+				n.MTime = last
 			}
 			for d := path.Dir(name); live && x.account.name != "" && (strings.HasPrefix(path.Dir(d), "/var/") || strings.HasPrefix(path.Dir(d), "/opt/")) && !t.Has(d); d = path.Dir(d) {
 				t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o750, UID: n.UID, GID: n.GID, MTime: n.MTime})

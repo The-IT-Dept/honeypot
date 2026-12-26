@@ -6,12 +6,9 @@ import (
 	"encoding/binary"
 	"hash/fnv"
 	"slices"
-	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
-	"github.com/the-it-dept/honeypot/internal/world"
-	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 // etcd keeps its data in a file of bbolt, and that is what a snapshot is. The one that we give has what the source sees,
@@ -30,9 +27,8 @@ type boltItem struct {
 // boltFile is the pages of a file that are in use, those for the description and the free ones left out.
 type boltFile struct{ b []byte }
 
-// page adds a page, or several together if its elements need them, and returns its number.
-func (f *boltFile) page(kind int, l []boltItem, to []uint64) uint64 {
-	id := uint64(len(f.b)/boltPage) + 2
+// boltNode is a page with its elements, without its number and what fills it up.
+func boltNode(kind int, l []boltItem, to []uint64) []byte {
 	le := binary.LittleEndian
 	head, data := make([]byte, 16, 16+16*len(l)), []byte(nil)
 	for i, x := range l {
@@ -50,14 +46,31 @@ func (f *boltFile) page(kind int, l []boltItem, to []uint64) uint64 {
 		head = le.AppendUint32(le.AppendUint32(head, uint32(len(x.key))), uint32(len(x.value))) //nolint:gosec // as above
 		data = append(append(data, x.key...), x.value...)
 	}
-	p := append(head, data...)
+	le.PutUint16(head[8:], uint16(kind))    //nolint:gosec // a flag
+	le.PutUint16(head[10:], uint16(len(l))) //nolint:gosec // a page has few
+	return append(head, data...)
+}
+
+// page adds a page, or several together if its elements need them, and returns its number.
+func (f *boltFile) page(kind int, l []boltItem, to []uint64) uint64 {
+	id := uint64(len(f.b)/boltPage) + 2
+	p := boltNode(kind, l, to)
 	n := (len(p) + boltPage - 1) / boltPage
-	le.PutUint64(p, id)
-	le.PutUint16(p[8:], uint16(kind))    //nolint:gosec // a flag
-	le.PutUint16(p[10:], uint16(len(l))) //nolint:gosec // a page has few
-	le.PutUint32(p[12:], uint32(n-1))    //nolint:gosec // as above
+	binary.LittleEndian.PutUint64(p, id)
+	binary.LittleEndian.PutUint32(p[12:], uint32(n-1)) //nolint:gosec // as above
 	f.b = append(append(f.b, p...), make([]byte, n*boltPage-len(p))...)
 	return id
+}
+
+// small is a bucket with a counter, which lies whole in the page of its parent if it is small enough.
+func (f *boltFile) small(name string, count int, l []boltItem) boltItem {
+	head := make([]byte, 16)
+	binary.LittleEndian.PutUint64(head[8:], uint64(count)) //nolint:gosec // never below 0
+	if p := boltNode(boltLeaf, l, nil); len(p) <= boltPage/4 {
+		return boltItem{name, string(append(head, p...)), true}
+	}
+	binary.LittleEndian.PutUint64(head, f.tree(l))
+	return boltItem{name, string(head), true}
 }
 
 // tree adds the pages of a bucket, whose items are in order, and returns where it begins.
@@ -84,22 +97,6 @@ func (f *boltFile) tree(l []boltItem) uint64 {
 
 // file is the pages that etcd's data take.
 func (n *etcdNotes) file(r *web.Req) []byte { return etcdFile(n.all(r), n.rev(r), compacted(r)) }
-
-func init() { // the file on the disk of the control plane has what the cluster began with
-	world.Etcd = func(m *identity.Machine, now time.Time) []byte {
-		m = m.Front()
-		next := etcdSnapshot("", etcdFile(etcdBase(cluster.View{Machine: m, Now: now}), cluster.Rev(m, now), compactedAt(m, now)), (900+m.Seed.Int("etcd/pages", 500))*boltPage)
-		var out []byte
-		for b := next(); b != nil; b = next() {
-			wire(b, func(n int, _ uint64, p []byte) {
-				if n == 3 && len(p) > sha256.Size {
-					out = append(out, p...)
-				}
-			})
-		}
-		return out
-	}
-}
 
 func etcdFile(keys []etcdKey, rev, compact int64) []byte {
 	be := func(v int64) string { return string(binary.BigEndian.AppendUint64(nil, uint64(v))) } //nolint:gosec // never below 0
@@ -134,16 +131,17 @@ func etcdFile(keys []etcdKey, rev, compact int64) []byte {
 	return f.b
 }
 
-// etcdSize is how large the file is with the pages that are free again, which is most of them where a cluster lives.
-func etcdSize(r *web.Req) int { return (900 + r.M.Seed.Int("etcd/pages", 500)) * boltPage }
+// etcdSize is how large the file is with the pages that are free again, which is most of them where a cluster lives. The
+// file is made in one piece when somebody reads it, so it is below 2 MB.
+func etcdSize(m *identity.Machine) int { return (330 + m.Seed.Int("etcd/pages", 170)) * boltPage }
 
-// etcdSnapshot gives the messages with the file, whose used pages are used, one after the other. They hold as much as
-// etcd reads at once, and the last is the file's hash.
-func etcdSnapshot(header string, used []byte, size int) func() []byte {
+// boltAround is what lies before the used pages of a file of a size and after them: its description, twice, and the list
+// of the pages that are free. Those are empty, and are the rest of the file.
+func boltAround(used, size, changes int) (start, list []byte, all int) {
 	le := binary.LittleEndian
-	inUse := uint64(len(used)/boltPage) + 2
-	pages := max(uint64(size/boltPage), inUse+8) //nolint:gosec // small
-	list := make([]byte, 16)
+	inUse := uint64(used/boltPage) + 2           //nolint:gosec // small
+	pages := max(uint64(size/boltPage), inUse+2) //nolint:gosec // small
+	list = make([]byte, 16)
 	for p := inUse; p < pages; p++ {
 		list = le.AppendUint64(list, p)
 	}
@@ -165,14 +163,26 @@ func etcdSnapshot(header string, used []byte, size int) func() []byte {
 		le.PutUint64(m[16:], inUse-1) // the bucket of buckets, which was written last
 		le.PutUint64(m[32:], inUse)
 		le.PutUint64(m[40:], pages)
-		le.PutUint64(m[48:], 2*pages+id)
+		le.PutUint64(m[48:], uint64(changes&^1)+id) //nolint:gosec // counted
 		h := fnv.New64a()
 		_, _ = h.Write(m[:56])
 		le.PutUint64(m[56:], h.Sum64())
 		return b
 	}
-	start := append(meta(0), meta(1)...)
-	sum, at, all := sha256.New(), 0, int(pages)*boltPage //nolint:gosec // a few MB
+	return append(meta(0), meta(1)...), list, int(pages) * boltPage //nolint:gosec // a few MB
+}
+
+// boltWhole is a file up to where the free pages begin.
+func boltWhole(used []byte, size, changes int) []byte {
+	start, list, _ := boltAround(len(used), size, changes)
+	return slices.Concat(start, used, list)
+}
+
+// etcdSnapshot gives the messages with the file, whose used pages are used, one after the other. They hold as much as
+// etcd reads at once, and the last is the file's hash.
+func etcdSnapshot(header string, used []byte, size int) func() []byte {
+	start, list, all := boltAround(len(used), size, 2*size/boltPage)
+	sum, at := sha256.New(), 0
 	return func() []byte {
 		if at > all {
 			return nil

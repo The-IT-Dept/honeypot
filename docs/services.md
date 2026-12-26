@@ -139,12 +139,12 @@ Clients may offer tools to the models. A call is carried out on the machine of w
 | `sdwebui`, `gradio` | 7860 | Stable Diffusion web UI, and a plain Gradio app |
 | `langflow` | 7860 | Langflow, of a version from before 1.3. In a browser its page stays empty until its scripts are recorded |
 | `mlflow` | 5000 | MLflow tracking server |
-| `n8n` | 5678 | n8n |
+| `n8n` | 5678 | n8n. Its database is `/root/.n8n/database.sqlite`: workflows, users, and credentials that open with the key in `/root/.n8n/config`. What somebody makes in n8n, Flowise, AnythingLLM or Portainer is in the file too, for them alone |
 | `triton` | 8000 | Triton Inference Server |
-| `qdrant`, `chroma` | 6333, 8000 | Vector databases, which keep and find what is stored in them |
+| `qdrant`, `chroma` | 6333, 8000 | Vector databases, which keep and find what is stored in them. The collections that Chroma begins with are in `/opt/chroma/data/chroma.sqlite3` |
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
-| `flowise` | 3000 | Flowise 2 or 3, whose settings for a tool server are JavaScript that it runs (CVE-2025-59528) |
-| `anythingllm` | 3001 | AnythingLLM, which tells anybody its settings and a key with them (CVE-2026-24477). On most installs its tokens are signed with the secret of its example, so that everybody can write one |
+| `flowise` | 3000 | Flowise 2 or 3, whose settings for a tool server are JavaScript that it runs (CVE-2025-59528). Its database is `/root/.flowise/database.sqlite`, and the key of the credentials in it lies beside it |
+| `anythingllm` | 3001 | AnythingLLM, which tells anybody its settings and a key with them (CVE-2026-24477). On most installs its tokens are signed with the secret of its example, so that everybody can write one. Its database is `anythingllm.db` |
 | `marimo` | 2718 | A marimo notebook, whose terminal asks nobody for the password (CVE-2026-39987) |
 | `openclaw` | 18789 | The gateway of OpenClaw, a personal assistant with a shell. On half of the installs it needs no token. What it is told to do, it does in the shell of this honeypot |
 | `mcp-inspector`, `mcp-inspector-ui` | 6277, 6274 | The MCP Inspector, which starts the program that a request names (CVE-2025-49596), and its page |
@@ -168,7 +168,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Cra
 | `argo-workflows` | 2746 | Argo Workflows' server without logins. A workflow is one of the cluster's, `kubectl get wf` has it too, and its steps are pods as above. Over HTTP only, not gRPC, which `argo` needs `ARGO_HTTP1=true` for | |
 | `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC. etcd has the cluster in it as Kubernetes keeps it, secrets too, and what is written there is in the cluster | `vault` has `sealed`: `true` |
 | `minio` | 9000 | S3 storage. The buckets with models and datasets hold the same files as the machine, byte for byte, and ranges of them can be had; `backups` has a dump of the tracking database for each of the last nights | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
-| `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
+| `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Portainer's database is `/opt/portainer/data/portainer.db`, a real file of bbolt. Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
 | `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |
 | `prometheus`, `grafana` | 9090, 3000 | Grafana's users, data sources and dashboard are in `/var/lib/grafana/grafana.db`, which is a real SQLite file and opens with Python's `sqlite3` | |
 
@@ -183,7 +183,7 @@ What a visitor writes to one of these is there when it looks again, from the sam
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
 | `redis` | 6379 | Redis 7.0.15 of Ubuntu 24.04, open. The usual tricks with `CONFIG SET`, modules and Lua work as far as the pretend machine goes; it copies from no master, so what a rogue one offers is not fetched | `auth`: `open` (the default), or `password` to ask for one, of which the first is right |
-| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | The first password for a user gets in, and queries have answers. `SHUTDOWN` or `RESTART` in MySQL ends the server for that address alone, for the few seconds systemd takes to have it back. PostgreSQL has large objects, `COPY … TO PROGRAM` and functions in C, whose code is kept and never run | |
+| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | The first password for a user gets in, and queries have answers. The dumps of PostgreSQL that lie about can be read with `pg_restore`. `SHUTDOWN` or `RESTART` in MySQL ends the server for that address alone, for the few seconds systemd takes to have it back. PostgreSQL has large objects, `COPY … TO PROGRAM` and functions in C, whose code is kept and never run | |
 | `clickhouse`, `couchdb` | 8123, 5984 | | |
 | `memcached` | 11211 | TCP only, since over UDP it would amplify attacks | |
 | `ldap` | 389, 636 | | `tls`: see below |

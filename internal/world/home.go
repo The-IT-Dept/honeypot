@@ -121,7 +121,8 @@ func (b *builder) homes() {
 	put(wb+"/files/output.log", 0o644, ended, trainLog(m))
 	put(wb+"/files/config.yaml", 0o644, begun, "_wandb:\n    value:\n        cli_version: "+WheelVersion("wandb")+"\nlr:\n    value: 0.0003\n")
 	put(wb+"/run-"+wid+".wandb", 0o644, ended, "")
-	t.Add(home+"/"+wb+"/run-"+wid+".wandb", &vfs.Node{Mode: 0o644, UID: uid, GID: uid, MTime: ended, Data: []byte(":W&B\x00\x00\x00"), Size: 7_340_032 + int64(m.Seed.Int("wandb/size", 900_000))})
+	rf := newRunFile(m, wid)
+	t.Add(home+"/"+wb+"/run-"+wid+".wandb", &vfs.Node{Mode: 0o644, UID: uid, GID: uid, MTime: ended, Size: rf.Size(), Body: vfs.NewBody(home+"/"+wb+"/run-"+wid+".wandb", rf, rf.Size())})
 	t.Add(home+"/pretrain/wandb/latest-run", &vfs.Node{Mode: fs.ModeSymlink | 0o777, UID: uid, GID: uid, MTime: begun, Target: name})
 	if Asking(m) {
 		put("pretrain/AGENTS.md", 0o644, m.Installed, agentsFile(m))

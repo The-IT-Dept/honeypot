@@ -99,14 +99,14 @@ func (v *Visitor) awsHTTP(host, service, bucket string, q *http.Request, body []
 		return v.bedrockStranger(host, q, body), true
 	}
 	if !ok {
-		if service == "s3" && bucket != "" && slices.Contains(bucketNames(v.M), bucket) { // nobody else has it, so nobody else is asked
+		if service == "s3" && bucket != "" && slices.Contains(world.BucketNames(v.M), bucket) { // nobody else has it, so nobody else is asked
 			return v.s3Fault(q, bucket, path, fault(403, "AccessDenied", "Access Denied")), true
 		}
 		return Answer{}, false
 	}
 	whose := WhoseKey(v.M, s.id)
 	if whose == Theirs && s.id != world.Bait(v.M).S3ID {
-		if service != "s3" || !slices.Contains(bucketNames(v.M), bucket) {
+		if service != "s3" || !slices.Contains(world.BucketNames(v.M), bucket) {
 			v.call("aws", service, s.id, Theirs, "left alone")
 			return Answer{}, false
 		}

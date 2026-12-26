@@ -375,18 +375,22 @@ func (b *builder) control() {
 	t.Dir("/var/lib/etcd/member/snap", 0o700, m.Boot)
 	t.Dir("/var/lib/etcd/member/wal", 0o700, m.Boot)
 	const term = 4
+	files := Etcd
 	index := int64(m.Boot.Sub(at)/time.Second) * 21 / 10
 	for i := range 5 {
 		n := index - int64(i)*10001
-		t.Add(fmt.Sprintf("/var/lib/etcd/member/snap/%016x-%016x.snap", term, n), &vfs.Node{Mode: 0o644, MTime: m.Boot.Add(-time.Duration(i) * 79 * time.Minute), Size: 14_208 + n%977})
-		t.Add(fmt.Sprintf("/var/lib/etcd/member/wal/%016x-%016x.wal", 40-i, n), &vfs.Node{Mode: 0o600, MTime: m.Boot.Add(-time.Duration(i) * 79 * time.Minute), Size: 64_000_000, Rest: vfs.Zeros})
-	}
-	t.Add("/var/lib/etcd/member/snap/db", &vfs.Node{Mode: 0o600, MTime: m.Boot, Size: 61_440_000 + 4096*int64(m.Own().Int("etcd/db", 4000)), Gen: func(now time.Time) []byte {
-		if Etcd == nil {
-			return make([]byte, 4096)
+		then := m.Boot.Add(-time.Duration(i) * 79 * time.Minute)
+		if files.State == nil {
+			continue
 		}
-		return Etcd(m, now)
-	}, Rest: vfs.Zeros})
+		t.Add(fmt.Sprintf("/var/lib/etcd/member/snap/%016x-%016x.snap", term, n), &vfs.Node{Mode: 0o644, MTime: then, Data: files.State(term, n)})
+		name := fmt.Sprintf("/var/lib/etcd/member/wal/%016x-%016x.wal", 40-i, n)
+		log, size := files.Log(m, n, i == 0)
+		t.Add(name, &vfs.Node{Mode: 0o600, MTime: then, Size: size, Body: vfs.NewBody(name, log, size)})
+	}
+	db := &vfs.Node{Mode: 0o600, MTime: m.Boot}
+	store(m, "/var/lib/etcd/member/snap/db", db)
+	t.Add("/var/lib/etcd/member/snap/db", db)
 	slurm := func(name string, mode fs.FileMode, data string) {
 		t.Add("/var/spool/slurmctld/"+name, &vfs.Node{Mode: mode, UID: 989, GID: 989, MTime: m.Boot, Data: []byte(data)})
 	}
@@ -429,8 +433,16 @@ func ZoneSerial(m *identity.Machine) uint32 {
 	return uint32(n)
 }
 
-// Etcd gives the beginning of the control plane's database, which whoever knows the cluster's objects sets.
-var Etcd func(m *identity.Machine, now time.Time) []byte
+// EtcdFiles make what the control plane's etcd leaves on the disk, besides its database.
+type EtcdFiles struct {
+	Backup     func(m *identity.Machine, at time.Time) []byte // of the database, as etcdctl makes it
+	BackupSize func(m *identity.Machine) int64
+	State      func(term, index int64) []byte                                       // a file .snap
+	Log        func(m *identity.Machine, index int64, last bool) (vfs.Maker, int64) // a file .wal, and its size
+}
+
+// Etcd are they. Whoever knows the cluster's objects sets it.
+var Etcd EtcdFiles
 
 // AdminConf is one of kubeadm's configuration files, with the certificate that it lets in with.
 func AdminConf(m *identity.Machine, name string) string {

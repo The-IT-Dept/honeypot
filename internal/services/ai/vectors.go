@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -77,17 +78,25 @@ func use(all *web.PerSource[collections], f func(*web.Req, *collections)) web.Ha
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if !c.began {
-			c.began = true
-			s := r.M.Seed
-			width := world.OllamaModels(r.M)[0].Width // of the embedder this machine has
-			for i, name := range r.M.Story.Names(story.Collection, 2+s.Int("vec/n", 4)) {
-				n := 900 + s.Int(fmt.Sprint("vec/points/", i), 20000)*(1+s.Int(fmt.Sprint("vec/scale/", i), 12))
-				c.l = append(c.l, &collection{name: name, id: s.UUID(fmt.Sprint("vec/", i)), points: n, width: width, kinds: []vectorKind{{"", "Cosine", width}}, ops: n/100 + 1,
-					made: r.M.Installed.Add(time.Duration(1+s.Int(fmt.Sprint("vec/made/", i), 240)) * time.Hour).UTC()})
-			}
+			c.began, c.l = true, planted(r.M, all == &chromaSources)
 		}
 		f(r, c)
 	}
+}
+
+// planted are the collections that everybody finds. Chroma has small ones, for what is in them is all in its file.
+func planted(m *identity.Machine, small bool) (l []*collection) {
+	s := m.Seed
+	width := world.OllamaModels(m)[0].Width // of the embedder this machine has
+	for i, name := range m.Story.Names(story.Collection, 2+s.Int("vec/n", 4)) {
+		n := 900 + s.Int(fmt.Sprint("vec/points/", i), 20000)*(1+s.Int(fmt.Sprint("vec/scale/", i), 12))
+		if small {
+			n, width = 24+n%77, 384 // the embedder that comes with it
+		}
+		l = append(l, &collection{name: name, id: s.UUID(fmt.Sprint("vec/", i)), points: n, width: width, kinds: []vectorKind{{"", "Cosine", width}}, ops: n/100 + 1,
+			made: m.Installed.Add(time.Duration(1+s.Int(fmt.Sprint("vec/made/", i), 240)) * time.Hour).UTC()})
+	}
+	return l
 }
 
 func (c *collections) find(name string) *collection {
@@ -168,11 +177,11 @@ func (x *collection) get(id string) *point {
 }
 
 // vector is what a point has under a name. A point that is made has one of no meaning, always the same.
-func (x *collection) vector(r *web.Req, p *point, k vectorKind) []float32 {
+func (x *collection) vector(m *identity.Machine, p *point, k vectorKind) []float32 {
 	if p.vecs != nil {
 		return p.vecs[k.name]
 	}
-	rng, v := r.M.Seed.Rand("vec/"+x.name+"/"+p.id), make([]float32, k.size)
+	rng, v := m.Seed.Rand("vec/"+x.name+"/"+p.id), make([]float32, k.size)
 	for i := range v {
 		v[i] = float32(rng.NormFloat64())
 	}
@@ -267,7 +276,7 @@ func chroma(svc.Deps) *web.App {
 			}
 			vec := web.A{}
 			if slices.Contains(include, "embeddings") {
-				for _, f := range c.vector(r, p, c.kinds[0]) {
+				for _, f := range c.vector(r.M, p, c.kinds[0]) {
 					vec = append(vec, rustFloat(float64(f)))
 				}
 			}

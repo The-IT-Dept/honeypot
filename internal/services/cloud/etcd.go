@@ -369,7 +369,7 @@ func etcd(svc.Deps) *web.App {
 			})),
 			web.On("POST", "/v3/maintenance/status", v3(func(r *web.Req) {
 				n := notes.For(r)
-				rev, all, used := num(n.rev(r)+4100), etcdSize(r), len(n.file(r))
+				rev, all, used := num(n.rev(r)+4100), etcdSize(r.M), len(n.file(r))
 				r.JSON(200, web.O{"header", header(r), "version", etcdVersion, "dbSize", fmt.Sprint(max(all, used)), "leader", etcdMember, "raftIndex", rev, "raftTerm", fmt.Sprint(etcdTerm), "raftAppliedIndex", rev, "dbSizeInUse", fmt.Sprint(used)})
 			})),
 			web.On("POST", "/v3/cluster/member/list", v3(func(r *web.Req) {

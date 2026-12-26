@@ -94,7 +94,7 @@ func flowise(d svc.Deps) *web.App {
 		on("GET", "public-chatflows/{id}", flowiseOne), on("GET", "chatflows-streaming/{id}", say(web.O{"isStreaming", true})), on("GET", "chatflows-uploads/{id}", say(web.O{"isSpeechToTextEnabled", false, "isImageUploadAllowed", false, "isRAGFileUploadAllowed", false, "imgUploadSizeAndTypes", web.A{}, "fileUploadSizeAndTypes", web.A{}})),
 		on("GET", "public-chatbotConfig/{id}", say(web.O{"uploads", web.O{"isSpeechToTextEnabled", false, "isImageUploadAllowed", false, "isRAGFileUploadAllowed", false, "imgUploadSizeAndTypes", web.A{}, "fileUploadSizeAndTypes", web.A{}}})),
 		on("POST", "prediction/{id}", flowisePredict), on("POST", "internal-prediction/{id}", user(flowisePredict)),
-		on("GET", "apikey", user(func(r *web.Req) { r.JSON(200, web.A{flowiseKeyRow(r)}) })), on("GET", "verify/apikey/{key}", func(r *web.Req) {
+		on("GET", "apikey", user(func(r *web.Req) { r.JSON(200, web.A{flowiseKeyRow(r.M)}) })), on("GET", "verify/apikey/{key}", func(r *web.Req) {
 			if r.Arg("key") != flowiseKey(r.M) {
 				r.HTML(401, "Unauthorized")
 				return
@@ -308,6 +308,7 @@ func flowiseSave(r *web.Req) {
 		s.flows = slices.Clone(s.flows[1:])
 	}
 	s.mu.Unlock()
+	s.write(r)
 	r.JSON(200, f)
 }
 
@@ -325,8 +326,9 @@ func flowiseOne(r *web.Req) {
 		r.Command("delete flow "+id, nil)
 		s := flowiseStore.For(r)
 		s.mu.Lock()
-		s.flows = slices.DeleteFunc(s.flows, func(o web.O) bool { return o.Get("id") == id })
+		s.flows = slices.DeleteFunc(slices.Clone(s.flows), func(o web.O) bool { return o.Get("id") == id })
 		s.mu.Unlock()
+		s.write(r)
 		r.JSON(200, web.O{"raw", web.A{}, "affected", 1})
 	default:
 		r.JSON(200, f)
@@ -380,17 +382,16 @@ func flowisePredict(r *web.Req) {
 	r.JSON(200, web.O{"text", text, "question", asked, "chatId", event.Cut(chat, 100), "chatMessageId", web.UUID(), "sessionId", event.Cut(chat, 100), "memoryType", "Buffer Memory"})
 }
 
-func flowiseKeyRow(r *web.Req) web.O {
-	at := flowiseAt(r.M).UTC()
-	return web.O{"keyName", "DefaultKey", "apiKey", flowiseKey(r.M), "apiSecret", world.Token(r.M.Seed, "flowise/secret", "0123456789abcdef", 128) + "." + r.M.Seed.Hex("flowise/salt", 16), "createdAt", fmt.Sprintf("%02d-%s-%02d", at.Day(), at.Format("Jan"), at.Year()%100), "id", r.M.Seed.Hex("flowise/key/id", 32), "chatFlows", web.A{}}
+func flowiseKeyRow(m *identity.Machine) web.O {
+	at := flowiseAt(m).UTC()
+	return web.O{"keyName", "DefaultKey", "apiKey", flowiseKey(m), "apiSecret", world.Token(m.Seed, "flowise/secret", "0123456789abcdef", 128) + "." + m.Seed.Hex("flowise/salt", 16), "createdAt", fmt.Sprintf("%02d-%s-%02d", at.Day(), at.Format("Jan"), at.Year()%100), "id", m.Seed.Hex("flowise/key/id", 32), "chatFlows", web.A{}}
 }
 
 // flowiseSecrets are its stored credentials, which it never gives away whole.
 func flowiseSecrets(m *identity.Machine) web.A {
 	l := web.A{}
-	for i, x := range [][2]string{{"vllm", "openAIApi"}, {"openai", "openAIApi"}, {"anthropic", "anthropicApi"}, {world.AppDB(m), "PostgresApi"}} {
-		at := n8nTime(flowiseAt(m).Add(time.Duration(i*i*9+4) * time.Minute))
-		l = append(l, web.O{"id", m.Seed.UUID("flowise/credential/" + itoa(i)), "name", x[0], "credentialName", x[1], "createdDate", at, "updatedDate", at})
+	for _, c := range flowiseCredentials(m) {
+		l = append(l, web.O{"id", c.id, "name", c.name, "credentialName", c.kind, "createdDate", n8nTime(c.at), "updatedDate", n8nTime(c.at)})
 	}
 	return l
 }
@@ -469,7 +470,7 @@ func flowiseLogin(r *web.Req) {
 	}
 	r.W.Add("Set-Cookie", "token="+r.JWT(claims(time.Hour))+"; Path=/; HttpOnly; SameSite=Lax")
 	r.W.Add("Set-Cookie", "refreshToken="+r.JWT(claims(30*24*time.Hour))+"; Path=/; HttpOnly; SameSite=Lax")
-	role := s.UUID("flowise/role")
+	role := flowiseRole(r.M, 0)
 	r.JSON(200, web.O{"id", id, "email", mail, "name", r.M.Story.People[0].Name(), "roleId", role, "activeOrganizationId", org, "activeOrganizationSubscriptionId", nil, "activeOrganizationCustomerId", nil, "activeOrganizationProductId", "", "isOrganizationAdmin", true, "activeWorkspaceId", space, "activeWorkspace", "Default Workspace",
 		"assignedWorkspaces", web.A{web.O{"id", space, "name", "Default Workspace", "role", "owner", "organizationId", org}}, "isApiKeyValidated", true, "permissions", web.A{"organization", "workspace"}, "features", web.O{}, "isSSO", false})
 }
@@ -487,15 +488,15 @@ func flowiseForgot(r *web.Req) {
 	s.token, s.until = web.RandomToken(64), r.Now.Add(15*time.Minute)
 	token, until := s.token, s.until
 	s.mu.Unlock()
-	r.JSON(201, web.O{"user", flowiseUser(r, mail, token, until), "organization", web.O{}, "organizationUser", web.O{}, "workspace", web.O{}, "workspaceUser", web.O{}, "role", web.O{}})
+	r.JSON(201, web.O{"user", flowiseUser(r.M, mail, token, until, r.Now), "organization", web.O{}, "organizationUser", web.O{}, "workspace", web.O{}, "workspaceUser", web.O{}, "role", web.O{}})
 }
 
-func flowiseUser(r *web.Req, mail string, token, until any) web.O {
+func flowiseUser(m *identity.Machine, mail string, token, until any, now time.Time) web.O {
 	if t, ok := until.(time.Time); ok {
 		until = n8nTime(t)
 	}
-	at, id := n8nTime(flowiseAt(r.M)), r.M.Seed.UUID("flowise/user")
-	return web.O{"id", id, "name", r.M.Story.People[0].Name(), "email", mail, "credential", "$2a$05$" + world.Token(r.M.Seed, "flowise/hash", web.Alnum+"./", 53), "tempToken", token, "tokenExpiry", until, "status", "active", "createdDate", at, "updatedDate", n8nTime(r.Now), "createdBy", id, "updatedBy", id}
+	at, id := n8nTime(flowiseAt(m)), m.Seed.UUID("flowise/user")
+	return web.O{"id", id, "name", m.Story.People[0].Name(), "email", mail, "credential", world.Bcrypt(m, "flowise", "$2a$05$"), "tempToken", token, "tokenExpiry", until, "status", "active", "createdDate", at, "updatedDate", n8nTime(now), "createdBy", id, "updatedBy", id}
 }
 
 func flowiseReset(r *web.Req) {
@@ -516,6 +517,6 @@ func flowiseReset(r *web.Req) {
 		flowiseFail(r, 400, "Invalid Temporary Token")
 	default:
 		r.Deps.Access.Set(r.Sess.Src.Addr(), mail, word)
-		r.JSON(201, web.O{"user", flowiseUser(r, mail, nil, nil), "organization", web.O{}, "organizationUser", web.O{}, "workspace", web.O{}, "workspaceUser", web.O{}, "role", web.O{}})
+		r.JSON(201, web.O{"user", flowiseUser(r.M, mail, nil, nil, r.Now), "organization", web.O{}, "organizationUser", web.O{}, "workspace", web.O{}, "workspaceUser", web.O{}, "role", web.O{}})
 	}
 }

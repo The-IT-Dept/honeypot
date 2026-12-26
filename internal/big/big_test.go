@@ -14,7 +14,9 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 var key = NewKey([]byte("a seed"))
@@ -284,9 +286,18 @@ func BenchmarkFill(b *testing.B) {
 	}
 }
 
+type counted struct{}
+
+func (counted) Fill(b []byte, off int64, _ uint64) {
+	for i := range b {
+		b[i] = byte(off) + byte(i)
+	}
+}
+
 // A tar file has the members that it was given, whichever way it is read.
 func TestTar(t *testing.T) {
-	b := NewTar(7, []Member{{Header: tar.Header{Name: "db/", Typeflag: tar.TypeDir, Mode: 0o700}}, {Header: tar.Header{Name: "db/a.gz", Mode: 0o600, Size: 100_001}, Data: []byte("\x1f\x8b")}, {Header: tar.Header{Name: "b.yml", Mode: 0o644, Size: 5}, Data: []byte("a: 1\n")}})
+	b := NewTar(7, []Member{{Header: tar.Header{Name: "db/", Typeflag: tar.TypeDir, Mode: 0o700}}, {Header: tar.Header{Name: "db/a.gz", Mode: 0o600, Size: 100_001}, Data: []byte("\x1f\x8b")}, {Header: tar.Header{Name: "b.yml", Mode: 0o644, Size: 5}, Data: []byte("a: 1\n")},
+		{Header: tar.Header{Name: "c", Mode: 0o600, Size: 1000}, Body: counted{}}})
 	all := make([]byte, b.Size())
 	b.Fill(all, 0, 0)
 	for off := int64(0); off < b.Size(); off += 777 {
@@ -310,7 +321,35 @@ func TestTar(t *testing.T) {
 		}
 		got += fmt.Sprintf("%s %d %q\n", h.Name, h.Size, d[:min(2, len(d))])
 	}
-	if want := "db/ 0 \"\"\ndb/a.gz 100001 \"\\x1f\\x8b\"\nb.yml 5 \"a:\"\n"; got != want || b.Size()%10240 != 0 {
+	if want := "db/ 0 \"\"\ndb/a.gz 100001 \"\\x1f\\x8b\"\nb.yml 5 \"a:\"\nc 1000 \"\\x00\\x01\"\n"; got != want || b.Size()%10240 != 0 {
 		t.Errorf("%d bytes:\n%s", b.Size(), got)
+	}
+}
+
+// A Java archive has a directory, and every class the sum that stands there.
+func TestJar(t *testing.T) {
+	for _, size := range []int64{6_000, 31_000, 77_777, 1_308_720} {
+		j := NewJar(5, size, "Manifest-Version: 1.0\r\n\r\n", time.Date(2025, 4, 3, 2, 1, 0, 0, time.UTC), []string{"org/a/b", "org/a/c"}, []string{"Data", "Node", "Tree"})
+		all := make([]byte, j.Size())
+		j.Fill(all, 0, 0)
+		z, err := zip.NewReader(bytes.NewReader(all), j.Size())
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, f := range z.File {
+			b := read(t, f)
+			if seen[f.Name] || strings.HasSuffix(f.Name, ".class") && !bytes.HasPrefix(b, []byte("\xca\xfe\xba\xbe")) {
+				t.Errorf("%s twice, or no class", f.Name)
+			}
+			seen[f.Name] = true
+		}
+		if len(z.File) < 3 || j.Size() != size {
+			t.Errorf("%d files in %d bytes, for %d", len(z.File), j.Size(), size)
+		}
+		p := make([]byte, size-2111)
+		if j.Fill(p, 1111, 0); !bytes.Equal(p, all[1111:size-1000]) {
+			t.Error("a piece is another")
+		}
 	}
 }

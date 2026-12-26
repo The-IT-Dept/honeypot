@@ -14,7 +14,7 @@ ollama	Ollama is running
 *	\.version(\.(number|build_[a-z]+|lucene_version|minimum_[a-z_]+))?=[0-9a-z].*
 adb	CNXN
 argocd	\.Version=v3\..*|\.(error|message)=no session information|Argo CD( CLI)?|Your browser does not support JavaScript\. Please enable JavaScript to view the site\. Alternatively, Argo CD can be used with the
-chroma	\.dimension=(768|1024)|\.configuration_json\.hnsw\.ef_construction=100|\.(database|tenant)=default_(database|tenant)|=1\.0\.0
+chroma	\.dimension=(384|768|1024)|\.configuration_json\.hnsw\.ef_construction=100|\.(database|tenant)=default_(database|tenant)|=1\.0\.0
 clickhouse	INFORMATION_SCHEMA|information_schema|default|system|X-Clickhouse-(Format|Timezone): .*
 # ComfyUI and the web UI for Stable Diffusion say what they were started with; these are their own defaults.
 comfyui	ComfyUI|\.devices\.type=cuda|\.system\.(argv=(main\.py|--listen|--port|0\.0\.0\.0|8188)|os=linux|(comfyui|pytorch|python|installed_templates|required_frontend|required_templates)_version=.*|deploy_environment=local-git)

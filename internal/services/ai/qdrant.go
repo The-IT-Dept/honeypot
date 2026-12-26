@@ -229,11 +229,11 @@ func qdrant(svc.Deps) *web.App {
 		}
 		switch {
 		case vectors && len(x.kinds) == 1 && x.kinds[0].name == "":
-			o = append(o, "vector", vector(x.vector(r, p, x.kinds[0])))
+			o = append(o, "vector", vector(x.vector(r.M, p, x.kinds[0])))
 		case vectors:
 			named := web.O{}
 			for _, k := range x.kinds {
-				named = append(named, k.name, vector(x.vector(r, p, k)))
+				named = append(named, k.name, vector(x.vector(r.M, p, k)))
 			}
 			o = append(o, "vector", named)
 		}
@@ -365,7 +365,7 @@ func qdrant(svc.Deps) *web.App {
 					fail(r, 404, "Not found: No point with id "+id+" found")
 					return
 				}
-				v, except = slices.Clone(x.vector(r, p, k)), id
+				v, except = slices.Clone(x.vector(r.M, p, k)), id
 			}
 			if len(v) != k.size {
 				fail(r, 400, fmt.Sprintf("Wrong input: Vector dimension error: expected dim: %d, got %d", k.size, len(v)))
@@ -486,7 +486,7 @@ func qdrant(svc.Deps) *web.App {
 				have, _ := v.(web.O)
 				n := &point{id: id, payload: web.Compact.JSON(do(have, sent, web.Strs(in, "keys"))), vecs: map[string][]float32{}, op: x.ops + 1}
 				for _, k := range x.kinds {
-					n.vecs[k.name] = x.vector(r, p, k)
+					n.vecs[k.name] = x.vector(r.M, p, k)
 				}
 				l.put(x, n)
 			}

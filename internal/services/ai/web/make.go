@@ -26,6 +26,9 @@ func RandomToken(n int) string { return random(Alnum, n) }
 // RandomHex returns 2n random hex digits.
 func RandomHex(n int) string { return random("0123456789abcdef", 2*n) }
 
+// RandomDigits returns n random digits, of which the first is not 0.
+func RandomDigits(n int) string { return random("123456789", 1) + random("0123456789", n-1) }
+
 // UUID returns a random UUID.
 func UUID() string {
 	h := []byte(RandomHex(16))

@@ -136,6 +136,32 @@ func TestBackups(t *testing.T) {
 				t.Errorf("%s", b)
 			}
 		}
+		if !strings.HasSuffix(h.Name, ".gz") {
+			continue
+		}
+		g, err := gzip.NewReader(z)
+		if err != nil {
+			t.Fatal(h.Name, err)
+		}
+		if h.Name == "db/database.sql.gz" {
+			b, err := io.ReadAll(g)
+			if s := string(b); err != nil || !strings.Contains(s, "\nCOPY public.users (id, email, ") || !strings.Contains(s, "\t"+world.Staff(m)[1]+"\tactive\t0\n") || !strings.HasSuffix(s, "PostgreSQL database dump complete\n--\n\n") {
+				t.Errorf("%v: the dump is\n%.3000s", err, s)
+			}
+			continue
+		}
+		for in := tar.NewReader(io.LimitReader(g, 1<<20)); ; { // all of it would be gigabytes
+			f, err := in.Next()
+			if err != nil {
+				if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Error(h.Name, err)
+				}
+				break
+			}
+			if !strings.HasPrefix(f.Name, "./") {
+				t.Errorf("%s in %s", f.Name, h.Name)
+			}
+		}
 	}
 	if !strings.Contains(names, "db/database.sql.gz\nrepositories/\nrepositories/@hashed/") || !strings.HasSuffix(names, "ci_secure_files.tar.gz\n") {
 		t.Error(names)

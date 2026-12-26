@@ -362,39 +362,64 @@ func (g *pgServer) ask(q string) ([]answer, error) {
 
 // statements splits a script at the semicolons that are not inside a string or a comment. rest is what is not ended yet.
 func statements(s string) (l []string, rest string) {
+	var x splitter
+	l = x.add(s)
+	return l, x.sql.String()
+}
+
+// splitter does that with a script that comes line by line, and reads each line once: a string may go on over a million.
+type splitter struct {
+	sql  strings.Builder // the statement that is not ended yet
+	open string          // what ends the string or comment that it is in
+	some bool            // there is more to it than space
+}
+
+// add takes the next line, or several whole ones, and gives the statements that end in it.
+func (x *splitter) add(s string) (l []string) {
 	from := 0
 	for i := 0; i < len(s); i++ {
-		end := func(open int, by string) int { // of what starts here
-			if n := strings.Index(s[i+open:], by); n >= 0 {
-				return i + open + n + len(by) - 1
+		c := s[i]
+		x.some = x.some || c != ' ' && c != '\t' && c != '\n' && c != '\r'
+		switch {
+		case x.open == "'" || x.open == `"` || x.open == "`":
+			if c == '\\' && x.open != "`" {
+				i++
+			} else if c == x.open[0] {
+				x.open = ""
 			}
-			return len(s)
-		}
-		switch c := s[i]; {
+		case x.open != "":
+			if n := strings.Index(s[i:], x.open); n >= 0 {
+				i += n + len(x.open) - 1
+				x.open = ""
+			} else {
+				i = len(s)
+			}
 		case c == '\'' || c == '"' || c == '`':
-			for i++; i < len(s) && s[i] != c; i++ {
-				if s[i] == '\\' && c != '`' {
-					i++
-				}
-			}
+			x.open = s[i : i+1]
 		case strings.HasPrefix(s[i:], "--"):
-			i = end(2, "\n")
+			x.open = "\n"
+			i++
 		case strings.HasPrefix(s[i:], "/*"):
-			i = end(2, "*/")
+			x.open = "*/"
+			i++
 		case c == '$' && (i == 0 || !wordByte(s[i-1])):
 			n := 1
 			for i+n < len(s) && wordByte(s[i+n]) {
 				n++
 			}
 			if i+n < len(s) && s[i+n] == '$' {
-				i = end(n+1, s[i:i+n+1])
+				x.open = s[i : i+n+1]
+				i += n
 			}
 		case c == ';':
-			l = append(l, s[from:i])
-			from = i + 1
+			x.sql.WriteString(s[from:i])
+			l = append(l, x.sql.String())
+			x.sql.Reset()
+			from, x.some = i+1, false
 		}
 	}
-	return l, s[from:]
+	x.sql.WriteString(s[from:])
+	return l
 }
 
 func wordByte(c byte) bool {

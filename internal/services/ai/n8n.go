@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -40,6 +41,7 @@ type n8nFlow struct {
 	active     bool
 	body       web.O // nodes, connections, settings
 	made, last time.Time
+	version    string
 }
 
 type n8nRun struct {
@@ -96,7 +98,7 @@ func n8n(svc.Deps) *web.App {
 		}
 		name := r.M.Story.People[0].Name()
 		first, last, _ := strings.Cut(name, " ")
-		at := n8nTime(r.M.Installed.Add(33 * time.Hour))
+		at := n8nTime(n8nBegan(r.M))
 		return web.O{"createdAt", at, "updatedAt", at, "id", r.M.Seed.UUID("n8n/user"), "email", mail, "firstName", first, "lastName", last, "personalizationAnswers", nil, "settings", web.O{"userActivated", true}, "disabled", false, "mfaEnabled", false, "lastActiveAt", r.Now.Format("2006-01-02"), "role", "global:owner", "isPending", false, "signInType", "email", "isOwner", true, "mfaAuthenticated", false,
 			"globalScopes", web.A{"user:create", "user:read", "user:update", "user:delete", "user:list", "workflow:create", "workflow:read", "workflow:update", "workflow:delete", "workflow:list", "workflow:share", "workflow:execute", "workflow:move", "credential:create", "credential:read", "credential:update", "credential:delete", "credential:list", "project:create", "project:read", "project:list", "tag:create", "tag:read", "variable:create", "variable:read", "variable:list"}}
 	}
@@ -151,8 +153,9 @@ func n8n(svc.Deps) *web.App {
 			if on, ok := web.At(v, "active").(bool); ok {
 				f.active = on
 			}
-			f.last = r.Now
+			f.last, f.version = r.Now, web.UUID()
 		})
+		s.write(r)
 		r.Command("save workflow "+f.name, map[string]any{"active": f.active, "workflow": event.Cut(string(r.Body), maxFlow)})
 		return f
 	}
@@ -174,7 +177,7 @@ func n8n(svc.Deps) *web.App {
 			if !ok {
 				w, _ = v.(web.O)
 			}
-			g := &n8nFlow{id: r.Arg("id"), name: event.Cut(web.Str(w, "name"), 200), body: w, made: r.Now, last: r.Now}
+			g := &n8nFlow{id: r.Arg("id"), version: web.UUID(), name: event.Cut(web.Str(w, "name"), 200), body: w, made: r.Now, last: r.Now}
 			if len(r.Body) > maxFlow {
 				g.body = web.O{"nodes", web.List(w, "nodes")[:min(len(web.List(w, "nodes")), 16)], "connections", web.O{}}
 			}
@@ -186,7 +189,7 @@ func n8n(svc.Deps) *web.App {
 		l, s := web.A{}, flowStore.For(r)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		for _, f := range append([]*n8nFlow{formFlow(r)}, s.flows...) {
+		for _, f := range append([]*n8nFlow{formFlow(r.M)}, s.flows...) {
 			l = append(l, f.json(false))
 		}
 		return l
@@ -234,7 +237,7 @@ func n8n(svc.Deps) *web.App {
 			}
 			web.Sleep(r.Watch(), 5*time.Minute)
 		})),
-		web.On("GET", "/rest/projects", user(func(r *web.Req) { data(r, web.A{n8nProject(r)}) })), web.On("GET", "/rest/projects/my-projects", user(func(r *web.Req) { data(r, web.A{n8nProject(r).With("role", "project:personalOwner")}) })), web.On("GET", "/rest/projects/personal", user(func(r *web.Req) { data(r, n8nProject(r)) })),
+		web.On("GET", "/rest/projects", user(func(r *web.Req) { data(r, web.A{n8nProject(r.M)}) })), web.On("GET", "/rest/projects/my-projects", user(func(r *web.Req) { data(r, web.A{n8nProject(r.M).With("role", "project:personalOwner")}) })), web.On("GET", "/rest/projects/personal", user(func(r *web.Req) { data(r, n8nProject(r.M)) })),
 		web.On("GET", "/rest/tags", user(say(web.A{}))), web.On("GET", "/rest/variables", user(say(web.A{}))), web.On("GET", "/rest/api-keys", user(say(web.A{}))),
 		web.On("GET", "/rest/active-workflows", user(func(r *web.Req) {
 			l := web.A{}
@@ -258,6 +261,7 @@ func n8n(svc.Deps) *web.App {
 			s.mu.Lock()
 			s.flows = slices.DeleteFunc(s.flows, func(x *n8nFlow) bool { return x.id == f.id })
 			s.mu.Unlock()
+			s.write(r)
 			data(r, true)
 		})),
 		web.On("GET", "/rest/executions", user(func(r *web.Req) {
@@ -282,9 +286,11 @@ func n8n(svc.Deps) *web.App {
 			})
 		})),
 		web.On("GET", "/rest/credentials", user(func(r *web.Req) {
-			at := n8nTime(r.M.Installed.Add(50 * time.Hour))
-			data(r, web.A{web.O{"createdAt", at, "updatedAt", at, "id", world.Token(r.M.Seed, "n8n/credential/1", web.Alnum, 16), "name", "OpenAi account", "type", "openAiApi", "isManaged", false, "homeProject", n8nProject(r), "sharedWithProjects", web.A{}},
-				web.O{"createdAt", at, "updatedAt", at, "id", world.Token(r.M.Seed, "n8n/credential/2", web.Alnum, 16), "name", "Postgres account", "type", "postgres", "isManaged", false, "homeProject", n8nProject(r), "sharedWithProjects", web.A{}}})
+			l := web.A{}
+			for _, c := range n8nCredentials(r.M) {
+				l = append(l, web.O{"createdAt", n8nTime(c.at), "updatedAt", n8nTime(c.at), "id", c.id, "name", c.name, "type", c.kind, "isManaged", false, "homeProject", n8nProject(r.M), "sharedWithProjects", web.A{}})
+			}
+			data(r, l)
 		})),
 		web.On("POST", "/rest/credentials", user(func(r *web.Req) {
 			r.Command("create credential "+event.Cut(web.Str(r.In(), "name"), 200), map[string]any{"request": event.Cut(string(r.Body), 16<<10)})
@@ -309,9 +315,9 @@ func n8nSettings(r *web.Req) web.O {
 		"executionMode", "regular", "isMultiMain", false, "pushBackend", "websocket", "communityNodesEnabled", true, "deployment", web.O{"type", "default"}, "allowedModules", web.O{}, "enterprise", web.O{"sharing", false, "ldap", false, "saml", false, "oidc", false, "logStreaming", false, "variables", false, "sourceControl", false, "auditLogs", false, "externalSecrets", false, "projects", web.O{"team", web.O{"limit", 0}}}, "hideUsagePage", false, "license", web.O{"planName", "Community", "consumerId", "unknown", "environment", "production"}, "mfa", web.O{"enabled", true, "enforced", false}, "folders", web.O{"enabled", false}}
 }
 
-func n8nProject(r *web.Req) web.O {
-	p := r.M.Story.People[0].Name()
-	return web.O{"id", world.Token(r.M.Seed, "n8n/project", web.Alnum, 16), "name", p + " <admin@" + r.M.Domain + ">", "type", "personal", "icon", nil}
+func n8nProject(m *identity.Machine) web.O {
+	p := m.Story.People[0].Name()
+	return web.O{"id", world.Token(m.Seed, "n8n/project", web.Alnum, 16), "name", p + " <admin@" + m.Domain + ">", "type", "personal", "icon", nil}
 }
 
 // find returns the workflow of that name, one of ours included. The caller holds the lock.
@@ -321,7 +327,7 @@ func (s *flowThings) find(r *web.Req, id string) *n8nFlow {
 			return f
 		}
 	}
-	if f := formFlow(r); f.id == id {
+	if f := formFlow(r.M); f.id == id {
 		return f
 	}
 	return nil
@@ -353,7 +359,7 @@ func (f *n8nFlow) json(whole bool) web.O {
 		}
 		return or
 	}
-	return o.With("nodes", list("nodes", web.A{}), "connections", list("connections", web.O{}), "settings", list("settings", web.O{"executionOrder", "v1"}), "staticData", nil, "meta", web.O{"templateCredsSetupCompleted", true}, "pinData", web.O{}, "versionId", web.UUID(), "triggerCount", 0, "tags", web.A{})
+	return o.With("nodes", list("nodes", web.A{}), "connections", list("connections", web.O{}), "settings", list("settings", web.O{"executionOrder", "v1"}), "staticData", nil, "meta", web.O{"templateCredsSetupCompleted", true}, "pinData", web.O{}, "versionId", f.version, "triggerCount", f.triggers(), "tags", web.A{})
 }
 
 func n8nActivate(r *web.Req, s *flowThings, f *n8nFlow) {
@@ -364,7 +370,18 @@ func n8nActivate(r *web.Req, s *flowThings, f *n8nFlow) {
 	}
 	r.Command(r.Arg("verb")+" workflow "+f.name, nil)
 	f = s.change(f, func(f *n8nFlow) { f.active, f.last = on, r.Now })
+	s.write(r)
 	r.JSON(200, web.O{"data", f.json(true)})
+}
+
+// triggers is how many of its nodes wait for something to happen.
+func (f *n8nFlow) triggers() (n int) {
+	for _, x := range web.List(f.body, "nodes") {
+		if k := strings.ToLower(web.Str(x, "type")); f.active && (strings.HasSuffix(k, "trigger") || strings.HasSuffix(k, ".webhook")) && !strings.HasSuffix(k, "manualtrigger") {
+			n++
+		}
+	}
+	return n
 }
 
 func (x *n8nRun) row() web.O {
@@ -404,15 +421,16 @@ func (s *flowThings) run(r *web.Req, f *n8nFlow, mode string, first web.O, text 
 	}
 	x.data = web.O{"startData", web.O{}, "resultData", web.O{"runData", runs, "lastNodeExecuted", last}, "executionData", web.O{"contextData", web.O{}, "nodeExecutionStack", web.A{}, "metadata", web.O{}, "waitingExecution", web.O{}, "waitingExecutionSource", web.O{}}}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.last == 0 {
-		s.last = 1200 + r.M.Seed.Int("n8n/executions", 9000)
+		s.last = n8nRuns(r.M)
 	}
 	s.last++
 	x.id = s.last
-	if s.runs = append(s.runs, x); len(s.runs) > 16 {
+	if s.runs = append(s.runs, x.kept()); len(s.runs) > 16 {
 		s.runs = s.runs[1:]
 	}
+	s.mu.Unlock()
+	s.write(r)
 	return x
 }
 
@@ -645,7 +663,7 @@ func n8nHook(r *web.Req) {
 func (s *flowThings) waits(r *web.Req, p, kind string) (*n8nFlow, any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, f := range append([]*n8nFlow{formFlow(r)}, s.flows...) {
+	for _, f := range append([]*n8nFlow{formFlow(r.M)}, s.flows...) {
 		for _, n := range web.List(f.body, "nodes") {
 			if at := web.Str(n, "parameters", "path"); f.active && strings.HasSuffix(strings.ToLower(web.Str(n, "type")), "."+kind) && (at == p || at == "" && web.Str(n, "webhookId") == p) {
 				return f, n
@@ -656,13 +674,13 @@ func (s *flowThings) waits(r *web.Req, p, kind string) (*n8nFlow, any) {
 }
 
 // formFlow is the workflow that every installation has: a form that takes a file and gives it back.
-func formFlow(r *web.Req) *n8nFlow {
-	s, m := r.M.Seed, r.M.Story
-	at := r.M.Installed.Add(51 * time.Hour)
+func formFlow(m *identity.Machine) *n8nFlow {
+	s := m.Seed
+	at := m.Installed.Add(51 * time.Hour)
 	node := func(id, name, typ string, x int, params web.O) web.O {
 		return web.O{"parameters", params, "type", typ, "typeVersion", 2.2, "position", web.A{x, 0}, "id", s.UUID("n8n/node/" + id), "name", name}
 	}
-	return &n8nFlow{id: world.Token(s, "n8n/form", web.Alnum, 16), name: strings.ReplaceAll(m.Name(story.Job, "documents"), "_", " "), active: true, made: at, last: at.Add(3 * time.Hour), body: web.O{
+	return &n8nFlow{id: world.Token(s, "n8n/form", web.Alnum, 16), name: strings.ReplaceAll(m.Story.Name(story.Job, "documents"), "_", " "), active: true, made: at, last: at.Add(3 * time.Hour), version: s.UUID("n8n/version"), body: web.O{
 		"nodes", web.A{
 			node("a", "On form submission", "n8n-nodes-base.formTrigger", 0, web.O{"path", s.Pick("n8n/path", "upload", "documents", "contact", "intake", "files"), "formTitle", s.Pick("n8n/title", "Upload a document", "Send us a file", "Document intake"), "formFields", web.O{"values", web.A{web.O{"fieldLabel", "file", "fieldType", "file"}}}, "responseMode", "lastNode"}),
 			node("b", "Convert to File", "n8n-nodes-base.convertToFile", 220, web.O{"operation", "toText"}),

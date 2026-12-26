@@ -1572,6 +1572,11 @@ class _Parser:
                     p.i += 1
                 cols, run, _ = p.query()
                 return cols, run
+            m = kind == 'table' and n.lower() == low and _re.search(r'(?is)USING\s+fts5\s*\((.*)\)', sql)
+            held = m and self.con._store.table(n + '_content')  # the texts of an index of words are in a table of their own
+            if held:
+                names = [x.strip().split()[0].strip('"`[]\'') for x in m[1].split(',') if x.strip() and '=' not in x]
+                return [_Col(x) for x in names] + [None], lambda e: [[*(r[1:-1] + [None] * len(names))[:len(names)], r[-1]] for r in held.scan()]
         raise _fail(f'no such table: {name}')
 
     # What tables are.

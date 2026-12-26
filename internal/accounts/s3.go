@@ -75,6 +75,9 @@ func (a *ask) bucketAt() (world.Bucket, *Fault) {
 func etagOf(a *ask, bucket string, o world.Object) string {
 	parts := o.Size / (8 << 20) // as the command line uploads it
 	if parts == 0 {
+		if o.Sum != "" {
+			return o.Sum
+		}
 		h := md5.Sum(o.Head()) //nolint:gosec // see above
 		return hexa.EncodeToString(h[:])
 	}
