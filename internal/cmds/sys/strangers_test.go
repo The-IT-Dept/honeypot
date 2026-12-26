@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	miner = "4" + strings.Repeat("A", 94)
-	greet = `{"id":1,"jsonrpc":"2.0","method":"login","params":{"login":"` + miner + `.r1","pass":"x","agent":"m/1","algo":["rx/0"]}}`
+	minersWallet = "4" + strings.Repeat("A", 94)
+	greet        = `{"id":1,"jsonrpc":"2.0","method":"login","params":{"login":"` + minersWallet + `.r1","pass":"x","agent":"m/1","algo":["rx/0"]}}`
 )
 
 // Who has found a pool's name goes on by whatever is at hand, and by its number, and gets the same server.
@@ -48,7 +48,7 @@ func TestAPoolIsThereForEveryTool(t *testing.T) {
 		t.Fatalf("%d logins", len(l))
 	}
 	for _, e := range l {
-		if e.Data["wallet"] != miner || e.Data["worker"] != "r1" || e.Data["agent"] != "m/1" || !strings.HasPrefix(fmt.Sprint(e.Data["pool"]), "xmr-eu.example.org:") {
+		if e.Data["wallet"] != minersWallet || e.Data["worker"] != "r1" || e.Data["agent"] != "m/1" || !strings.HasPrefix(fmt.Sprint(e.Data["pool"]), "xmr-eu.example.org:") {
 			t.Errorf("%v", e.Data)
 		}
 	}

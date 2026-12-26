@@ -490,7 +490,7 @@ func levelOf(e *event.Event, in, told bool) int {
 	switch {
 	case e.Kind == event.Login:
 		return Tried
-	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, e.Kind == event.Mining && text(e, "pool") != "", k == "script.run", k == "container.run", k == "slurm.job", k == "system.power", k == "process.kill", k == "kernel.module", k == "cloud.instances", e.Kind == event.LootSent && len(event.Strings(e.Data["baits"])) > 0:
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, e.Kind == event.Mining && text(e, "pool") != "", e.Kind == mined, k == "script.run", k == "container.run", k == "slurm.job", k == "system.power", k == "process.kill", k == "kernel.module", k == "cloud.instances", e.Kind == event.LootSent && len(event.Strings(e.Data["baits"])) > 0:
 		return Acted
 	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed,
 		e.Kind == event.FileTaken && (in || e.Size >= 1<<20 || strings.HasPrefix(e.File, "database ")): // a forgotten file on a website is what everybody looks for
@@ -647,6 +647,13 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 	for _, u := range event.Strings(e.Data["urls"])[:min(len(event.Strings(e.Data["urls"])), perEvent)] { // of a script: it may ask many that are everybody's
 		if h := hostOf(u); h != "" && !j.Own(h) && !unnamed(h) && !common(h) {
 			home(Host, h)
+		}
+	}
+	if e.Kind == mined { // many have the same pool, so that ties nobody to another
+		for _, s := range append([]string{text(e, "pool")}, event.Strings(e.Data["more_pools"])...) {
+			if p, _, _ := strings.Cut(strings.ToLower(s), " "); p != "" {
+				home(Pool, p)
+			}
 		}
 	}
 	for _, t := range []string{e.Command, text(e, "script"), text(e, "text"), text(e, "added"), text(e, "exec")} {

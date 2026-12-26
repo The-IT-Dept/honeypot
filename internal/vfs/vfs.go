@@ -209,7 +209,7 @@ func (o *Overlay) own(p string) *inode {
 }
 
 func content(n *Node) int64 {
-	return int64(len(n.Data)+len(n.Tail)+len(n.Target)) + n.Body.weight()
+	return int64(len(n.Data)+len(n.Tail)+len(n.Target)) + n.Body.weight() + n.Weight
 }
 
 // shared reports whether two slices are the same memory.

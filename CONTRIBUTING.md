@@ -33,6 +33,7 @@
 | `internal/world` | The files, processes and hardware of the pretend GPU server, and of [the other machines of its site](docs/cluster.md) (`nodes.go`, `peers.go`, `roles.go`, `forge.go`) |
 | `internal/world` (`databases.go`) | The files in which services keep their data are real ones of their kind. The package of a service makes its own with `world.AddStore`, when it is read; `TestNoFileIsFiller` finds any database that is only zeros or noise, and any other file that is only zeros or shorter than it says |
 | `internal/world/box` | What runs on a machine: its daemons, logs, jobs and power. `peer.go` makes the other machines when somebody first gets to one |
+| `internal/world/miner` | The miners that visitors bring, by what they print: made from the start time and a seed when somebody looks. `Reach` in `start.go` decides whether a pool answers |
 | `internal/world/cluster`, `raylet`, `bmc`, `eos` | The Kubernetes cluster, the Ray cluster, the management controllers and the switches, as each source sees them |
 | `internal/telemetry` | The live readings of the hardware. Whatever shows a temperature, a load or a use of a GPU asks it, so that all agree |
 | `internal/shell`, `internal/cmds/…` | The Unix shell and its commands |

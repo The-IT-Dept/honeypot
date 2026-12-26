@@ -31,11 +31,13 @@ type Node struct {
 	// Size is a pretend size for a file too big to hold (model weights), which Data only begins and Tail ends. 0 means
 	// that Data is all of it. Measured is for a Gen file outside /proc, a log, that is as long as what Gen makes.
 	Size int64
-	Rest Rest   // what a file with a Size holds between Data and Tail
-	Tail []byte // what was added to the end of a file with a Size
-	Body *Body  // makes what is between Data and Tail, instead of Rest; it is as long as the file without its Tail, or longer
-	Attr Attr
-	Ino  uint64 // given by Freeze, or by the overlay that makes the file
+	// Weight is what Gen keeps in memory for a file that Grow adds to, about: it counts as content.
+	Weight int64
+	Rest   Rest   // what a file with a Size holds between Data and Tail
+	Tail   []byte // what was added to the end of a file with a Size
+	Body   *Body  // makes what is between Data and Tail, instead of Rest; it is as long as the file without its Tail, or longer
+	Attr   Attr
+	Ino    uint64 // given by Freeze, or by the overlay that makes the file
 	// Access, change and creation times. Zero means the same as MTime.
 	ATime, CTime, BTime time.Time
 	derived             bool          // see Overlay.Derive

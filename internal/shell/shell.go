@@ -198,6 +198,7 @@ type Process struct {
 	Comm      string // its name, if it told one: world.Name has it for all
 	CUDA      string // CUDA_VISIBLE_DEVICES when it started
 	Cgroup    string // of one that nothing here runs, below /sys/fs/cgroup
+	Threads   int    // 0 when nothing says
 }
 
 // Shared is how much of its memory is that of files, in KiB: most of a small program, and less of a large one.
@@ -220,6 +221,7 @@ type Procs struct {
 	fresh       bool     // a PID namespace, whose numbers begin at 1 and move only with its own processes
 	first       *Process // what stood for process 1 while a command of the shell's is that
 	grips       map[gripper]grips
+	plays       map[int]*Play // the programs that are acted out, by number
 }
 
 // NewProcs returns a table holding list.

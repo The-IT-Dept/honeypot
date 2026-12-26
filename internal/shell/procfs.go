@@ -147,7 +147,7 @@ var alike = []string{"cgroup", "limits", "loginuid", "maps", "mountinfo", "mount
 // sockets adds what the visitor's programs listen on to the machine's own.
 func (l procFS) sockets(n *vfs.Node, v6 bool) *vfs.Node {
 	ears.Lock()
-	all := slices.Clone(ears.of[l.files])
+	all := slices.Clone(there(l.files))
 	ears.Unlock()
 	if n == nil || len(all) == 0 {
 		return n
@@ -460,8 +460,8 @@ func (l procFS) status(x Process, live *process, a about, uid int) string {
 		comm(a), a.umask, st, states[st], x.PID, x.PPID, uid, groups, pgid)
 	fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     %3d kB\nVmLib:\t    1748 kB\nVmPTE:\t      52 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       0 kB\nCoreDumping:\t0\nTHP_enabled:\t1\nuntag_mask:\t0xffffffffffffffff\nx86_Thread_features:\t\nx86_Thread_features_locked:\t\n",
 		x.VSZ, x.VSZ, x.RSS, x.RSS, x.RSS-x.Shared(), x.Shared(), x.VSZ/12, 24+x.RSS%900)
-	fmt.Fprintf(&b, "Threads:\t1\nSigQ:\t0/%d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t%016x\nSigCgt:\t%016x\nCapInh:\t0000000000000000\nCapPrm:\t%[4]s\nCapEff:\t%[4]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t0-%[5]d\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[6]d\nnonvoluntary_ctxt_switches:\t%[7]d\n",
-		telemetry.TaskLimit(l.machine), ignored>>1, caught>>1, caps, max(l.machine.CPUs, 1)-1, 1+x.PID%7, x.PID%3)
+	fmt.Fprintf(&b, "Threads:\t%[8]d\nSigQ:\t0/%[1]d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t%016x\nSigCgt:\t%016x\nCapInh:\t0000000000000000\nCapPrm:\t%[4]s\nCapEff:\t%[4]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t0-%[5]d\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[6]d\nnonvoluntary_ctxt_switches:\t%[7]d\n",
+		telemetry.TaskLimit(l.machine), ignored>>1, caught>>1, caps, max(l.machine.CPUs, 1)-1, 1+x.PID%7, x.PID%3, max(1, x.Threads))
 	return b.String()
 }
 
@@ -476,8 +476,12 @@ func (l procFS) stat(x Process, live *process, a about) string {
 	} else if n, ok := strings.CutPrefix(x.TTY, "ttyS"); ok {
 		tty, front = 4<<8|(64+atoi(n)), pgid
 	}
-	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194304 %d 0 0 0 0 0 0 0 20 0 1 0 %d %d %d 18446744073709551615 1 1 0 0 0 0 0 4096 65536 0 0 0 17 %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-		x.PID, comm(a), l.state(x, live), x.PPID, pgid, pgid, tty, front, 90+x.PID%60, start, x.VSZ*1024, x.RSS/4, x.PID%max(l.machine.CPUs, 1))
+	used := int64(0)
+	if x.Threads > 0 { // a miner, which everybody asks about
+		used = int64(x.CPU * time.Since(x.Start).Seconds())
+	}
+	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194304 %d 0 0 0 %d 0 0 0 20 0 %d 0 %d %d %d 18446744073709551615 1 1 0 0 0 0 0 4096 65536 0 0 0 17 %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+		x.PID, comm(a), l.state(x, live), x.PPID, pgid, pgid, tty, front, 90+x.PID%60, used, max(1, x.Threads), start, x.VSZ*1024, x.RSS/4, x.PID%max(l.machine.CPUs, 1))
 }
 
 // maps is a memory map with the program and the C library in it, at addresses of its own.

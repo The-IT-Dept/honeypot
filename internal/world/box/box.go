@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/miner"
 )
 
 // Spec says what a container was started with.
@@ -772,8 +773,10 @@ func Copy(dst *vfs.FS, to string, src *vfs.FS, from string) bool {
 
 // Log keeps the last of what was written to it.
 type Log struct {
-	mu sync.Mutex
-	b  []byte
+	mu    sync.Mutex
+	b     []byte
+	miner *miner.Run // which prints after b
+	ended time.Time  // when that did
 }
 
 const maxLog = 128 << 10
@@ -786,7 +789,44 @@ func (l *Log) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (l *Log) String() string { l.mu.Lock(); defer l.mu.Unlock(); return string(l.b) }
+func (l *Log) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.b) + l.mined()
+}
+
+// mined is what the miner has printed.
+func (l *Log) mined() string {
+	if l.miner == nil {
+		return ""
+	}
+	end := l.ended
+	if end.IsZero() {
+		end = time.Now()
+	}
+	s := l.miner.Kept(end.Sub(l.miner.Start), 0)
+	return string(s[max(0, len(s)-maxLog):])
+}
+
+// follow has what r prints from now on in the log.
+func (l *Log) follow(r *miner.Run) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.miner != nil {
+		l.b = append(l.b, l.mined()...)
+		l.b = l.b[max(0, len(l.b)-maxLog):]
+	}
+	l.miner, l.ended = r, time.Time{}
+}
+
+// end is when what the log follows has ended.
+func (l *Log) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended.IsZero() {
+		l.ended = time.Now()
+	}
+}
 
 func init() {
 	shell.Outer = func(d svc.Deps) []*vfs.Homes {

@@ -17,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/miner"
 )
 
 // XMRigVersion is that of XMRig.
@@ -59,37 +60,6 @@ func (g *rig) Load(b []byte) {
 	}
 }
 
-// laid is how the program lays out JSON: four spaces, and lists of plain things on one line.
-func laid(v any, in string) string {
-	const step = "    "
-	switch v := v.(type) {
-	case web.O:
-		if len(v) == 0 {
-			return "{}"
-		}
-		var l []string
-		for i := 0; i+1 < len(v); i += 2 {
-			l = append(l, in+step+web.Compact.JSON(v[i])+": "+laid(v[i+1], in+step))
-		}
-		return "{\n" + strings.Join(l, ",\n") + "\n" + in + "}"
-	case web.A:
-		var l []string
-		deep := false
-		for _, x := range v {
-			switch x.(type) {
-			case web.O, web.A:
-				deep = true
-			}
-			l = append(l, laid(x, in+step))
-		}
-		if deep {
-			return "[\n" + in + step + strings.Join(l, ",\n"+in+step) + "\n" + in + "]"
-		}
-		return "[" + strings.Join(l, ", ") + "]"
-	}
-	return web.Compact.JSON(v)
-}
-
 func init() {
 	web.Register("xmrig", func(d svc.Deps) *web.App {
 		own, _ := web.Parse([]byte(world.WalletsOf(d.Machine).Miner(d.Machine)))
@@ -105,7 +75,7 @@ func init() {
 
 // console answers a request to the console of the miner.
 func console(m *identity.Machine, g *rig, r *web.Req) {
-	send := func(code int, v any) { r.W.Send(code, "application/json", laid(v, "")) }
+	send := func(code int, v any) { r.W.Send(code, "application/json", miner.Laid(v, "")) }
 	fail := func(code int) {
 		send(code, web.O{"status", code, "error", strings.ToUpper(strings.ReplaceAll(http.StatusText(code), " ", "_"))})
 	}

@@ -293,6 +293,7 @@ func nohup(ctx context.Context, p *shell.Proc) int {
 		errf(p, "failed to run command '%s': %s", f.args[0], m)
 		return st
 	}
+	shell.Deaf(ctx, 1) // SIGHUP
 	return q.Exec(ctx, f.args[0], f.args[1:]...)
 }
 
@@ -302,6 +303,9 @@ type appender struct {
 	name string
 	n    int
 }
+
+// File implements shell.Filed.
+func (a *appender) File() string { return a.p.Path(a.name) }
 
 func (a *appender) Write(b []byte) (int, error) {
 	if a.n += len(b); a.n > maxSlurp {
@@ -357,7 +361,7 @@ func timeout(ctx context.Context, p *shell.Proc) int {
 	if d == 0 {
 		return child(p).Exec(ctx, f.args[1], f.args[2:]...)
 	}
-	sub, cancel := context.WithTimeout(ctx, d)
+	sub, cancel := context.WithTimeoutCause(ctx, d, shell.ErrTimeUp)
 	defer cancel()
 	st = child(p).Exec(sub, f.args[1], f.args[2:]...)
 	if ctx.Err() == nil && sub.Err() != nil {

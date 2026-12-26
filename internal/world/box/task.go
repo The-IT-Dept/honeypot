@@ -81,6 +81,10 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	if o.Stdout == nil {
 		o.Stdout = io.Discard
 	}
+	var seen func(string) bool
+	if out := o.Stdout; out != io.Discard {
+		seen = func(s string) bool { _, err := io.WriteString(out, s); return err == nil }
+	}
 	o.Stdout = io.MultiWriter(&b.Log, o.Stdout)
 	if o.Stderr != nil {
 		o.Stderr = io.MultiWriter(&b.Log, o.Stderr)
@@ -94,7 +98,9 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	}
 	stop, ok := Detach(sess, func(ctx context.Context) {
 		if theirs { // it stays in the list when this ends
-			b.Runs(ctx, args, func(s string) bool { _, err := io.WriteString(o.Stdout, s); return err == nil })
+			if code, ended := b.runs(ctx, sess, args, seen); ended {
+				over(code)
+			}
 			return
 		}
 		done := make(chan struct{})
@@ -144,6 +150,7 @@ func (b *Box) greet(o shell.Options) {
 func (b *Box) Stop() {
 	b.ends.Lock()
 	defer b.ends.Unlock()
+	b.Log.end()
 	if b.stop != nil {
 		b.stop()
 	}

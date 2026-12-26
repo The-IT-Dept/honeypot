@@ -965,7 +965,15 @@ func (u unit) status(p *shell.Proc) string {
 		}
 		mem := float64(u.rss) / 1024
 		used := cmp.Or(memoryText(p, groupOf(p, u.full())), fmt.Sprintf("     Memory: %.1fM (peak: %.1fM)\n", mem, mem*1.4))
-		fmt.Fprintf(&b, "      Tasks: %d (limit: 629145)\n%s        CPU: %s\n     CGroup: /system.slice/%s\n             └─%d %s\n", u.tasks, used, u.spent(), u.full(), u.pid, u.shows(p))
+		tasks, spent := u.tasks, u.spent()
+		if p.Procs.Played(u.pid) {
+			for _, x := range everyone(p) {
+				if x.PID == u.pid {
+					tasks, spent = x.Threads, cpuText(x.Time)
+				}
+			}
+		}
+		fmt.Fprintf(&b, "      Tasks: %d (limit: 629145)\n%s        CPU: %s\n     CGroup: /system.slice/%s\n             └─%d %s\n", tasks, used, spent, u.full(), u.pid, u.shows(p))
 	case r.PID != 0 && u.now.Sub != "start" && u.now.Sub != "waiting":
 		fmt.Fprintf(&b, "   Main PID: %d (%s)\n        CPU: %dms\n", r.PID, r.text(true), 1+r.PID%4)
 	case u.now.Pre.PID != 0:

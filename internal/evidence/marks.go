@@ -149,6 +149,11 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 		if w := text(e, "wallet"); (len(w) >= 25 || pool.CoinOfWallet(w).Ticker != "") && !mine(w) {
 			put(Wallet, w)
 		}
+	case mined: // its configuration is not in the command line, and what it works for may be no address that has a known shape
+		if w := text(e, "wallet"); len(w) >= leastWallet && !mine(w) {
+			put(Wallet, w)
+		}
+		look(e.Command)
 	default: // a command, a script, a job, the lines they added to a crontab, what a port without a protocol was sent
 		look(e.Command)
 		for _, k := range []string{"added", "raw"} {
@@ -181,6 +186,12 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 		put(File, e.SHA256)
 	}
 }
+
+// mined is a miner of theirs that was started, and leastWallet how long what it works for must be to be more than a name.
+const (
+	mined       event.Kind = "miner.start"
+	leastWallet int        = 26
+)
 
 // nothing is the hash of an empty file.
 const nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

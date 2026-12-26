@@ -95,6 +95,27 @@ func (f *FS) AppendFile(p string, data []byte, mode fs.FileMode) error {
 	return f.put(p, mode, true, len(data) > 0, func(n *Node) error { return f.extend(n, data) })
 }
 
+// Grow adds to a file what a program goes on writing to it, creating the file if it is missing: more says what that is by
+// a time, and last when there was last something new. It is made when somebody reads the file. As soon as anybody else
+// writes to it, it is an ordinary file with what is in it then.
+func (f *FS) Grow(p string, mode fs.FileMode, more func(now time.Time) []byte, last func(now time.Time) time.Time) error {
+	return f.put(p, mode, true, true, func(n *Node) error {
+		if n.Size != 0 || len(n.Tail) > 0 || n.Body != nil || len(n.Data) > maxGrown {
+			return syscall.EFBIG
+		}
+		before := n.Data[:len(n.Data):len(n.Data)]
+		n.Size, n.Wrote, n.Weight = Measured, last, growing
+		n.Gen = func(now time.Time) []byte { return append(before, more(now)...) }
+		return nil
+	})
+}
+
+// maxGrown is how long a file may be that Grow adds to: all of it is copied for each reader.
+const maxGrown = 1 << 20
+
+// growing is about what such a file holds of the program, which is there for as long as the file is.
+const growing = 48 << 10
+
 func (f *FS) extend(n *Node, data []byte) error {
 	size := n.Len() + int64(len(data))
 	if int64(len(n.Data)+len(n.Tail)+len(data)) > f.o.lim.Bytes {
@@ -266,7 +287,7 @@ func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*
 	}
 	c := *n
 	if c.Gen != nil { // a log: it is an ordinary file from now on
-		c.Data, c.Gen, c.derived = c.Gen(now), nil, false
+		c.Data, c.Gen, c.Wrote, c.Weight, c.derived = c.Gen(now), nil, nil, 0, false
 		if c.Size <= int64(len(c.Data)) {
 			c.Size = 0
 		}

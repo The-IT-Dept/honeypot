@@ -554,3 +554,48 @@ func TestCrowdedHomesLoseTheirBigFiles(t *testing.T) {
 		t.Errorf("told of %q", lost)
 	}
 }
+
+// A program goes on writing to a file: what it says is made for whoever reads it, until somebody else writes there.
+func TestGrow(t *testing.T) {
+	f := root(t)
+	ok(t, f.WriteFile("/tmp/log", []byte("before\n"), 0o600))
+	born := f.Now()
+	more := func(now time.Time) []byte { return bytes.Repeat([]byte("x\n"), int(now.Sub(born)/time.Second)) }
+	ok(t, f.Grow("/tmp/log", 0o644, more, func(now time.Time) time.Time { return now }))
+	one, err := f.ReadFile("/tmp/log")
+	ok(t, err)
+	two, err := f.ReadFile("/tmp/log")
+	ok(t, err)
+	if !bytes.HasPrefix(one, []byte("before\nx\n")) || !bytes.HasPrefix(two, one) || len(two) <= len(one) {
+		t.Errorf("%q and then %q", one, two)
+	}
+	if i := stat(t, f, "/tmp/log"); i.Len() < int64(len(two)) || i.Mode.Perm() != 0o600 {
+		t.Errorf("%d bytes, %v", i.Len(), i.Mode)
+	}
+	ok(t, f.AppendFile("/tmp/log", []byte("mine\n"), 0o644))
+	one, _ = f.ReadFile("/tmp/log")
+	two, _ = f.ReadFile("/tmp/log")
+	if !bytes.Equal(one, two) || !bytes.HasSuffix(one, []byte("x\nmine\n")) {
+		t.Errorf("after another wrote: %q and %q", one, two)
+	}
+	ok(t, f.WriteSized("/tmp/large", []byte("a"), 5<<20, Hole, 0o644))
+	if err := f.Grow("/tmp/large", 0o644, more, nil); err == nil {
+		t.Error("a file of 5 MB grows")
+	}
+	if err := f.Overlay().As(1000, 1000).Grow("/etc/passwd", 0o644, more, nil); err == nil {
+		t.Error("anybody adds to /etc/passwd")
+	}
+	// Each such file holds what makes it, which its owner pays for until it is an ordinary one or gone.
+	had, n := f.Overlay().Bytes(), 0
+	for ; n < 5000 && f.Grow(fmt.Sprintf("/tmp/%d", n), 0o644, more, nil) == nil; n++ { //nolint:revive // it counts
+	}
+	if n == 5000 {
+		t.Error("there is no end to them")
+	}
+	for i := range n {
+		ok(t, f.Remove(fmt.Sprintf("/tmp/%d", i)))
+	}
+	if now := f.Overlay().Bytes(); now > had+int64(n)*1000 {
+		t.Errorf("%d bytes are held after they are gone, and %d before", now, had)
+	}
+}

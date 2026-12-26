@@ -537,3 +537,18 @@ func TestOnlyNumberedPlacesArePublic(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A miner tells where the money goes even when that is only in its configuration.
+func TestAMinerThatRan(t *testing.T) {
+	j := NewJournal()
+	wallet := "zz1qwertyuiopasdfghjklzxcvbnm" // of no coin that has a known shape
+	tale(j, "192.0.2.1", "a", began, login("root", "Pewter-1", true), event.Event{Kind: "miner.start", Service: "ssh", File: "/tmp/.x/kworker", SHA256: strings.Repeat("ab", 32), Host: "pool.example.net", Command: "./kworker",
+		Data: map[string]any{"program": "XMRig", "pool": "pool.example.net:3333", "wallet": wallet, "worker": "r1", "more_pools": []any{"two.example.net:443 " + wallet}}})
+	p := j.Tell(began, 10).Parties[0]
+	if want := []Mark{{Wallet, wallet}, {Pool, "pool.example.net:3333"}, {Pool, "two.example.net:443"}}; !slices.Equal(p.Calls, want) {
+		t.Errorf("%+v", p.Calls)
+	}
+	if !slices.Contains(whats(p), "set a miner up") || !strings.Contains(fmt.Sprint(p), "XMRig for pool.example.net:3333") {
+		t.Errorf("%v\n%+v", whats(p), p)
+	}
+}

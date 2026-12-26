@@ -21,6 +21,9 @@ func last(seed identity.Seed, a [4]byte) byte {
 	return byte(2 + seed.Int("names/pool/"+netip.AddrFrom4([4]byte{a[0], a[1], a[2], 0}).String(), 250)) //nolint:gosec // below 252
 }
 
+// StandIn is the address of a pool whose name nobody here can look up: it looks like no pool's, but a miner was told of it.
+func StandIn(d svc.Deps, name string) netip.Addr { return madePool(d.Machine.Seed, name) }
+
 func madePool(seed identity.Seed, name string) netip.Addr {
 	n := seed.Int("names/pools/"+name, len(hosters)<<8)
 	a := hosters[n>>8].Addr().As4()

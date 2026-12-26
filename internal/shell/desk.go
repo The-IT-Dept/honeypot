@@ -15,8 +15,8 @@ type Desk struct {
 }
 
 // Desk opens one of cols by rows on tty, with p's place and environment, and runs line there, or a shell that reads what
-// is typed when line is empty. It lasts until that ends, somebody stops it, or nobody has watched it for leftLife. ok is
-// false when the source has too many that go on by themselves.
+// is typed when line is empty. It lasts until that ends, somebody stops it, or nobody has watched it for leftLife and
+// nothing on it goes on. ok is false when the source has too many that go on by themselves.
 func (p *Proc) Desk(in io.Reader, out io.Writer, tty string, cols, rows int, line string, env map[string]string) (d *Desk, ok bool) {
 	free, ok := berth(p.Sess.Src.Addr())
 	if !ok {
@@ -40,10 +40,19 @@ func (p *Proc) Desk(in io.Reader, out io.Writer, tty string, cols, rows int, lin
 	s.login = s.newRunner(sys, vars)
 	s.login.dir, s.login.ppid = p.Dir, p.PID
 	life := s.alive(context.Background())
-	d = &Desk{s: s, over: make(chan struct{}), timer: time.AfterFunc(leftLife, s.kill)}
+	d = &Desk{s: s, over: make(chan struct{})}
+	since := time.Now()
+	d.timer = time.AfterFunc(leftLife, func() {
+		if !s.longer(since) {
+			s.kill()
+			return
+		}
+		d.timer.Reset(leftLife)
+	})
 	p.Sess.Go(func() {
 		defer close(d.over)
 		defer free()
+		defer s.release()
 		defer d.timer.Stop()
 		if line != "" {
 			s.runText(life, line)

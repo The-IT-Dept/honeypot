@@ -15,8 +15,10 @@ import (
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/miner"
 )
 
 // kindOf is what an image has: the files of its base, more programs, what it runs and where. program is for one that
@@ -305,7 +307,10 @@ func Foreign(image string, args []string) bool {
 		return false
 	}
 	_, _, k := kind(image)
-	if k.program == "" || k.once || slices.ContainsFunc(args[1:], func(s string) bool {
+	if k.program == "" || k.once {
+		return false
+	}
+	if program, _ := miner.Which(args[0], nil, nil); program == "" && slices.ContainsFunc(args[1:], func(s string) bool {
 		return s == "--version" || s == "-V" || s == "--help" || s == "-h"
 	}) {
 		return false
@@ -339,53 +344,43 @@ func foreign(k kindOf, args []string) (l []string) {
 	return l
 }
 
-// Speaks writes what a server or a program of theirs prints in the foreground, until ctx ends.
-func (b *Box) Speaks(ctx context.Context, args []string, write func(string) bool) {
+// Speaks writes what a server or a program of theirs prints in the foreground, until ctx ends or the program does with
+// code.
+func (b *Box) Speaks(ctx context.Context, sess *svc.Session, args []string, write func(string) bool) (code int, ended bool) {
 	if !Foreign(b.from(), args) {
 		write(b.greeting())
-		<-ctx.Done()
-		return
+	} else if r := b.mines(sess, args); r != nil {
+		if r.Ended() {
+			write(r.Says)
+			return r.Code, true
+		}
+		if !r.Mute {
+			prints(ctx, r, write)
+		}
 	}
-	b.Runs(ctx, args, write)
+	<-ctx.Done()
+	return 0, false
 }
 
-// Runs is what a program that nobody here has heard of prints as the first process of a container, until ctx ends.
-func (b *Box) Runs(ctx context.Context, args []string, write func(string) bool) {
-	line, m := strings.Join(args, " "), b.out.Machine
-	if !CPUMiner.MatchString(line) {
-		<-ctx.Done()
-		return
-	}
-	pool := []string{"pool.supportxmr.com:443", "gulf.moneroocean.stream:10128", "xmr-eu1.nanopool.org:10343", "pool.hashvault.pro:443"}[m.Seed.Int("pool/"+b.ID, 4)]
-	if x := pools.FindStringSubmatch(line + " -o " + strings.Join(b.Env, " -o ")); x != nil {
-		pool = x[1]
-	}
-	threads := m.CPUs / 2
-	stamp := func() string { return time.Now().UTC().Format("[2006-01-02 15:04:05.000]") }
-	text := fmt.Sprintf(" * ABOUT        XMRig/6.24.0 gcc/13.2.1 (built for Linux x86-64, 64 bit)\n * LIBS         libuv/1.51.0 OpenSSL/3.0.16 hwloc/2.12.1\n * HUGE PAGES   supported\n * 1GB PAGES    disabled\n * CPU          %s 64-bit AES\n * DONATE       1%%\n * POOL #1      %s algo auto\n * COMMANDS     hashrate, pause, resume, results, connection\n", m.CPUModel, pool)
-	height := 3_309_000 + int(time.Since(time.Date(2024, 12, 24, 0, 0, 0, 0, time.UTC)).Minutes()/2)
-	job := func(diff int) string {
-		return fmt.Sprintf("%s  net      new job from %s diff %d algo rx/0 height %d (%d tx)\n", stamp(), pool, diff, height, 20+m.Seed.Int("tx/"+stamp(), 60))
-	}
-	rate := float64(threads) * (520 + float64(m.Seed.Int("hash/"+b.ID, 90)))
-	if !write(text) || !after(ctx, 700*time.Millisecond) || !write(stamp()+"  net      use pool "+pool+"\n"+job(120001)+stamp()+"  cpu      use argon2 implementation AVX-512F\n"+stamp()+fmt.Sprintf("  randomx  init dataset algo rx/0 (%d threads) seed %s...\n", m.CPUs, m.Seed.Hex("seed/"+b.ID, 16))) ||
-		!after(ctx, 3*time.Second) || !write(stamp()+fmt.Sprintf("  cpu      READY threads %d/%[2]d (%[2]d) huge pages 100%% %[2]d/%[2]d memory %[3]d KB (%[4]d ms)\n", threads, threads, threads*2048, 180+m.Seed.Int("ready/"+b.ID, 90))) {
-		return
-	}
-	for n := 1; after(ctx, time.Minute); n++ {
-		now, line := rate*(0.985+float64(m.Seed.Int(fmt.Sprint("hash/", b.ID, n), 30))/1000), ""
-		if n%2 == 0 {
-			height++
-			line = job(120001 + n*37)
+// runs is what a program that nobody here has heard of does as the first process of a container, until ctx ends. The log
+// has what it prints whenever somebody looks, and write what is there while it goes on, if anybody is there to see.
+func (b *Box) runs(ctx context.Context, sess *svc.Session, args []string, write func(string) bool) (code int, ended bool) {
+	r := b.mines(sess, args)
+	switch {
+	case r == nil:
+	case r.Ended():
+		_, _ = b.Log.Write([]byte(r.Says))
+		if write != nil {
+			write(r.Says)
 		}
-		all := "n/a"
-		if n >= 15 {
-			all = fmt.Sprintf("%.1f", rate)
-		}
-		if !write(line + fmt.Sprintf("%s  miner    speed 10s/60s/15m %.1f %.1f %s H/s max %.1f H/s\n", stamp(), now, rate, all, rate*1.015)) {
-			return
+		return r.Code, true
+	case !r.Mute:
+		if b.Log.follow(r); write != nil {
+			prints(ctx, r, write)
 		}
 	}
+	<-ctx.Done()
+	return 0, false
 }
 
 // PoolOf is the server that a miner's command line names, if it does.

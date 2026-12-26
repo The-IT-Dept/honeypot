@@ -152,6 +152,9 @@ func nice(x shell.Process) int64 {
 }
 
 func threads(x shell.Process) int64 {
+	if x.Threads > 0 {
+		return int64(x.Threads)
+	}
 	if !strings.Contains(x.Stat, "l") {
 		return 1
 	}
@@ -708,7 +711,8 @@ func numbered(sig string) int {
 func killed(p *shell.Proc, l []shell.Process, sig string) {
 	var names []string
 	for _, x := range l {
-		if n := numbered(sig); n != 9 && p.Procs.Runs(x.PID) && p.Signal(x.PID, n) == "" || world.Reap(p.Sys, x.PID) {
+		n := numbered(sig)
+		if n != 9 && p.Procs.Runs(x.PID) && p.Signal(x.PID, n) == "" || dies(p, x.PID, n) {
 			names = append(names, fmt.Sprintf("%d %s", x.PID, clip(x.Args, 80)))
 			ended(p.Sys, x, numbered(sig))
 		}
@@ -717,6 +721,12 @@ func killed(p *shell.Proc, l []shell.Process, sig string) {
 		box.Reconcile(p.Sys, sourceOf(p), p.Now())
 		record(p, event.Event{Kind: Kill, Command: typed(p), Data: map[string]any{"killed": names}})
 	}
+}
+
+// dies ends a process that no program of ours runs.
+func dies(p *shell.Proc, pid, sig int) bool {
+	p.Procs.Told(pid, sig)
+	return world.Reap(p.Sys, pid)
 }
 
 func pgrep(_ context.Context, p *shell.Proc) int {

@@ -313,6 +313,13 @@ func (p *process) trapped(sig int, act string, set bool) {
 	}
 }
 
+// Deaf has the program that ctx is of, and those that it starts, ignore a signal.
+func Deaf(ctx context.Context, sig int) {
+	if f, ok := frameOf(ctx); ok && f.proc != nil {
+		f.proc.trapped(sig, "", true)
+	}
+}
+
 // catches reports whether the process has a handler for sig.
 func (p *process) catches(sig int) bool {
 	p.mu.Lock()
@@ -585,6 +592,18 @@ func (ps *Procs) drop(pid int) (live *process, ok bool) {
 	case live == nil:
 		ps.extra--
 	}
+	if y := ps.plays[pid]; y != nil {
+		sig := sigKILL
+		if live != nil {
+			live.mu.Lock()
+			if live.dead != 0 {
+				sig = live.dead
+			}
+			live.mu.Unlock()
+		}
+		delete(ps.plays, pid)
+		y.over(sig)
+	}
 	delete(ps.running, pid)
 	ps.list = slices.Delete(ps.list, i, i+1)
 	for i := range ps.list {
@@ -751,6 +770,7 @@ func (s *Sys) Signal(pid, sig int) string {
 	case sig == sigCHLD || sig == 23 || sig == 28:
 	case (sig == sigHUP || sig == 10 || sig == 12) && x.PPID == 1 && x.TTY == "?" && !attackers(x): // daemons read their configuration again
 	default:
+		s.Procs.Told(pid, sig)
 		s.Procs.Kill(pid) // one of the machine's own, which stays gone
 		s.FS.Hide(fmt.Sprintf("/proc/%d", pid))
 		if Ended != nil {

@@ -90,3 +90,19 @@ func Pieces(a, b string) {
 
 // Worked is how long the shell has run, as its limits count it.
 func (s *Shell) Worked() time.Duration { return time.Duration(s.lim.work.Load()) }
+
+// MaxCalls is maxCalls.
+const MaxCalls = maxCalls
+
+// Answers has y listen as if process pid were it.
+func (p *Proc) Answers(pid int, y *Play) { p.answers(pid, y) }
+
+// End ends y.
+func (y *Play) End() { y.over(sigKILL) }
+
+// Ears is how many listeners are held for the visitor, those that are over among them.
+func (p *Proc) Ears() int {
+	ears.Lock()
+	defer ears.Unlock()
+	return len(ears.of[p.overlay()])
+}

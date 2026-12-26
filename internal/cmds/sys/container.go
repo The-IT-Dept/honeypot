@@ -306,7 +306,9 @@ func inBox(ctx context.Context, p *shell.Proc, b *box.Box, args []string, how in
 		}
 	}
 	if how.server || box.Foreign(cmp.Or(b.Base, b.Image), args) {
-		b.Speaks(ctx, args, func(s string) bool { _, err := io.WriteString(q.Stdout, s); return err == nil })
+		if code, ended := b.Speaks(ctx, p.Sess, args, func(s string) bool { _, err := io.WriteString(q.Stdout, s); return err == nil }); ended {
+			return code
+		}
 		return 130
 	}
 	if len(args) == 1 && box.IsShell(args[0]) && !how.in {

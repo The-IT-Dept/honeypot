@@ -52,7 +52,7 @@ func tenants(m *identity.Machine, ps *shell.Procs, now time.Time) (l []Tenant) {
 		}
 	}
 	for _, x := range ps.List() {
-		if !Hog(m, x) || !GPUMiner.MatchString(x.Args) || slices.ContainsFunc(l, func(t Tenant) bool { return t.PID == x.PID }) {
+		if !Hog(m, x) || ps.Played(x.PID) || !GPUMiner.MatchString(x.Args) || slices.ContainsFunc(l, func(t Tenant) bool { return t.PID == x.PID }) {
 			continue
 		}
 		for _, i := range Pointed(x.Args, x.CUDA, len(m.GPUs)) {

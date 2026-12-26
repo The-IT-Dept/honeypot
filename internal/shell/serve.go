@@ -32,7 +32,7 @@ var served = struct {
 // longer is what happens at the end of leftLife, and of maxJobLife for a job of somebody who is still there: it says
 // whether they get as much again, with something more of the processor. since is when it began.
 func (s *Shell) longer(since time.Time) bool {
-	if time.Since(since) >= servedLife || !serving(s.lim) {
+	if time.Since(since) >= servedLife || s.lim.acts.Load() == 0 && !serving(s.lim) {
 		return false
 	}
 	s.mu.Lock()

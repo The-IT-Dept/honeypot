@@ -816,10 +816,16 @@ func (r *runner) binaryFile(ctx context.Context, p string, data []byte, args []s
 		}
 	}
 	arch := or(machines[m], "unknown")
-	r.recordRun(p, data, args, arch)
+	sum := r.recordRun(p, data, args, arch)
 	if cpu := r.sh.o.CPU; cpu == "" && m != 62 && m != 3 || cpu != "" && arch != cpu {
 		r.errorf("%s: cannot execute binary file: Exec format error", args[0])
 		return 126
+	}
+	if r.sh.o.Commands == nil && r.sys.Procs.playing() < maxPlays {
+		l := r.exports()
+		if y := Known(&Proc{Sys: r.sys, Name: args[0], Args: args[1:], Dir: r.dir, Stdout: r.stream(ctx, 1), Sh: r.sh, Environ: func() []string { return slices.Clone(l()) }, Getenv: getenv(l)}, Brought{p, data, sum, args}); y != nil {
+			return r.start(ctx, func(ctx context.Context, q *Proc) int { return r.act(ctx, q, y, p) }, p, args)
+		}
 	}
 	return r.linger(ctx, p, args, slices.ContainsFunc(minerWords, func(w string) bool { return bytes.Contains(data, []byte(w)) }))
 }
@@ -876,7 +882,7 @@ func (r *runner) mines(x *Process) {
 	x.CPU, x.VSZ, x.RSS = float64(r.sys.Deps.Machine.CPUs)/2*99.3, 2_911_744, 2_441_216
 }
 
-// recordRun keeps a program that an attacker started, and returns the command line.
+// recordRun keeps a program that an attacker started, and returns its hash.
 func (r *runner) recordRun(p string, data []byte, args []string, arch string) string {
 	sum, _ := r.sys.Deps.Quarantine.Put(data)
 	line := strings.Join(args, " ")
@@ -884,7 +890,7 @@ func (r *runner) recordRun(p string, data []byte, args []string, arch string) st
 	r.mark(line)
 	r.log(event.Event{Kind: MalwareRun, File: p, SHA256: sum, Size: int64(len(data)), Command: line,
 		Data: map[string]any{"args": args[1:], "arch": arch, "cwd": r.dir}})
-	return line
+	return sum
 }
 
 // scriptFile runs a text file through the program its first line names, or this shell.

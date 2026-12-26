@@ -10,7 +10,7 @@ import (
 
 // TestMinersAreOnTheGPUsTheyAsked starts miners that name their GPUs, by an option or by what CUDA shows them.
 func TestMinersAreOnTheGPUsTheyAsked(t *testing.T) {
-	const apps = "sleep 0.4; nvidia-smi --query-compute-apps=gpu_bus_id,name --format=csv,noheader | grep -c t-rex; nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader,nounits"
+	const apps = "sleep 1.5; nvidia-smi --query-compute-apps=gpu_bus_id,name --format=csv,noheader | grep -c t-rex; nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader,nounits"
 	for _, x := range []struct {
 		run string
 		on  string

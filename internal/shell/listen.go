@@ -38,7 +38,10 @@ type Listener struct {
 	rang  chan struct{} // closed when somebody calls
 	over  chan struct{}
 	close func()
-	of    *limits // of the login whose program it is
+	of    *limits        // of the login whose program it is
+	serve func(net.Conn) // answers each caller, for one that has no program to accept them
+	play  *Play          // which that is
+	late  bool           // it no longer listens
 }
 
 // callers is how many may wait for an accept.
@@ -65,7 +68,7 @@ func (p *Proc) listen(at Ear) (*Listener, error) {
 	home := p.overlay()
 	ears.Lock()
 	defer ears.Unlock()
-	l := ears.of[home]
+	l := there(home)
 	if len(l) >= maxListeners {
 		return nil, syscall.ENOBUFS
 	}
@@ -187,7 +190,7 @@ func (s *Sys) Listeners() []*Listener {
 	home := s.overlay()
 	ears.Lock()
 	defer ears.Unlock()
-	return slices.Clone(ears.of[home])
+	return slices.Clone(there(home))
 }
 
 // Call connects to a listener of the visitor's own, over the two ends that wire makes. ok is false when there is none.
@@ -306,6 +309,10 @@ func (s *Sys) Links() (out []Link) {
 // Call connects to l.
 func (l *Listener) Call(wire func() (here, there net.Conn)) (c net.Conn, ok bool) {
 	here, there := wire()
+	if l.serve != nil {
+		l.serve(there)
+		return here, true
+	}
 	late := time.NewTimer(3 * time.Second) // a full queue lets callers wait
 	defer late.Stop()
 	select {

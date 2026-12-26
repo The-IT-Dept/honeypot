@@ -269,6 +269,18 @@ A program of the visitor's that listens can be called on `localhost` and at the 
 
 It goes on after the logout for up to twelve hours, for four logins of one source and 64 in all; other programs that are left behind have less. What was stopped by that limit or by a restart of the honeypot starts again when its owner is back. A file of which only the size is real, such as a checkpoint, is sent like any other: its bytes are made as they are read.
 
+### Miners that visitors bring
+
+A binary that a visitor brings is never run. One that is known for a miner, by its name, its bytes, its arguments or its configuration, says what its owner expects of it, so that he goes on and all of its settings are learnt. They are in a `miner.start` event ([logs.md](logs.md)), once per start.
+
+- **XMRig, SRBMiner-MULTI, lolMiner, T-Rex and Rigel** print what the real ones do: the banner, the processors or GPUs of this machine, the pool, new jobs, shares and hash rates at their usual times. (Of SRBMiner-MULTI on processors only the start is known, so it says no more than that.) That goes to the terminal, a file, `nohup.out`, `screen`, a unit's journal, cron's file or `docker logs`, and to the log file that was asked for. XMRig's configuration is found where it looks for it. Renamed copies are known too.
+- Of **GMiner, NBMiner, BzMiner, WildRig, OneZeroMiner and cpuminer** only the settings are read. They print nothing.
+- Processes, load, memory, power and heat follow, as does the connection in `ss`. The HTTP API answers on this machine if it was asked for (not Rigel's, which is only an open port).
+- **The pool** is never contacted. It seems to answer, unless a rule in `iptables` or a line in `/etc/hosts` keeps the miner from it. Then the miner says so and computes nothing.
+- A signal ends one as it would the real one. `docker run` of an image that is named after a miner, or that is given a pool, does all this in a container.
+
+The text is made when somebody reads it, from the time of the start. A source has at most 32 such programs on a machine, and of a long log only the beginning and the last few hundred kilobytes are there.
+
 ### What stops it
 
 A command line has limits: 30 seconds of running, two hundred thousand steps, 8 MB of output, and what memory there is. From a third of its running time on, it has the processor half of the time at most, so a long reckoning gets slower before it ends. What goes over a limit is killed, and the machine has a reason for that: whoever set it up gave each login and some services a `MemoryMax`, in drop-ins below `/etc/systemd/system`, and the control group was full. `dmesg`, the journal, `kern.log` and `syslog` have the kernel's report and systemd's line, and the files in `/sys/fs/cgroup`, `systemctl status` and `systemctl show` have the same numbers. As with everything a visitor does, nobody else sees it.

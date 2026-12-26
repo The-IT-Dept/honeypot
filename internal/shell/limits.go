@@ -74,6 +74,7 @@ type limits struct {
 	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
 	left   atomic.Int64 // when the last of them went, in Unix nanoseconds
 	extra  atomic.Int64 // what lines may have besides maxWork, for a server that goes on for long
+	acts   atomic.Int32 // programs that are acted out for whoever comes back to their terminals
 
 	src     netip.Addr
 	account *budget.Account

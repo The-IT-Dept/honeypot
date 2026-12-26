@@ -28,7 +28,7 @@ func everyone(p *shell.Proc) []shell.Process {
 			n := cores(p, x)
 			l[i].CPU = n * 100
 			l[i].Time = max(x.Time, time.Duration(n*float64(p.Now().Sub(x.Start))))
-			if box.CPUMiner.MatchString(x.Args) {
+			if box.CPUMiner.MatchString(x.Args) && !p.Procs.Played(x.PID) {
 				l[i].RSS = max(x.RSS, 2_441_216) // RandomX's dataset
 				l[i].VSZ = max(x.VSZ, 2_911_744)
 			}
