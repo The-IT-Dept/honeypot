@@ -30,7 +30,12 @@ type rule struct {
 
 func says(what, pat string) rule { return rule{what, rxsize.MustQuick(`(?i)` + pat)} }
 
-const mines = "set a miner up"
+const (
+	mines   = "set a miner up"
+	fetches = "fetched files"
+	asks    = "asked web servers of the site"
+	jobs    = "gave the cluster jobs to run"
+)
 
 // seeks are the commands that name a program to find it, to read what it has or to end it. Those who look for a miner have
 // seldom come to run one: it is a rival's, or the one that is here already.
@@ -58,7 +63,7 @@ var rules = []rule{
 	says("put jobs in cron", `\bcrontab (?:-[eu]\b|[^\s-])|\|\s*crontab\b|/etc/cron|/var/spool/cron|schtasks /create`),
 	says("emptied cron", `\bcrontab -r`),
 	says("set a service up", `systemctl .{0,40}(?:enable|daemon-reload)|/etc/systemd/system|/etc/init\.d|update-rc\.d|\bchkconfig\b|\bsc(?:\.exe)? create`),
-	says("fetched files", `(?:^|[\s;&|(/"'])(?:wget|curl|tftp|ftpget|lwp-download|certutil|bitsadmin)\b[^\n]{0,300}?\b(?:https?|ftp|tftp)://([^\s/"'<>|;&)]{3,120})|DownloadFile|DownloadString|Invoke-WebRequest`),
+	says(fetches, `(?:^|[\s;&|(/"'])(?:wget|curl|tftp|ftpget|lwp-download|certutil|bitsadmin)\b[^\n]{0,300}?\b(?:https?|ftp|tftp)://([^\s/"'<>|;&)]{3,120})|DownloadFile|DownloadString|Invoke-WebRequest`),
 	says("unpacked what they had brought", `(?:^|[\s;&|(])(?:tar -?\w*x|unzip|gunzip|base64 -{1,2}d)`),
 	says("made files executable", `\bchmod (?:-\S+ )?(?:\+x|[0-7]*[1357][0-7]*|a\+x|u\+x)`),
 	says("started a program in the background", `\bnohup\b|\bsetsid\b|\bdisown\b|>\s*/dev/null 2>&1 &|\bscreen -\S*d`),
@@ -88,7 +93,7 @@ var kindSteps = map[event.Kind]string{
 	event.Forward: "asked for tunnels to", event.Prompt: "sent prompts to the models", "http.attack": "attacked the website", "container.run": "made containers", event.RansomNote: "left a demand for money in", event.Theft: "sent the coins of the wallets to",
 	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
-	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
+	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": jobs, "ssh.fault": "were cut off before a login, for a fault in their SSH messages",
 	event.AgentSaid: "said who it is when a note asked",
 	event.Download:  "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", event.LootSent: "had what they found sent to", event.CheckIn: "had their command say that it runs, to", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
 }
@@ -157,12 +162,23 @@ func several(what string, items []string, add func(what, item string)) {
 }
 
 // did calls add with everything that an event shows to have been done, and to what.
-func (r *reader) did(e *event.Event, add func(what, item string)) {
+func (r *reader) did(e *event.Event, own func(string) bool, add func(what, item string)) {
 	base := func(s string) string { return path.Base(strings.TrimSuffix(s, "/")) }
 	switch e.Kind {
 	case event.Command:
 		for _, f := range r.read(e.Command) {
+			if f.what == fetches && f.item != "" && own(strings.ToLower(f.item)) {
+				f.what = asks
+			}
 			add(f.what, f.item)
+		}
+	case "system.power":
+		add(powered(e))
+	case "slurm.job":
+		if jobOf(e) {
+			add(jobs, e.Command)
+		} else {
+			add("ended jobs of the cluster", "")
 		}
 	case "shell.script":
 		add("ran scripts of theirs", "")
@@ -214,6 +230,8 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 			} else {
 				add("sent the website something", p)
 			}
+		} else if e.Machine != "" {
+			add(asks, e.Machine)
 		}
 	default:
 		what := kindSteps[e.Kind]
@@ -250,12 +268,20 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 				item = e.Host
 			}
 		case event.Forward:
-			item = text(e, "target")
+			if item = text(e, "target"); byAgent(e) {
+				return
+			} else if inward(item, own) {
+				what = inwards
+			}
 		case "http.attack":
 			several(what, slices.DeleteFunc(slices.Clone(e.Tags), func(t string) bool { return t == "scanner" }), add)
 			return
 		case "container.run":
-			item = text(e, "image")
+			if item = text(e, "image"); jobOf(e) {
+				what, item = jobs, e.Command
+			}
+		case "ssh.fault":
+			item = text(e, "why")
 		case "cloud.instances":
 			item = text(e, "type")
 		case event.RansomNote:
@@ -279,7 +305,9 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 		case event.BaitUsed:
 			item = text(e, "bait")
 		case event.Download:
-			item = hostOf(e.URL)
+			if item = hostOf(e.URL); own(item) {
+				what = asks
+			}
 		}
 		add(what, item)
 	}

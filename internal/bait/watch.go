@@ -6,11 +6,13 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"io"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/source"
 )
 
 // ways are the kinds of event in which a visitor says something, and how to say so.
@@ -50,6 +52,9 @@ func (l *Ledger) Watch(e *event.Event) (out []event.Event) {
 			names = append(names, n)
 		}
 	}
+	if e.Within == "" || e.Kind == "shell.script" || e.Kind == "script.run" { // he has said it himself, so he had it
+		l.said(names, e.SrcIP)
+	}
 	slices.Sort(names) // the order of a map is another one every time
 	now := e.Time
 	if now.IsZero() {
@@ -59,7 +64,7 @@ func (l *Ledger) Watch(e *event.Event) (out []event.Event) {
 		if strings.HasPrefix(n, Paper) {
 			continue
 		}
-		u, ok := l.Used(n, e.Service, e.SrcIP, now)
+		u, ok := l.used(n, e.Service, e.SrcIP, now, e.Within)
 		if !ok {
 			continue
 		}
@@ -67,11 +72,35 @@ func (l *Ledger) Watch(e *event.Event) (out []event.Event) {
 		if u.Session != "" {
 			d["taken_by"], d["taken_session"], d["taken_service"], d["taken_where"] = u.From.String(), u.Session, u.Service, u.Where
 			d["taken_at"], d["after_s"], d["why"] = u.At.UTC().Format(time.RFC3339), int64(u.After/time.Second), u.How
+		} else if u.How == byFile {
+			d["why"], d["taken_where"] = u.How, u.Where
 		}
-		out = append(out, event.Event{Time: now, Kind: event.BaitUsed, Service: e.Service, Persona: e.Persona, Session: e.Session, SrcIP: e.SrcIP, SrcPort: e.SrcPort, DstPort: e.DstPort,
+		out = append(out, event.Event{Time: now, Kind: event.BaitUsed, Service: e.Service, Machine: e.Machine, Host: e.Host, Persona: e.Persona, Session: e.Session, SrcIP: e.SrcIP, SrcPort: e.SrcPort, DstPort: e.DstPort,
 			Proto: e.Proto, Unverified: e.Unverified, User: e.User, Client: e.Client, Tags: []string{"bait"}, Data: d})
 	}
 	return out
+}
+
+// Said notes the credentials in what a visitor types, before it is run: if one of them is used by what he runs, he had
+// it already.
+func (l *Ledger) Said(text string, from netip.Addr) {
+	if l != nil {
+		l.said(l.In([]byte(text[:min(len(text), maxLooked)])), from)
+	}
+}
+
+func (l *Ledger) said(names []string, from netip.Addr) {
+	if len(names) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.typed) >= maxTold {
+		clear(l.typed)
+	}
+	for _, n := range names {
+		l.typed[use{name: n, from: source.Of(from)}] = true
+	}
 }
 
 // each calls f with every text in a value of Data.

@@ -213,6 +213,9 @@ func (p *Proc) ReadLine() (string, error) {
 		n, err := p.Stdin.Read(b[:])
 		if n == 1 {
 			if b[0] == '\n' {
+				if p.IsTTY(0) && p.Sys != nil {
+					p.Sess.Types(string(out))
+				}
 				return string(out), nil
 			}
 			out = append(out, b[0])

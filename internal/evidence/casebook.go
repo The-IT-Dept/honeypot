@@ -150,6 +150,7 @@ type draft struct {
 	shapes []string
 	line   string
 	heard  time.Time
+	within bool // a program on a machine of ours opened it
 }
 
 // New returns an empty Casebook.
@@ -187,6 +188,7 @@ func (c *Casebook) Write(e event.Event) {
 		c.open[e.Session] = d
 	}
 	d.heard = e.Time
+	d.within = d.within || e.Machine != "" || text(&e, "from_session") != ""
 	if d.camp != nil {
 		d.camp = d.camp.root()
 	}
@@ -196,14 +198,14 @@ func (c *Casebook) Write(e event.Event) {
 			c.join(d, m, "", &e, from)
 		}
 	})
-	sights(&e, func(m Mark, text string) { c.sight(m, text, &e, from) })
+	sights(&e, d.within, func(m Mark, text string) { c.sight(m, text, &e, from) })
 	if e.Kind == event.Command && len(d.shapes) < maxShapes {
 		d.shapes = append(d.shapes, Shape(e.Command))
 		if d.line == "" {
 			d.line = event.Cut(e.Command, maxValue)
 		}
 	}
-	c.visit(&e, from)
+	c.visit(&e, from, d.within)
 	if x := d.camp; x != nil {
 		x.note(&e, d.line)
 	}
@@ -461,8 +463,8 @@ func (c *Casebook) forgetOpen(now time.Time) {
 	}
 }
 
-// visit follows a source from connection to connection.
-func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
+// visit follows a source from connection to connection. Of those within our site the client is ours.
+func (c *Casebook) visit(e *event.Event, from netip.Prefix, within bool) {
 	v := c.visits[from]
 	if v != nil && e.Time.Sub(v.Last) > visitGap {
 		c.leave(from, v)
@@ -490,18 +492,23 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 	}
 	agent := event.Cut(e.UserAgent, 200)
 	met := slices.Contains(v.clients, agent)
-	for _, s := range []string{e.Client, e.UserAgent} {
-		v.clients = with(v.clients, event.Cut(s, 200), 8)
+	if !within {
+		for _, s := range []string{e.Client, e.UserAgent} {
+			v.clients = with(v.clients, event.Cut(s, 200), 8)
+		}
 	}
 	if s, ok := e.Data["client"].(string); ok { // an MCP client says who it is
 		v.clients = with(v.clients, event.Cut(s, 200), 8)
 	}
 	switch e.Kind {
 	case event.Login:
-		if e.Password != "" || e.Key != "" {
+		if !within && text(e, "device") == "" && (e.Password != "" || e.Key != "") {
 			v.guesses = with(v.guesses, digest(e.User, e.Password, e.Key)[:16], 20)
 		}
 	case event.HTTPRequest:
+		if within { // the command that asked says what there is to know
+			break
+		}
 		v.manner.see(e)
 		if v.Line == "" { // more than a scan is who has a model in it, whatever it asks for
 			name := ""
@@ -542,6 +549,9 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 			v.baits = with(v.baits, event.Cut(text(e, "bait"), 100), 8)
 		}
 	case event.Prompt, event.FileUpload, event.Download, event.Forward:
+		if byAgent(e) {
+			break
+		}
 		v.Session = e.Session
 		v.Line = cmp.Or(v.Line, event.Cut(cmp.Or(e.Command, e.URL, e.File), 200))
 	case event.ConnClose:

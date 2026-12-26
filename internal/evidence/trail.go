@@ -13,7 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/source"
 )
 
-// Stage is what somebody did over one service from one address without a long pause. A visit goes from one to the next:
+// Stage is what somebody did over one service on one machine from one address without a long pause. A visit goes from one to the next:
 // jobs for Ray, then the API of the cluster, then a shell, then the databases.
 type Stage struct {
 	Start   time.Time  `json:"start"`
@@ -23,6 +23,11 @@ type Stage struct {
 	Session string     `json:"session"` // one of its sessions, the first that did something
 	N       int        `json:"n"`       // events
 	What    []string   `json:"what,omitempty"`
+	// Machine is where, if not on the first machine: then Through is the machine that they came from, unless that was the
+	// first, and As who they logged in as there and with what.
+	Machine string `json:"machine,omitempty"`
+	Through string `json:"through,omitempty"`
+	As      string `json:"as,omitempty"`
 }
 
 // Over is the service for people.
@@ -39,13 +44,14 @@ const (
 var stores = []string{"redis", "memcached", "mongodb", "zookeeper", "ldap"}
 
 // stage notes an event in the stage that it belongs to. what is what it was for, as the steps have it.
-func (s *sitting) stage(e *event.Event, what []string) {
+// The place is at, reached through another machine, and as is who they have just logged in as.
+func (s *sitting) stage(e *event.Event, what []string, at, through, as string) {
 	if len(what) == 0 && e.Kind == event.Command && slices.Contains(stores, e.Service) {
 		what = []string{"looked at what it holds"}
 	}
 	i := -1
 	for k := len(s.hit.stages) - 1; k >= 0 && i < 0; k-- {
-		if x := &s.hit.stages[k]; x.Service == e.Service && e.Time.Sub(x.End) < stageGap {
+		if x := &s.hit.stages[k]; x.Service == e.Service && x.Machine == event.Cut(at, 100) && e.Time.Sub(x.End) < stageGap {
 			i = k
 		}
 	}
@@ -54,12 +60,17 @@ func (s *sitting) stage(e *event.Event, what []string) {
 			return
 		}
 		i = len(s.hit.stages)
-		s.hit.stages = append(s.hit.stages, Stage{Start: e.Time.UTC(), End: e.Time.UTC(), From: e.SrcIP.Unmap(), Service: strings.Clone(event.Cut(e.Service, 64)), Session: strings.Clone(e.Session)})
-		s.size += 200
+		s.hit.stages = append(s.hit.stages, Stage{Start: e.Time.UTC(), End: e.Time.UTC(), From: e.SrcIP.Unmap(), Service: strings.Clone(event.Cut(e.Service, 64)), Session: strings.Clone(e.Session),
+			Machine: strings.Clone(event.Cut(at, 100)), Through: strings.Clone(event.Cut(through, 100))})
+		s.size += 300
 	}
 	x := &s.hit.stages[i]
 	if x.N++; len(x.What) == 0 && len(what) > 0 { // the session in which something was done says more than the first
 		x.Session = strings.Clone(e.Session)
+	}
+	if as != "" && !strings.Contains(x.As, as) && len(x.As) < 2*maxItem {
+		x.As = strings.TrimPrefix(x.As+", then "+strings.Clone(as), ", then ")
+		s.size += len(as)
 	}
 	x.Start, x.End = first(x.Start, e.Time.UTC()), last(x.End, e.Time.UTC())
 	for _, w := range what {

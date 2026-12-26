@@ -73,9 +73,10 @@ type Ledger struct {
 	items []Item
 	find  matcher
 
-	mu   sync.Mutex
-	by   map[string]*taken // by the name of the credential
-	told map[use]time.Time
+	mu    sync.Mutex
+	by    map[string]*taken // by the name of the credential
+	told  map[use]time.Time
+	typed map[use]bool // who has said which himself
 }
 
 type use struct {
@@ -86,7 +87,7 @@ type use struct {
 // New makes a Ledger for these credentials. Each is also looked for in base 64, the form in which a secret of Kubernetes
 // or a login of a registry has it.
 func New(items []Item) *Ledger {
-	l := &Ledger{by: map[string]*taken{}, told: map[use]time.Time{}}
+	l := &Ledger{by: map[string]*taken{}, told: map[use]time.Time{}, typed: map[use]bool{}}
 	for _, x := range items {
 		if len(x.Value) < shortest || slices.ContainsFunc(l.items, func(y Item) bool { return y.Value == x.Value }) {
 			continue
@@ -165,10 +166,17 @@ const (
 	byNear  = "it is a neighbour of that address"
 	bySame  = "it is the same address"
 	byNone  = "nobody is known to have been shown it"
+	byFile  = "it used it from its file here"
 )
 
 // Used says where a source has a credential from, most likely. ok is false when that was told not long ago.
 func (l *Ledger) Used(name, service string, from netip.Addr, now time.Time) (u Use, ok bool) {
+	return l.used(name, service, from, now, "")
+}
+
+// used is Used for a credential that came of what the visitor was running here: "ssh -i FILE" uses a key that he has
+// never seen, and has from nobody.
+func (l *Ledger) used(name, service string, from netip.Addr, now time.Time, within string) (u Use, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	k := use{name, service, source.Of(from)}
@@ -181,6 +189,13 @@ func (l *Ledger) Used(name, service string, from netip.Addr, now time.Time) (u U
 	l.told[k] = now
 	u = Use{Name: name, How: byNone}
 	x := l.by[name]
+	if within != "" && !l.typed[use{name: name, from: source.Of(from)}] && (x == nil || !x.known[source.Of(from)]) {
+		u.How, u.Where = byFile, within
+		if x != nil {
+			u.N = x.N
+		}
+		return u, true
+	}
 	if x == nil || len(x.Last) == 0 {
 		return u, true
 	}

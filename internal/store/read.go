@@ -73,7 +73,9 @@ func ScanDeeds(ctx context.Context, dir string, since time.Time, f func(event.Ev
 		switch kindOf(line) {
 		case event.DNSQuery:
 			return bytes.Contains(line, []byte(`"tool":"`))
-		case event.ConnOpen, event.ConnRefused, "tls.hello", "tls.failed":
+		case event.ConnOpen:
+			return bytes.Contains(line, []byte(`"from_session":"`))
+		case event.ConnRefused, "tls.hello", "tls.failed":
 			return false
 		}
 		return true

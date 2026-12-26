@@ -93,7 +93,7 @@ func TestGoal(t *testing.T) {
 
 // Every sign of an aim is the beginning of something that a step can say, or it would never be found.
 func TestSignsAreSaid(t *testing.T) {
-	said := []string{readPapers, "changed what runs or lets them in later", "changed passwords", "made an account", "set a service up", "sent the website something", "put a key of theirs in authorized_keys"}
+	said := []string{readPapers, turnedOff, turnedOn, restarted, went, inwards, "changed what runs or lets them in later", "changed passwords", "made an account", "set a service up", "sent the website something", "put a key of theirs in authorized_keys"}
 	for _, r := range rules {
 		said = append(said, r.what)
 	}

@@ -84,6 +84,9 @@ type Event struct {
 	Data       map[string]any `json:"data,omitempty"`
 	// Whole is JSON that is too long for an event: the log of prompts writes it as Data["request"], and nothing else does.
 	Whole json.RawMessage `json:"-"`
+	// Within is what the visitor was running on a machine of ours when this came of it. It is empty for what came from
+	// outside, and is not written: it tells a credential that a program read from a file here from one that he brought.
+	Within string `json:"-"`
 }
 
 // MaxWhole is the most that Whole may hold.
@@ -111,7 +114,9 @@ func (k Kind) Weighty() bool {
 // session that earned a tag.
 func (e *Event) Noise() bool {
 	switch e.Kind {
-	case ConnOpen, ConnRefused:
+	case ConnOpen:
+		return e.Data["from_session"] == nil // one that a visitor opened from a machine of ours is a part of what he did
+	case ConnRefused:
 		return true
 	case DNSQuery:
 		return e.Data["tool"] == nil

@@ -21,7 +21,8 @@ var aims = []aim{
 	{"mine cryptocurrency here", map[string]int{"set a miner up": 10, "looked at the GPUs": 1, "stopped programs": 1, "looked for wallets": 1}},
 	{"take wallets", map[string]int{"sent the coins of the wallets": 10, "looked for wallets": 5}},
 	{"attack others from here", map[string]int{"looked for others to attack": 7}},
-	{"get from this machine to the others of the site", map[string]int{"tried other machines over SSH": 5, "asked the cluster for its secrets": 3, "looked at what it may do on the cluster": 2, "made containers": 3, "tried to get out of a container": 4, "came with a credential that was left as bait": 3, "looked at the network": 1, "looked at what runs on the cluster": 2, "read the papers of the site": 2, "gave the cluster jobs to run": 1}},
+	{"get from this machine to the others of the site", map[string]int{went: 6, inwards: 3, "tried other machines over SSH": 5, "asked the cluster for its secrets": 3, "looked at what it may do on the cluster": 2, "made containers": 3, "tried to get out of a container": 4, "came with a credential that was left as bait": 3, "looked at the network": 1, "looked at what runs on the cluster": 2, "read the papers of the site": 2, "gave the cluster jobs to run": 1}},
+	{"turn off what the site runs on", map[string]int{turnedOff: 5, restarted: 1}},
 	{"take data or models away", map[string]int{"read tables": 3, "looked at the object store": 2, "read the search indexes": 2, "took files": 3, "had files sent to servers of theirs": 5}},
 	{"use the models here for itself", map[string]int{"sent prompts to the models": 5, "used the models of the machine": 3, "looked at which models there are": 1}},
 	{"run machines in the cloud at another's expense", map[string]int{"asked for machines in the cloud": 6}},
@@ -86,14 +87,29 @@ func way(trail []Stage) string {
 			over = append(over, name)
 		}
 	}
-	if len(over) < 2 {
+	var on []string // the machines
+	for _, x := range trail {
+		if x.Machine != "" && !slices.Contains(on, x.Machine) && (x.As != "" || len(x.What) > 0) {
+			on = append(on, x.Machine)
+		}
+	}
+	if len(over) < 2 && len(on) == 0 {
 		return ""
 	}
 	end := trail[0].End
 	for _, x := range trail {
 		end = last(end, x.End)
 	}
-	s := " It went over " + strings.Join(over[:min(len(over), 8)], ", then ")
+	s := " It"
+	if len(over) > 1 {
+		s += " went over " + strings.Join(over[:min(len(over), 8)], ", then ")
+	}
+	if len(on) > 0 {
+		s += pick(len(over) > 1, ", and", " went") + " from the first machine to " + strings.Join(on[:min(len(on), 8)], ", then ")
+		if len(on) > 8 {
+			s += ", and to " + Many(len(on)-8, "more machine")
+		}
+	}
 	if d := end.Sub(trail[0].Start); d >= time.Minute {
 		s += ", in " + event.Span(d)
 	}

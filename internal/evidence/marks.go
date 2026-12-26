@@ -126,7 +126,7 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 			put(Wallet, w)
 		}
 	}
-	if e.Key != "" && (e.Kind == event.Login || e.Kind == "persistence.key") {
+	if e.Key != "" && !own(e.Key+OwnKey) && (e.Kind == event.Login || e.Kind == "persistence.key") {
 		put(Key, e.Key)
 	}
 	switch e.Kind {
@@ -176,21 +176,26 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 // nothing is the hash of an empty file.
 const nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-// sights calls add with what is only worth knowing when nobody has shown it before.
-func sights(e *event.Event, add func(Mark, string)) {
+// sights calls add with what is only worth knowing when nobody has shown it before. within says that a program of ours
+// was the client.
+func sights(e *event.Event, within bool, add func(Mark, string)) {
 	switch e.Kind {
 	case event.Command:
 		add(Mark{Command, Shape(e.Command)}, e.Command)
 	case event.HTTPRequest:
 		p, _, _ := strings.Cut(e.Path, "?")
 		add(Mark{Path, Shape(p)}, e.Path)
-		add(Mark{Agent, e.UserAgent}, e.UserAgent)
+		if !within {
+			add(Mark{Agent, e.UserAgent}, e.UserAgent)
+		}
 	case event.Forward:
-		if s, ok := e.Data["target"].(string); ok {
+		if s, ok := e.Data["target"].(string); ok && !byAgent(e) {
 			add(Mark{Target, s}, s)
 		}
 	}
-	add(Mark{Client, e.Client}, e.Client)
+	if !within {
+		add(Mark{Client, e.Client}, e.Client)
+	}
 }
 
 // Wallets have shapes of their own, and most a checksum too, so that no hash or token is taken for one.
@@ -246,8 +251,11 @@ func Local(host string) bool {
 		a = a.Unmap()
 		return !a.IsGlobalUnicast() || a.IsPrivate()
 	}
-	return !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".localhost")
+	return !strings.Contains(host, ".") || slices.Contains(inside, host[strings.LastIndexByte(host, '.')+1:])
 }
+
+// inside are the endings that nobody can register, which networks use for themselves. The name of a pretend site has one.
+var inside = strings.Fields("local localhost internal lan corp intra private intranet localdomain home arpa")
 
 func digest(parts ...string) string {
 	h := sha256.New()

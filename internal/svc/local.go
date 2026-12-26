@@ -143,6 +143,7 @@ func PacketLocal(ctx context.Context, from *Session, port uint16, data []byte) (
 		return nil, syscall.ECONNREFUSED
 	}
 	sess := NewSession(from.bus, x.name, from.Src, port)
+	sess.opener, sess.place.Machine = from, from.place.Machine
 	sess.Tag("local")
 	return s.Packet(ctx, &Packet{Sess: sess, Data: data, Room: 64 << 10}), nil
 }
@@ -196,6 +197,7 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	a, b := net.TCPAddrFromAddrPort(from.Src), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)}
 	client, server := &waiting{localConn{here, a, b}, ctx}, &localConn{there, b, a}
 	sess := NewSession(from.bus, name, from.Src, port)
+	sess.opener = from
 	sess.Tag("local")
 	limits := DefaultLimits
 	limits.Session, limits.Bytes = 10*time.Minute, 64<<20

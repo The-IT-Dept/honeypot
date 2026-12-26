@@ -58,8 +58,9 @@ type Journal struct {
 	owner   map[string]*party
 	parties map[*party]bool
 	reader  reader
-	held    int // bytes of what is open
-	weight  int // bytes of parties
+	routes  map[string]*route // of sessions
+	held    int               // bytes of what is open
+	weight  int               // bytes of parties
 	swept   time.Time
 	dropped int // parties that there was no room for
 }
@@ -137,6 +138,8 @@ type Left struct {
 	What   string `json:"what"`
 	SHA256 string `json:"sha256,omitempty"`
 	Size   int64  `json:"size,omitempty"`
+	// Machine is where, if that is not the first machine.
+	Machine string `json:"machine,omitempty"`
 }
 
 // Bait is a pretend credential that came back.
@@ -152,6 +155,7 @@ type Bait struct {
 	Where   string     `json:"where,omitempty"`
 	After   int        `json:"after_s,omitempty"`
 	Sure    bool       `json:"sure"`
+	File    bool       `json:"from_file,omitempty"` // a program that they ran here read it from its file, by Where
 }
 
 // Haul is a file that they took, or a part of one, as the log had it last.
@@ -163,7 +167,7 @@ type Haul struct {
 
 // NewJournal returns an empty Journal.
 func NewJournal() *Journal {
-	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, links: map[netip.Prefix]netip.Prefix{}, owner: map[string]*party{}, parties: map[*party]bool{}}
+	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, links: map[netip.Prefix]netip.Prefix{}, owner: map[string]*party{}, routes: map[string]*route{}, parties: map[*party]bool{}}
 }
 
 // Write implements event.Sink. What only a datagram says accuses nobody.
@@ -171,7 +175,13 @@ func (j *Journal) Write(e event.Event) {
 	if e.Kind == event.Linked && e.SrcIP.IsValid() {
 		j.link(&e)
 	}
-	if e.Session == "" || e.Unverified || !e.SrcIP.IsValid() || e.Kind == event.ConnOpen || e.Kind == event.DNSQuery || e.Kind == event.ConnRefused {
+	if e.Kind == event.ConnOpen && e.Session != "" && !e.Unverified {
+		j.mu.Lock()
+		j.opens(&e)
+		j.mu.Unlock()
+		return
+	}
+	if e.Session == "" || e.Unverified || !e.SrcIP.IsValid() || e.Kind == event.DNSQuery || e.Kind == event.ConnRefused {
 		return
 	}
 	from := source.Of(e.SrcIP)
@@ -182,7 +192,7 @@ func (j *Journal) Write(e event.Event) {
 	}
 	switch e.Kind { // these tell what the client is, whatever it does next
 	case "ssh.kex", "tls.hello", event.HTTPRequest, event.Login:
-		if p := printOf(&e); p != "" && j.prints[from] != p && (e.Kind != event.Login || text(&e, "hassh") != "") {
+		if p := printOf(&e); p != "" && !j.within(&e) && j.prints[from] != p && (e.Kind != event.Login || text(&e, "hassh") != "") {
 			if len(j.prints) >= 20_000 {
 				clear(j.prints)
 			}
@@ -200,7 +210,7 @@ func (j *Journal) Write(e event.Event) {
 			s.tags = join(s, s.tags, e.Tags, 12)
 		}
 		return
-	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise() && (s == nil || looked(&e) == ""):
+	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise() && (s == nil || looked(&e) == "") && !(e.Machine != "" && e.Kind == event.HTTPRequest):
 		return
 	}
 	if s == nil {
@@ -238,6 +248,13 @@ func printOf(e *event.Event) string {
 		return event.Cut(e.UserAgent, maxItem)
 	}
 	return ""
+}
+
+func pick(yes bool, a, b string) string {
+	if yes {
+		return a
+	}
+	return b
 }
 
 // clip makes a copy of a text that is short enough to keep.
@@ -283,27 +300,56 @@ func (s *sitting) visit(id string, level int) {
 // note adds an event to a sitting.
 func (j *Journal) note(s *sitting, e *event.Event) {
 	h := s.hit
+	within, lure := j.within(e), ""
+	if r := j.outer(e.Session); r != nil && r.how != "" && !h.in { // he got in before a long pause
+		h.in, s.how, s.door, s.lure = true, r.how, r.door, r.lure
+		s.ties = append(s.ties, s.from)
+		s.size += len(s.how)
+	}
 	h.start, h.end = first(h.start, e.Time), last(h.end, e.Time)
 	s.visit(e.Session, levelOf(e, h.in, false))
 	s.services = join(s, s.services, []string{e.Service}, 8)
 	s.tags = join(s, s.tags, e.Tags, 12)
 	if s.client == "" {
-		if s.client = clip(cmp.Or(j.prints[s.from], e.Client, e.UserAgent)); s.client != "" {
+		if s.client = clip(cmp.Or(j.prints[s.from], pick(within, "", cmp.Or(e.Client, e.UserAgent)))); s.client != "" {
 			s.size += len(s.client)
 		}
 	}
+	as := ""
 	if e.Kind == event.Login {
-		h.tries++
-		s.users = join(s, s.users, []string{e.User}, 5)
-		if ok, _ := e.Data["accepted"].(bool); ok && !h.in {
-			h.in = true
-			s.how, s.door = clip(entry(e, h.tries)), strings.Clone(e.Service)
-			s.size += len(s.how)
+		ok, _ := e.Data["accepted"].(bool)
+		if r := j.routes[e.Session]; r != nil {
+			lure, r.bait = r.bait, ""
+		}
+		switch {
+		case within || text(e, "device") != "":
+			if ok {
+				as = credential(e, lure)
+			}
+		default:
+			h.tries++
+			s.users = join(s, s.users, []string{e.User}, 5)
+			if ok && !h.in {
+				h.in = true
+				s.how, s.door = clip(entry(e, h.tries)), strings.Clone(e.Service)
+				if lure != "" {
+					s.how, s.lure = clip(over(e)+" "+credential(e, lure)+" that was left as bait"), true
+				}
+				s.size += len(s.how)
+			}
+			if ok {
+				r := j.route(e.Session)
+				r.how, r.door, r.lure = s.how, s.door, s.lure
+			}
 		}
 	}
 	if e.Kind == event.BaitUsed {
 		b := Bait{Name: clip(text(e, "bait")), In: clip(text(e, "in")), At: e.Time, By: e.SrcIP.Unmap(), Service: strings.Clone(e.Service), Session: strings.Clone(e.Session), TakenBy: clip(text(e, "taken_by")), Taken: clip(text(e, "taken_session")), Where: clip(text(e, "taken_where")), After: int(event.Number(e.Data["after_s"]))}
 		b.Sure, _ = e.Data["sure"].(bool)
+		b.File = b.TakenBy == "" && (b.Where != "" || within && b.In == "a login" && strings.Contains(b.Name, "private key")) // older versions did not say so
+		if b.In == "a login" {
+			j.route(e.Session).bait = b.Name
+		}
 		if len(s.baits) < 12 && !slices.ContainsFunc(s.baits, func(x Bait) bool { return x.Name == b.Name && x.Service == b.Service }) {
 			s.baits = append(s.baits, b)
 			s.size += 300
@@ -311,7 +357,7 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		if b.Sure && b.Taken != "" {
 			s.key("session " + b.Taken)
 		}
-		if h.in && !s.lure && b.In == "a login" && strings.Contains(s.how, "password") {
+		if h.in && !within && !s.lure && b.In == "a login" && strings.Contains(s.how, "password") {
 			s.how, s.lure = clip(over(e)+" as "+e.User+" with the "+b.Name+" that was left as bait"), true
 		}
 	}
@@ -337,12 +383,19 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 	}
 	n := 0
 	var what []string
-	j.reader.did(e, func(w, item string) {
+	j.reader.did(e, j.Own, func(w, item string) {
 		n++
 		s.step(e.Time, w, item)
+		if w == turnedOff || w == turnedOn || w == restarted {
+			w += ": " + clip(item)
+		}
 		what = append(what, w)
 	})
-	s.stage(e, what)
+	at := placeOf(e)
+	if as != "" && at != "" {
+		s.step(e.Time, went, at)
+	}
+	s.stage(e, what, at, j.through(e), as)
 	if n := len(s.said); e.Kind == event.AgentSaid {
 		s.said = add(s.said, saidIn(e), 5)
 		s.size += 600 * (len(s.said) - n)
@@ -433,7 +486,7 @@ func levelOf(e *event.Event, in, told bool) int {
 	switch {
 	case e.Kind == event.Login:
 		return Tried
-	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances", e.Kind == event.LootSent && len(event.Strings(e.Data["baits"])) > 0:
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, k == "script.run", k == "container.run", k == "slurm.job", k == "system.power", k == "process.kill", k == "kernel.module", k == "cloud.instances", e.Kind == event.LootSent && len(event.Strings(e.Data["baits"])) > 0:
 		return Acted
 	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed,
 		e.Kind == event.FileTaken && (in || e.Size >= 1<<20 || strings.HasPrefix(e.File, "database ")): // a forgotten file on a website is what everybody looks for
@@ -503,17 +556,24 @@ func (s *sitting) leaves(e *event.Event) {
 		if b := path.Base(e.File); b != "authorized_keys" {
 			l = Left{Kind: "file", What: cmp.Or(e.File, text(e, "path")), SHA256: e.SHA256, Size: e.Size}
 		}
-	case "container.run":
-		l = Left{Kind: "container", What: cmp.Or(text(e, "image"), e.Command)}
+	case "container.run", "slurm.job":
+		if jobOf(e) {
+			l = Left{Kind: "job", What: e.Command}
+		} else if e.Kind == "container.run" && text(e, "tool") != "scancel" {
+			l = Left{Kind: "container", What: cmp.Or(text(e, "image"), e.Command)}
+		}
 	case event.RansomNote:
 		l = Left{Kind: "demand", What: text(e, "where")}
 	}
-	if l.What == "" || len(s.left) >= maxLeft || slices.ContainsFunc(s.left, func(x Left) bool { return x.Kind == l.Kind && x.What == event.Cut(l.What, maxItem) }) {
+	l.Machine = strings.Clone(event.Cut(e.Machine, 100))
+	if l.What == "" || len(s.left) >= maxLeft || slices.ContainsFunc(s.left, func(x Left) bool {
+		return x.Kind == l.Kind && x.Machine == l.Machine && x.What == event.Cut(l.What, maxItem)
+	}) {
 		return
 	}
 	l.What, l.SHA256 = clip(l.What), strings.Clone(l.SHA256)
 	s.left = append(s.left, l)
-	s.size += len(l.What) + len(l.SHA256) + 64
+	s.size += len(l.What) + len(l.SHA256) + len(l.Machine) + 80
 }
 
 // The kinds of address that only a story has.

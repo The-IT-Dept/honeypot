@@ -117,7 +117,7 @@ func (n *Notifier) Write(e event.Event) {
 		n.tell("ransom", "", fmt.Sprintf("A demand for money: %s left one over %s.", e.SrcIP, e.Service), &e)
 	case e.Kind == event.Theft:
 		n.tell("theft", "", fmt.Sprintf("Theft: %s sent the coins of a pretend wallet away over %s.", e.SrcIP, e.Service), &e)
-	case strings.HasPrefix(k, "persistence."), strings.HasPrefix(k, "malware."), k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
+	case strings.HasPrefix(k, "persistence."), strings.HasPrefix(k, "malware."), k == "script.run", k == "container.run", k == "slurm.job", k == "process.kill", k == "kernel.module", k == "cloud.instances":
 		n.mu.Lock()
 		k := source.Wide(e.SrcIP)
 		if _, had := n.waiting[k]; !had && len(n.waiting) < maxWaiting {

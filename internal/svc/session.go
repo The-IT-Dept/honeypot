@@ -1,6 +1,7 @@
 package svc
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"hash/fnv"
@@ -27,6 +28,8 @@ type Session struct {
 	bus     *event.Bus
 	place   Place
 	up      *Session     // of which this one is a part on another machine
+	opener  *Session     // from which it was opened, for one that a program on a machine of ours began
+	shell   atomic.Bool  // it runs commands, which say themselves what they do
 	packet  bool         // one datagram, which nobody waits for
 	forged  bool         // for all we know: a datagram whose source never proved that the address is its own
 	stands  int          // for a datagram: how many it is recorded for. Less than 0: it is not
@@ -64,6 +67,9 @@ func (s *Session) On(p Place) *Session {
 	n := NewSession(s.bus, s.Service, s.Src, s.DstPort)
 	n.ID, n.Start, n.place, n.persona, n.up = s.ID, s.Start, p, s.persona, s
 	n.inside.Store(s.inside.Load())
+	n.opener = s.opener
+	n.shell.Store(s.shell.Load())
+	n.shown.doing = s.running()
 	return n
 }
 
@@ -159,7 +165,9 @@ func (s *Session) Begin(e event.Event) (end func()) {
 		e.Time = time.Now().UTC()
 	}
 	if e.Kind == event.Command {
+		s.shell.Store(true)
 		s.Doing(e.Command)
+		s.Types(e.Command)
 	}
 	return s.bus.Begin(e)
 }
@@ -209,8 +217,12 @@ func (s *Session) Log(e event.Event) {
 	}
 	s.mu.Unlock()
 	var wait time.Duration
+	within := s.within()
 	for _, e := range out {
-		e.Session, e.Service, e.Machine = s.ID, s.Service, s.place.Machine
+		if e.Kind != event.Command {
+			e.Within = within
+		}
+		e.Session, e.Service, e.Machine = s.ID, s.Service, cmp.Or(e.Machine, s.place.Machine)
 		e.SrcIP, e.SrcPort, e.DstPort = s.Src.Addr(), s.Src.Port(), s.DstPort
 		if s.packet {
 			e.Proto, e.Unverified = "udp", s.forged
@@ -224,6 +236,16 @@ func (s *Session) Log(e event.Event) {
 		s.bus.Held(s.Src.Addr())
 		time.Sleep(min(wait, maxWait))
 	}
+}
+
+// within is what the visitor was running on a machine of ours when this session did something, if it is one of those.
+func (s *Session) within() string {
+	if s.shell.Load() {
+		return cmp.Or(s.running(), "a command")
+	} else if s.opener != nil {
+		return cmp.Or(s.opener.within(), s.opener.running(), "a command")
+	}
+	return ""
 }
 
 // Go runs f in a goroutine whose panic is recorded and does not stop the honeypot. Services must use it, or recover

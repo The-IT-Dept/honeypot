@@ -90,7 +90,9 @@ func Line(e event.Event) string {
 		s = t.String()
 	case event.BaitUsed:
 		s = "came with the " + str("bait") + " in " + str("in")
-		if by := str("taken_by"); by != "" {
+		if by := str("taken_by"); by == "" && str("taken_where") != "" {
+			s += ", from its file: " + str("taken_where")
+		} else if by != "" {
 			s += ", shown to " + by + " by " + str("taken_where") + " " + event.Span(time.Duration(event.Number(e.Data["after_s"]))*time.Second) + " before"
 		}
 	case event.AgentSaid:

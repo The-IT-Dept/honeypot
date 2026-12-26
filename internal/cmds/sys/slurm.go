@@ -328,7 +328,7 @@ func sbatch(ctx context.Context, p *shell.Proc) int {
 	j.Out = clip(o.get("o", "slurm-%j.out"), 1024)
 	j.Command = p.Path(cmp.Or(headOf(o.args), "(null)"))
 	j = enqueue(p, j)
-	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "sbatch", "job": j.ID, "nodes": j.Nodes, "script": clip(script, 16<<10)}})
+	record(p, event.Event{Kind: Job, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "sbatch", "job": j.ID, "nodes": j.Nodes, "script": clip(script, 16<<10)}})
 	if o.has("parsable") {
 		say(p, "%d\n", j.ID)
 	} else {
@@ -589,7 +589,7 @@ func srun(ctx context.Context, p *shell.Proc) int {
 		warn(p, "srun: fatal: No command given to execute.")
 		return 1
 	}
-	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"tool": tool}})
+	record(p, event.Event{Kind: Job, Command: clip(typed(p), 4096), Data: map[string]any{"tool": tool}})
 	var j batchJob
 	if id, err := strconv.Atoi(cmp.Or(o.get("jobid", ""), p.Getenv("SLURM_JOB_ID"))); err == nil && tool == "srun" { // a step of a job that has its nodes
 		var r slurmed
@@ -757,7 +757,7 @@ func scancel(_ context.Context, p *shell.Proc) int {
 		warn(p, "scancel: error: No job identification provided")
 		return 1
 	}
-	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "scancel"}})
+	record(p, event.Event{Kind: Job, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "scancel"}})
 	status, files := 0, home(p)
 	who := o.get("u", pick(o.has("me"), p.User.Name, ""))
 	var want []world.Queued
