@@ -132,7 +132,7 @@ Clients may offer tools to the models. A call is carried out on the machine of w
 | `ollama` | 11434 | Ollama, with models that answer |
 | `vllm` | 8000 | vLLM's OpenAI-compatible API |
 | `litellm` | 4000 | LiteLLM proxy |
-| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot |
+| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot. A pipe answers in chats as it would in the real one: it is called with the arguments that it names, may be a coroutine or a generator, and what it starts is a child of the service |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
 | `ray` | 8265 | Ray dashboard and its jobs API. Jobs in Python run in the interpreter of this honeypot, with tasks, actors and GPUs, and end with the status, exit code and log that they would have had. Twelve jobs of one source run at once, and more wait |
 | `comfyui` | 8188 | ComfyUI |
@@ -170,7 +170,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Cra
 | `minio` | 9000 | S3 storage. The buckets with models and datasets hold the same files as the machine, byte for byte, and ranges of them can be had; `backups` has a dump of the tracking database for each of the last nights | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
 | `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
 | `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |
-| `prometheus`, `grafana` | 9090, 3000 | | |
+| `prometheus`, `grafana` | 9090, 3000 | Grafana's users, data sources and dashboard are in `/var/lib/grafana/grafana.db`, which is a real SQLite file and opens with Python's `sqlite3` | |
 
 ## The machines behind it
 

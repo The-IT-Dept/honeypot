@@ -55,6 +55,8 @@ func (s *server) api(r *web.Req, at []string) {
 	p := strings.Join(at, "/")
 	if !s.in(r) {
 		switch {
+		case r.Header.Get("Private-Token") != "" || r.Q("private_token") != "" || r.Q("access_token") != "" || strings.HasPrefix(strings.ToLower(r.Header.Get("Authorization")), "bearer "): // a wrong one is worse than none
+			say(r, 401, "401 Unauthorized")
 		case p == "projects" || p == "groups":
 			list(r, nil) // what everybody may see
 		case p == "user/personal_access_tokens" || !strings.HasPrefix(p, "projects/"):

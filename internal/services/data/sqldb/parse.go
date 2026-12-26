@@ -493,7 +493,7 @@ func (p *parser) items() (out []item) {
 			it.star, it.table = true, p.ident()
 			p.next()
 			p.next()
-		case p.peek().is(reserved...) && !p.peek().is("not") || p.peek().kind == end:
+		case p.peek().is(reserved...) && !p.peek().is("not") && (!p.peek().is("left", "right", "format") || !p.after(1).op("(")) || p.peek().kind == end:
 			p.fail()
 		default:
 			from := p.i

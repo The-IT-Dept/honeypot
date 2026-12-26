@@ -331,10 +331,15 @@ func (s *Session) call(c call, sc *scope) Value {
 			n = a(2).num()
 		}
 		return s.made(slice(a(0).S, a(1).num(), n))
-	case "left":
-		return s.made(slice(a(0).S, 1, a(1).num()))
-	case "right":
-		return s.made(slice(a(0).S, float64(len(a(0).S))-a(1).num()+1, math.Inf(1)))
+	case "left", "right":
+		v, n := a(0).S, a(1).num()
+		if n < 0 && s.D == Postgres { // all but so many
+			n = max(0, float64(len(v))+n)
+		}
+		if c.name == "right" {
+			return s.made(slice(v, max(1, float64(len(v))-n+1), math.Inf(1)))
+		}
+		return s.made(slice(v, 1, n))
 	case "replace":
 		if a(1).S == "" {
 			return a(0)
@@ -430,6 +435,9 @@ func (s *Session) call(c call, sc *scope) Value {
 	case "quote_literal":
 		return s.made("'" + s.replaced(a(0).S, "'", "''") + "'")
 	case "to_char", "format", "quote_ident", "tostring":
+		if c.name == "format" && s.D == Postgres {
+			return s.format(args)
+		}
 		return a(0)
 	}
 	unknown()

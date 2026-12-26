@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"io"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,9 @@ import (
 
 // Kernel is the Python of a notebook. It lives from one cell to the next, as IPython does.
 type Kernel struct {
+	// Args, if set before the first cell, is the command line of the program whose Python it is, in place of a notebook's.
+	Args []string
+
 	mu   sync.Mutex
 	drop atomic.Bool
 	in   *py.Interp
@@ -65,6 +69,13 @@ func (k *Kernel) Drop() {
 	}
 }
 
+// Empty reports whether nothing of an earlier cell is left.
+func (k *Kernel) Empty() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.in == nil || k.drop.Load()
+}
+
 func (k *Kernel) empty() {
 	if k.os != nil {
 		k.os.End()
@@ -93,7 +104,12 @@ func kernelMain(ctx context.Context, p *shell.Proc) int {
 		q.Dir = k.dir
 		p = &q
 	}
-	o := pyOptions(p, py.Options{Argv: []string{"/usr/local/lib/python3.12/dist-packages/ipykernel_launcher.py"}, Started: func(argv []string, status int) {
+	argv := []string{"/usr/local/lib/python3.12/dist-packages/ipykernel_launcher.py"}
+	if len(k.Args) > 1 {
+		p.Pose(ctx, path.Base(k.Args[1]), k.Args)
+		argv = k.Args[1:]
+	}
+	o := pyOptions(p, py.Options{Argv: argv, Started: func(argv []string, status int) {
 		if c.Saw != nil {
 			c.Saw(startedLine(argv), status)
 		}

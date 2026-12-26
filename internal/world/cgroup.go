@@ -20,15 +20,33 @@ func init() { shell.Unit, shell.Cgroups = unitOf, cgroupsOf }
 
 // unitOf is the group of the service that a session came to.
 func unitOf(d svc.Deps, s *svc.Session) string {
-	if s == nil || d.Machine.Role != "" || s.Service == "ssh" || s.Service == "telnet" { // the others have only people who log in
-		return ""
-	}
-	for _, x := range behind(d.Machine, serving(d.Machine, d.Bus)) {
-		if slices.Contains(strings.Fields(x.services), s.Service) && s.Service != "http" && s.Service != "https" || x.unit == phpFPM.unit && strings.HasPrefix(s.Service, "http") {
-			return "system.slice/" + x.unit + ".service"
-		}
+	if x, ok := servant(d, s); ok {
+		return "system.slice/" + x.unit + ".service"
 	}
 	return ""
+}
+
+// servant is the program of the machine's that runs what a session starts, unless that is somebody who has logged in.
+func servant(d svc.Deps, s *svc.Session) (x running, ok bool) {
+	if s == nil || d.Machine.Role != "" || s.Service == "ssh" || s.Service == "telnet" { // the others have only people who log in
+		return x, false
+	}
+	name := s.Program()
+	for _, r := range behind(d.Machine, serving(d.Machine, d.Bus)) {
+		if name == "http" || name == "https" {
+			if r.unit == phpFPM.unit {
+				return r, true
+			}
+		} else if slices.Contains(strings.Fields(r.services), name) {
+			if slices.Contains(r.tcp, s.DstPort) { // of several, the one that it came to
+				return r, true
+			}
+			if !ok {
+				x, ok = r, true
+			}
+		}
+	}
+	return x, ok
 }
 
 // cgroups is the tree of control groups that a login sees: those that have processes, and what is above them.

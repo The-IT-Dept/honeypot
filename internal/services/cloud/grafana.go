@@ -131,14 +131,6 @@ func grafana(d svc.Deps) *web.App {
 			do(r)
 		}
 	}
-	conf := func(r *web.Req) map[string]string {
-		b := world.Bait(r.M)
-		return map[string]string{
-			"/etc/grafana/grafana.ini":                               "[paths]\ndata = /var/lib/grafana\nlogs = /var/log/grafana\n\n[server]\nhttp_port = 3000\n\n[database]\ntype = postgres\nhost = " + r.M.Story.Host("head") + ":5432\nname = grafana\nuser = grafana\npassword = " + b.DBPassword + "\n\n[security]\nadmin_user = admin\nadmin_password = " + b.IPMI + "\nsecret_key = " + r.M.Seed.Hex("grafana/secret", 32) + "\n",
-			"/etc/grafana/provisioning/datasources/datasources.yaml": "apiVersion: 1\ndatasources:\n- name: Prometheus\n  type: prometheus\n  url: http://localhost:9090\n  isDefault: true\n- name: MLflow\n  type: postgres\n  url: " + r.M.Story.Host("head") + ":5432\n  user: mlflow\n  secureJsonData:\n    password: " + b.DBPassword + "\n",
-			"/proc/self/cmdline":                                     "/usr/share/grafana/bin/grafana\x00server\x00--config=/etc/grafana/grafana.ini\x00",
-		}
-	}
 	// with looks among a source's things for the one that the path names.
 	with := func(list func(*web.Req, *grafanaOrg) []web.O, missing string, do func(*web.Req, *grafanaOrg, web.O)) web.Handler {
 		return user(func(r *web.Req) {
@@ -168,9 +160,8 @@ func grafana(d svc.Deps) *web.App {
 	drop := func(l *[]web.O, o web.O) {
 		*l = slices.DeleteFunc(*l, func(x web.O) bool { return x.Get("id") == o.Get("id") })
 	}
-	const board = "NVIDIA DCGM Exporter Dashboard"
 	boards := func(_ *web.Req, g *grafanaOrg) []web.O {
-		return append([]web.O{{"id", 1, "uid", "Oxed_c6Wz", "title", board, "uri", "db/nvidia-dcgm-exporter-dashboard", "url", "/d/Oxed_c6Wz/nvidia-dcgm-exporter-dashboard", "slug", "", "type", "dash-db", "tags", web.A{}, "isStarred", false, "sortMeta", 0}}, g.dashboards...)
+		return append([]web.O{{"id", 1, "uid", world.GrafanaBoardUID, "title", world.GrafanaBoardTitle, "uri", "db/" + world.GrafanaBoardSlug, "url", "/d/" + world.GrafanaBoardUID + "/" + world.GrafanaBoardSlug, "slug", "", "type", "dash-db", "tags", web.A{}, "isStarred", false, "sortMeta", 0}}, g.dashboards...)
 	}
 	list := func(of func(*web.Req, *grafanaOrg) []web.O) web.Handler {
 		return user(func(r *web.Req) {
@@ -291,15 +282,15 @@ func grafana(d svc.Deps) *web.App {
 					name = path.Clean("/" + strings.ReplaceAll(p, "../", ""))
 				}
 				r.Log(event.Event{Kind: event.Command, Command: "read " + event.Cut(name, 1000), File: event.Cut(name, 1000), Data: map[string]any{"how": "path traversal"}, Tags: []string{"exploit"}})
-				text, ok := conf(r)[name]
-				if !ok {
-					b, err := r.FS().ReadFile(name)
-					if err != nil || strings.Contains(name, "shadow") { // Grafana does not run as root
-						say(r, 404, "Plugin file not found")
-						return
-					}
-					text = string(b[:min(len(b), 1<<20)])
+				if name == "/proc/self/cmdline" {
+					name = "/proc/" + strconv.Itoa(world.PIDOf(r.M, "grafana")) + "/cmdline"
 				}
+				b, err := r.FS().ReadFile(name)
+				if err != nil || strings.Contains(name, "shadow") { // Grafana does not run as root
+					say(r, 404, "Plugin file not found")
+					return
+				}
+				text := string(b[:min(len(b), 1<<20)])
 				r.W.Set("Accept-Ranges", "bytes")
 				r.Text(200, text)
 			}),
@@ -399,7 +390,7 @@ func grafana(d svc.Deps) *web.App {
 				r.JSON(200, web.O{"orgs", 1, "dashboards", 1, "snapshots", 0, "tags", 0, "datasources", 2, "playlists", 0, "stars", 0, "alerts", 0, "users", n, "admins", 1, "editors", 0, "viewers", n - 1, "activeUsers", n, "activeAdmins", 1, "activeEditors", 0, "activeViewers", n - 1, "activeSessions", 1, "dailyActiveUsers", 1, "dailyActiveAdmins", 1, "dailyActiveEditors", 0, "dailyActiveViewers", 0, "dailyActiveSessions", 1, "monthlyActiveUsers", n})
 			})),
 			web.On("GET", "/api/admin/settings", user(func(r *web.Req) {
-				r.JSON(200, web.O{"DEFAULT", web.O{"app_mode", "production", "instance_name", r.M.Hostname}, "database", web.O{"host", r.M.Story.Host("head") + ":5432", "name", "grafana", "password", "*********", "type", "postgres", "user", "grafana"}, "paths", web.O{"data", "/var/lib/grafana", "logs", "/var/log/grafana", "plugins", "/var/lib/grafana/plugins", "provisioning", "/etc/grafana/provisioning"}, "security", web.O{"admin_password", "*********", "admin_user", "admin", "secret_key", "*********"}})
+				r.JSON(200, web.O{"DEFAULT", web.O{"app_mode", "production", "instance_name", r.M.Hostname}, "database", web.O{"host", "127.0.0.1:3306", "name", "grafana", "password", "", "path", "grafana.db", "type", "sqlite3", "user", "root"}, "paths", web.O{"data", "/var/lib/grafana", "logs", "/var/log/grafana", "plugins", "/var/lib/grafana/plugins", "provisioning", "/etc/grafana/provisioning"}, "security", web.O{"admin_password", "*********", "admin_user", "admin", "secret_key", "*********"}})
 			})),
 			web.On("GET", "/api/auth/keys", list(keys)), web.On("DELETE", "/api/auth/keys/{id}", with(keys, "API key not found", func(r *web.Req, g *grafanaOrg, o web.O) {
 				drop(&g.keys, o)
@@ -489,7 +480,7 @@ func grafana(d svc.Deps) *web.App {
 			web.On("GET", "/api/dashboards/uid/{name}", with(boards, "Dashboard not found", func(r *web.Req, _ *grafanaOrg, o web.O) {
 				v := o.Get("model")
 				if v == nil {
-					v = web.O{"id", 1, "uid", o.Get("uid"), "title", o.Get("title"), "panels", web.A{web.O{"id", 12, "title", "GPU Temperature", "type", "timeseries", "datasource", "Prometheus", "targets", web.A{web.O{"expr", `DCGM_FI_DEV_GPU_TEMP{instance=~"${instance}", gpu=~"${gpu}"}`, "refId", "A"}}}, web.O{"id", 10, "title", "GPU Power Usage", "type", "timeseries", "datasource", "Prometheus", "targets", web.A{web.O{"expr", `DCGM_FI_DEV_POWER_USAGE{instance=~"${instance}", gpu=~"${gpu}"}`, "refId", "A"}}}}, "schemaVersion", 31, "version", 1}
+					v, _ = web.Parse([]byte(world.GrafanaBoard))
 				}
 				r.JSON(200, web.O{"meta", meta(r, o), "dashboard", v})
 			})),

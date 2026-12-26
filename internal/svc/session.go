@@ -39,6 +39,7 @@ type Session struct {
 	moved   atomic.Int64 // when it was last sent part of a file, in Unix nanoseconds
 	mu      sync.Mutex
 	persona string
+	program string // see Behind
 	tags    map[string]struct{}
 	sieve   sieve
 	shown   shown
@@ -103,6 +104,16 @@ func (s *Session) FromPort() uint16 {
 
 // SetPersona names who the service is posing as ("linux", "windows"); it goes on later events.
 func (s *Session) SetPersona(p string) { s.mu.Lock(); s.persona = p; s.mu.Unlock() }
+
+// Behind says which service answers from here on, for a server that has many behind it.
+func (s *Session) Behind(service string) { s.mu.Lock(); s.program = service; s.mu.Unlock() }
+
+// Program is the service that runs what the session starts: the one that it came to, or the one behind that.
+func (s *Session) Program() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cmp.Or(s.program, s.Service)
+}
 
 // AtEnd has f run just before the session's last event, once for each key however often it is asked. It is for what a
 // visitor began and did not finish.

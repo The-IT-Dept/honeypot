@@ -243,7 +243,7 @@ var ops = map[string]op{}
 
 // services are those that the account knows of, by the names that the command line has for them, and what they are
 // called in policies and addresses.
-var services = map[string]string{"s3api": "s3", "cognito-identity": "cognito-identity", "ce": "ce", "service-quotas": "servicequotas", "servicequotas": "servicequotas", "bedrock-runtime": "bedrock", "elbv2": "elasticloadbalancing", "elb": "elasticloadbalancing", "logs": "logs", "cloudwatch": "monitoring", "sesv2": "ses", "email": "ses", "opensearch": "es", "stepfunctions": "states"}
+var services = map[string]string{"s3api": "s3", "cognito-identity": "cognito-identity", "ce": "ce", "service-quotas": "servicequotas", "servicequotas": "servicequotas", "bedrock-runtime": "bedrock", "elbv2": "elasticloadbalancing", "elb": "elasticloadbalancing", "logs": "logs", "cloudwatch": "monitoring", "sesv2": "ses", "email": "ses", "opensearch": "es", "stepfunctions": "states", "resourcegroupstaggingapi": "tag", "tagging": "tag", "sso-admin": "sso", "configservice": "config", "accessanalyzer": "access-analyzer"}
 
 // Alias is the name that a service has in policies.
 func Alias(service string) string {
@@ -506,7 +506,7 @@ func (a *ask) rights(user string) func(action string) bool {
 		if action == "sts:GetCallerIdentity" || action == "sts:GetSessionToken" {
 			return true
 		}
-		if service == "organizations" || service == "account" {
+		if service == "organizations" && op != "DescribeOrganization" {
 			return false // the account belongs to another, which keeps these
 		}
 		for _, p := range l {
@@ -535,6 +535,9 @@ func (a *ask) rights(user string) func(action string) bool {
 // denied is a refusal, in the words of the service. by is for what no policy of the user's stands against: the
 // organisation that the account belongs to lets nobody do it.
 func (a *ask) denied(action, on string, by bool) *Fault {
+	if a.Service == "organizations" { // the master account keeps its things to itself, whoever asks
+		return fault(400, "AccessDeniedException", "You don't have permissions to access this resource.")
+	}
 	why := "because no identity-based policy allows the " + action + " action"
 	if by {
 		why = "with an explicit deny in a service control policy"
@@ -571,10 +574,10 @@ var nothing = map[string]string{
 	"guardduty:ListDetectors": "DetectorIds", "cloudformation:DescribeStacks": "Stacks", "cloudformation:ListStacks": "StackSummaries", "autoscaling:DescribeAutoScalingGroups": "AutoScalingGroups", "autoscaling:DescribeLaunchConfigurations": "LaunchConfigurations", "kms:ListAliases": "Aliases",
 	"elasticloadbalancing:DescribeLoadBalancers": "LoadBalancers", "lightsail:GetInstances": "instances", "batch:DescribeComputeEnvironments": "computeEnvironments", "batch:DescribeJobQueues": "jobQueues", "elasticache:DescribeCacheClusters": "CacheClusters", "redshift:DescribeClusters": "Clusters",
 	"route53:ListHostedZones": "HostedZones", "route53domains:ListDomains": "Domains", "cloudfront:ListDistributions": "DistributionList", "codebuild:ListProjects": "projects", "amplify:ListApps": "apps", "apprunner:ListServices": "ServiceSummaryList", "states:ListStateMachines": "stateMachines", "elasticbeanstalk:DescribeEnvironments": "Environments",
-	"ec2:DescribeSnapshots": "Snapshots", "ec2:DescribeAddresses": "Addresses", "ec2:DescribeNatGateways": "NatGateways", "ec2:DescribeLaunchTemplates": "LaunchTemplates", "ec2:DescribeSpotInstanceRequests": "SpotInstanceRequests", "ec2:DescribeSpotFleetRequests": "SpotFleetRequestConfigs", "ec2:DescribeReservedInstances": "ReservedInstances",
+	"ec2:DescribeAddresses": "Addresses", "ec2:DescribeNatGateways": "NatGateways", "ec2:DescribeLaunchTemplates": "LaunchTemplates", "ec2:DescribeSpotInstanceRequests": "SpotInstanceRequests", "ec2:DescribeSpotFleetRequests": "SpotFleetRequestConfigs", "ec2:DescribeReservedInstances": "ReservedInstances",
 	"ec2:DescribeVpcEndpoints": "VpcEndpoints", "ec2:DescribeVpcPeeringConnections": "VpcPeeringConnections", "ec2:DescribeVpnConnections": "VpnConnections", "ec2:DescribeCapacityReservations": "CapacityReservations", "ec2:DescribeTags": "Tags", "ec2:DescribeFlowLogs": "FlowLogs",
 	"ses:ListIdentities": "Identities", "ses:ListEmailIdentities": "EmailIdentities", "ses:ListConfigurationSets": "ConfigurationSets", "bedrock:ListCustomModels": "modelSummaries", "bedrock:ListProvisionedModelThroughputs": "provisionedModelSummaries", "bedrock:ListGuardrails": "guardrails", "bedrock:ListImportedModels": "modelSummaries", "bedrock:ListMarketplaceModelEndpoints": "marketplaceModelEndpoints",
-	"access-analyzer:ListAnalyzers": "analyzers", "config:DescribeConfigurationRecorders": "ConfigurationRecorders", "securityhub:DescribeHub": "", "transfer:ListServers": "Servers", "workmail:ListOrganizations": "OrganizationSummaries", "glue:GetDatabases": "DatabaseList", "athena:ListWorkGroups": "WorkGroups",
+	"access-analyzer:ListAnalyzers": "analyzers", "config:DescribeConfigurationRecorders": "ConfigurationRecorders", "securityhub:DescribeHub": "", "transfer:ListServers": "Servers", "workmail:ListOrganizations": "OrganizationSummaries", "glue:GetDatabases": "DatabaseList", "sso:ListInstances": "Instances", "athena:ListWorkGroups": "WorkGroups",
 }
 
 func init() {
@@ -609,6 +612,9 @@ func awsHost(host string) (service, bucket string, ok bool) {
 
 // Regions are those that an account has from the start.
 var Regions = []string{"ap-south-1", "eu-north-1", "eu-west-3", "eu-west-2", "eu-west-1", "ap-northeast-3", "ap-northeast-2", "ap-northeast-1", "ca-central-1", "sa-east-1", "ap-southeast-1", "ap-southeast-2", "eu-central-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"}
+
+// later are the other regions, which somebody has to switch on.
+var later = []string{"af-south-1", "ap-east-1", "ap-east-2", "ap-south-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", "ap-southeast-7", "ca-west-1", "eu-central-2", "eu-south-1", "eu-south-2", "il-central-1", "me-central-1", "me-south-1", "mx-central-1"}
 
 // regions are those that this account may use: the one that the organisation is in may be one of the later ones.
 func (a *ask) regions() []string {

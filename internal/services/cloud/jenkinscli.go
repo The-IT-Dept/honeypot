@@ -411,7 +411,7 @@ func (x *cliRun) do(c cliCommand, args []string) int {
 			x.out(j + "\n")
 		}
 	case "list-plugins":
-		for _, p := range jenkinsPlugins {
+		for _, p := range world.JenkinsPlugins {
 			if len(args) == 0 || args[0] == p[0] {
 				x.out(p[0] + strings.Repeat(" ", 26-len(p[0])) + p[2] + strings.Repeat(" ", 38-len(p[2])) + p[1] + "\n")
 			}

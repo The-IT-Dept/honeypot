@@ -107,6 +107,22 @@ func (f files) Write(n string, b []byte) error { f[n] = b; return nil }
 func (f files) Remove(n string) error          { delete(f, n); return nil }
 func (f files) List(string) []string           { return nil }
 
+// A wrong token gets nothing, not even what is shown to those without one.
+func TestAWrongTokenIsWorseThanNone(t *testing.T) {
+	c, _ := client(t)
+	if r, b := c.Do("GET", "/api/v4/projects", ""); r.StatusCode != http.StatusOK || strings.TrimSpace(b) != "[]" {
+		t.Errorf("without one: %s %s", r.Status, b)
+	}
+	if r, b := c.Do("GET", "/api/v4/projects", "", "Authorization: Basic Zm9vOmJhcg=="); r.StatusCode != http.StatusOK { // which the API does not look at
+		t.Errorf("a password: %s %s", r.Status, b)
+	}
+	for _, h := range []string{"Private-Token: glpat-wrong", "Authorization: Bearer glpat-wrong"} {
+		if r, b := c.Do("GET", "/api/v4/projects", "", h); r.StatusCode != http.StatusUnauthorized || !strings.Contains(b, "401 Unauthorized") {
+			t.Errorf("%s: %s %s", h, r.Status, b)
+		}
+	}
+}
+
 // GitLab is one, on whichever listener it is reached.
 func TestTheSiteHasOneGitLab(t *testing.T) {
 	d, _, stop := testkit.Deps()

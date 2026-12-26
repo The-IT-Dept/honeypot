@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -169,6 +171,9 @@ func aws(ctx context.Context, p *shell.Proc) int {
 		b, _ := base64.StdEncoding.DecodeString(fmt.Sprint(out.Get("authorizationData").(accounts.A)[0].(accounts.O).Get("authorizationToken")))
 		put(p, strings.TrimPrefix(string(b), "AWS:")+"\n")
 		return 0
+	}
+	if service == "logs" && op == "tail" {
+		return c.tail(args[2:])
 	}
 	if service == "ec2" && op == "wait" || op == "wait" {
 		pause(ctx, p, 15*time.Second)
@@ -352,6 +357,16 @@ func (c *awsCLI) host(service string) string {
 		service = "elasticloadbalancing"
 	case "ecr":
 		service = "api.ecr"
+	case "resourcegroupstaggingapi":
+		service = "tagging"
+	case "sso-admin":
+		service = "sso"
+	case "stepfunctions":
+		service = "states"
+	case "configservice":
+		service = "config"
+	case "accessanalyzer":
+		service = "access-analyzer"
 	}
 	return service + "." + c.at + ".amazonaws.com"
 }
@@ -657,12 +672,19 @@ func (c *awsCLI) operation(service, name string, in map[string]any, loose []stri
 	if service == "s3api" && op == "GetObject" {
 		return c.getObject(call, file)
 	}
+	most, from, bad := awsPage(in)
+	if bad != "" {
+		return c.failed(252, "An error occurred (ParamValidation): %s", bad)
+	}
 	out, f, down := c.ask(call)
 	if down != "" {
 		return c.failed(255, "%s", down)
 	}
 	if f != nil {
 		return c.failed(254, "An error occurred (%s) when calling the %s operation: %s", f.Code, op, f.Message)
+	}
+	if most > 0 || from > 0 {
+		out = awsCut(out, accounts.Alias(service), most, from)
 	}
 	if body, ok := accounts.Payload(out); ok {
 		if file == "" {
@@ -674,6 +696,114 @@ func (c *awsCLI) operation(service, name string, in map[string]any, loose []stri
 		out = accounts.Without(out)
 	}
 	return c.show(op, accounts.ForClient(out))
+}
+
+var awsSince = regexp.MustCompile(`^(\d{1,6})([smhdw])$`)
+
+// tail is what the client makes of FilterLogEvents. What it would follow, it says once: nothing comes while it waits.
+func (c *awsCLI) tail(args []string) int {
+	in, loose, bad := c.parameters("logs", args)
+	if bad != "" {
+		return c.failed(252, "An error occurred (ParamValidation): %s", bad)
+	}
+	if len(loose) == 0 {
+		return c.failed(252, "An error occurred (ParamValidation): the following arguments are required: group_name\n%s", awsUsage)
+	}
+	now := c.p.Now()
+	when := func(k, or string) string {
+		v, _ := in[k].(string)
+		if v = cmp.Or(v, or); v == "" {
+			return ""
+		}
+		at, err := time.Parse(time.RFC3339, v)
+		if m := awsSince.FindStringSubmatch(v); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			at = now.Add(-time.Duration(n) * map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour, "w": 7 * 24 * time.Hour}[m[2]])
+		} else if err != nil {
+			return ""
+		}
+		return strconv.FormatInt(at.UnixMilli(), 10)
+	}
+	call := map[string]any{"LogGroupName": loose[0]}
+	for k, v := range map[string]any{"StartTime": when("Since", "10m"), "LogStreamNames": in["LogStreamNames"], "LogStreamNamePrefix": in["LogStreamNamePrefix"], "FilterPattern": in["FilterPattern"]} {
+		if v != nil && v != "" {
+			call[k] = v
+		}
+	}
+	out, st := c.do("logs", "FilterLogEvents", call, nil)
+	if st != 0 {
+		return st
+	}
+	l, _ := out.Get("events").(accounts.A)
+	for _, x := range l {
+		o, _ := x.(accounts.O)
+		at, _ := o.Get("timestamp").(int64)
+		text := fmt.Sprintln(strings.TrimSuffix(fmt.Sprint(o.Get("message")), "\n"))
+		if t := time.UnixMilli(at).UTC(); in["Format"] == "short" {
+			text = t.Format("2006-01-02T15:04:05 ") + text
+		} else {
+			text = t.Format("2006-01-02T15:04:05.000000+00:00 ") + fmt.Sprint(o.Get("logStreamName")) + " " + text
+		}
+		put(c.p, text)
+	}
+	return 0
+}
+
+// awsPage takes out what the client itself does with a long list: how many of it to show, and from where on.
+func awsPage(in map[string]any) (most, from int, bad string) {
+	for _, k := range []string{"MaxItems", "PageSize"} {
+		s, given := in[k].(string)
+		if !given {
+			continue
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return 0, 0, "argument --" + pick(k == "MaxItems", "max-items", "page-size") + ": invalid int value: '" + clip(s, 100) + "'"
+		}
+		if delete(in, k); k == "MaxItems" {
+			most = n
+		}
+	}
+	if s, given := in["StartingToken"].(string); given {
+		delete(in, "StartingToken")
+		b, err := base64.StdEncoding.DecodeString(s)
+		var at struct {
+			From int `json:"boto_truncate_amount"`
+		}
+		if err != nil || json.Unmarshal(b, &at) != nil || at.From < 0 {
+			return 0, 0, "Bad starting token: " + clip(s, 300)
+		}
+		from = at.From
+	}
+	return most, from, ""
+}
+
+// awsCut shows a part of the first list in an answer, with a token for the rest of it.
+func awsCut(out accounts.O, service string, most, from int) accounts.O {
+	for i := 1; i < len(out); i += 2 {
+		l, ok := out[i].(accounts.A)
+		if !ok {
+			continue
+		}
+		out = slices.Clone(out)
+		l = l[min(from, len(l)):]
+		if most > 0 && len(l) > most {
+			l = l[:most]
+			key := "NextToken"
+			switch service {
+			case "iam":
+				key = "Marker"
+			case "s3":
+				key = "ContinuationToken"
+			case "logs", "ecs", "eks", "lambda":
+				key = pick(service == "lambda", "Marker", "nextToken")
+			}
+			out = append(out, "NextToken", base64.StdEncoding.EncodeToString([]byte(`{"`+key+`": null, "boto_truncate_amount": `+strconv.Itoa(from+most)+`}`)))
+		}
+		out[i] = l
+		break
+	}
+	return out
 }
 
 func (c *awsCLI) getObject(call accounts.Call, file string) int {

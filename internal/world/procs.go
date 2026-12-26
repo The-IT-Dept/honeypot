@@ -701,4 +701,19 @@ func baseProcesses(s *shell.Sys) []shell.Process {
 	return out
 }
 
-func init() { shell.BaseProcesses = baseProcesses }
+// daemonOf is the program that a session's commands are children of, as the visitor's process table has it: it may have been
+// started again since the machine was.
+func daemonOf(s *shell.Sys) int {
+	x, ok := servant(s.Deps, s.Sess)
+	if !ok {
+		return 0
+	}
+	for _, p := range s.Procs.List() {
+		if p.PID == x.pid || p.Args == x.args && p.User == x.user {
+			return p.PID
+		}
+	}
+	return 0
+}
+
+func init() { shell.BaseProcesses, shell.Daemon = baseProcesses, daemonOf }

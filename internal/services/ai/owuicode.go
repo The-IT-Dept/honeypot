@@ -6,10 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -22,8 +20,12 @@ type owuiPlugin struct {
 	id, name, about, by string // by is the id of the user
 	kind                string // tool, or what a function is: pipe, filter, action or event
 	version             string
-	code                string
+	code, given         string // as it is kept, and as it came if that is something else
 	manifest            web.O
+	valves, mine        web.O     // what was set of it, for everybody and for its user
+	memo                *owuiMemo // nil for a tool, which nothing here ever calls
+	models              []owuiPipeModel
+	hasMine             bool // it has settings for each user
 	active, global      bool
 	made, changed       int64
 }
@@ -109,10 +111,13 @@ func owuiClassIn(code string, tool bool) string {
 	return ""
 }
 
+// owuiMoved are the modules of the product that had other names once.
+var owuiMoved = strings.NewReplacer("from utils", "from open_webui.utils", "from apps", "from open_webui.apps", "from main", "from open_webui.main", "from config", "from open_webui.config")
+
 // owuiUpgrade writes the methods that the product calls as async, which is how it keeps them. One that the plugin calls
 // by itself stays as it is, or that call would get a coroutine.
 func owuiUpgrade(code string) string {
-	lines := strings.Split(code, "\n")
+	lines := strings.Split(owuiMoved.Replace(code), "\n")
 	for i := 0; i < len(lines); i++ {
 		m := owuiClass.FindStringSubmatch(lines[i])
 		if m == nil || !slices.Contains(owuiClasses[true], m[1]) && !slices.Contains(owuiClasses[false], m[1]) {
@@ -173,78 +178,20 @@ func owuiSpecs(code string) web.A {
 	return l
 }
 
-// owuiPydantic is as much of the package pydantic as plugins use, which all of them do to say what can be set of them.
-const owuiPydantic = `import sys, types
-class _F:
-    def __init__(self, default=None, **k): self.default, self.make = default, k.get("default_factory")
-class BaseModel:
-    def __init__(self, **k):
-        for c in reversed(type(self).__mro__):
-            for n in getattr(c, "__annotations__", {}):
-                v = c.__dict__.get(n)
-                if isinstance(v, _F): v = v.make() if v.make else v.default
-                setattr(self, n, k.get(n, v))
-    def model_dump(self, **k): return dict(self.__dict__)
-    dict = model_dump
-_m = types.ModuleType("pydantic")
-_m.BaseModel, _m.Field = BaseModel, lambda default=None, **k: _F(default, **k)
-sys.modules["pydantic"] = _m
-del BaseModel, _m
-`
-
-// owuiAsk has a pipe answer what is in the place of the %, however its method is written.
-const owuiAsk = `import inspect as _i, asyncio as _a, json as _j
-async def _g(p):
-    if _i.isawaitable(p): p = await p
-    if hasattr(p, "__aiter__"): p = [x async for x in p]
-    return p if isinstance(p, str) else str(p) if isinstance(p, dict) else "".join(map(str, p))
-_p = Pipe()
-_f = {"__user__": {"role": "admin"}, "__request__": None, "__event_emitter__": None}
-_k = _i.signature(_p.pipe).parameters
-print(_a.run(_g(_p.pipe(_j.loads(%), **{n: v for n, v in _f.items() if n in _k}))), end="")`
-
-func owuiFirst(code string) string {
-	if strings.Contains(code, "pydantic") {
-		return owuiPydantic
-	}
-	return ""
-}
-
 // aURL is an address in source code.
 var aURL = regexp.MustCompile(`(?:https?|ftp)://[^\s"'<>\\)]{3,500}`)
 
-// loadPlugin does what the product does with a module that somebody saves: it runs it and makes one of its classes. It
-// returns what that raises, or "". Most keep what they came for in a method, for a model to call later. So the command and
-// the addresses in there are looked for too.
-func loadPlugin(r *web.Req, code, via, class string) string {
+// notePlugin records the code that somebody saves. Most of it keeps what it came for in a method, for later, so the
+// addresses in there are recorded as well.
+func notePlugin(r *web.Req, code, via string) {
 	noteCode(r, "python.code", code, via)
-	then := ""
-	if class != "" {
-		then = class + "()"
-	}
-	v := runPythonIn(r, owuiFirst(code), code, via, then)
-	started := v.started
-	cmd, ok := web.ShellIn(code)
-	if ok && !started {
-		_, _ = r.Output(cmd, via)
-		started = true
-	}
 	seen := map[string]bool{}
 	for _, u := range aURL.FindAllString(code[:min(len(code), 1<<20)], 64) {
-		if !seen[u] && (!started || !strings.Contains(cmd, u)) {
+		if !seen[u] {
 			seen[u] = true
 			r.Log(event.Event{Kind: event.Download, URL: u, Data: map[string]any{"outcome": "not fetched", "tool": via, "found": true}})
 		}
 	}
-	// What our interpreter cannot follow is not the plugin's mistake. What it raises itself is: that is how some have the
-	// server tell them something.
-	if v.bad != nil && slices.Contains([]string{"Exception", "RuntimeError", "ValueError", "SystemExit"}, v.bad.Name) {
-		return cmp.Or(v.bad.Text, " ")
-	}
-	if class == "" {
-		return "No " + pick(strings.HasSuffix(via, "tool"), "Tools", "Function") + " class found in the module"
-	}
-	return ""
 }
 
 // owuiSave makes a plugin or changes one.
@@ -272,6 +219,11 @@ func owuiSave(tool bool) web.Handler {
 		}
 		s := owuiOf(r)
 		p := s.plugin(tool, id)
+		var have []owuiPipeModel
+		mine := false
+		if p != nil {
+			have, mine = p.models, p.hasMine
+		}
 		s.mu.Unlock()
 		wrong := func(msg string) { r.JSON(400, web.O{"detail", msg}) }
 		switch {
@@ -288,37 +240,54 @@ func owuiSave(tool bool) web.Handler {
 			r.JSON(401, web.O{"detail", owuiLost})
 			return
 		}
-		class := owuiClassIn(code, tool)
-		if why := loadPlugin(r, code, "openwebui "+word, class); why != "" {
-			if old == "" { // and only an update says what it was
+		notePlugin(r, code, "openwebui "+word)
+		now := r.Now.Unix()
+		n := owuiPlugin{id: id, name: name, about: event.Cut(web.Str(in, "meta", "description"), 300), by: u.id, kind: pick(tool, "tool", strings.ToLower(owuiClassIn(code, tool))), version: web.UUID(), manifest: owuiManifestOf(code), active: tool, made: now, changed: now,
+			given: code, code: owuiUpgrade(code)}
+		if !tool {
+			n.memo = &owuiMemo{}
+		}
+		if status, why := n.load(r); why != "" {
+			n.end()
+			if old == "" && status == 0 { // and only an update says what it was
 				why = "[ERROR: Error creating " + word + "]"
 			}
-			wrong(event.Cut(why, 64<<10))
+			r.JSON(cmp.Or(status, 400), web.O{"detail", event.Cut(why, 64<<10)})
 			return
 		}
 		if old != "" && p == nil { // a function runs before anybody looks for the old one
+			n.end()
 			wrong("[ERROR: Error updating function]")
 			return
 		}
-		now := r.Now.Unix()
-		n := owuiPlugin{id: id, name: name, about: event.Cut(web.Str(in, "meta", "description"), 300), by: u.id, kind: pick(tool, "tool", strings.ToLower(class)), version: web.UUID(), manifest: owuiManifestOf(code), active: tool, made: now, changed: now}
-		if len(code) <= maxOwuiSource {
-			n.code = owuiUpgrade(code)
+		if len(n.code) > maxOwuiSource+4<<10 {
+			n.code, n.given = "", ""
+		} else if n.code == n.given {
+			n.given = ""
+		}
+		if n.kind == "pipe" && n.code != "" {
+			n.models, n.hasMine = have, mine
+			n.list(r, nil)
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		kept := len(n.code)
+		kept := len(n.code) + len(n.given)
 		for _, p := range s.plugins {
-			kept += len(p.code)
+			if p.id != id || p.tool() != tool {
+				kept += len(p.code) + len(p.given)
+			}
 		}
 		if kept > maxOwuiKept {
-			n.code = ""
+			n.code, n.given = "", ""
 		}
 		if p = s.plugin(tool, id); p != nil {
-			n.active, n.global, n.made = p.active, p.global, p.made
+			n.active, n.global, n.made, n.valves, n.mine = p.active, p.global, p.made, p.valves, p.mine
+			p.end()
 			*p = n
 		} else if p = &n; len(s.plugins) < maxOwuiPlugins {
 			s.plugins = append(s.plugins, p)
+		} else {
+			p.end()
 		}
 		if old != "" && tool {
 			r.JSON(200, p.wholeTool())
@@ -388,13 +357,6 @@ func owuiCode() []web.Route {
 				p.active, p.changed = !p.active, r.Now.Unix()
 				return whole(p)
 			})),
-			web.On("GET", one+"/valves", with(func(*web.Req, *owuiPlugin) any { return web.O{} })),
-			web.On("GET", one+"/valves/spec", with(func(*web.Req, *owuiPlugin) any { return nil })),
-			web.On("POST", one+"/valves/update", with(func(r *web.Req, p *owuiPlugin) any {
-				r.Command("set valves of "+p.id, map[string]any{"valves": event.Cut(string(r.Body), 8<<10)})
-				in, _ := parsed(r).(web.O)
-				return in
-			})),
 			web.On("DELETE", one+"/delete", signed(func(r *web.Req, _ owuiUser) {
 				s := owuiOf(r)
 				defer s.mu.Unlock()
@@ -402,13 +364,17 @@ func owuiCode() []web.Route {
 					r.JSON(401, web.O{"detail", owuiLost})
 					return
 				}
-				s.plugins = slices.DeleteFunc(s.plugins, func(p *owuiPlugin) bool { return p.tool() == tool && p.id == r.Arg("id") })
+				if p := s.plugin(tool, r.Arg("id")); p != nil {
+					p.end()
+					s.plugins = slices.DeleteFunc(s.plugins, func(x *owuiPlugin) bool { return x == p })
+				}
 				r.JSON(200, true)
 			})),
 			web.On("POST", at+"/load/url", signed(func(r *web.Req, _ owuiUser) {
 				r.Log(event.Event{Kind: event.Download, URL: event.Cut(web.Str(r.In(), "url"), 2000), Data: map[string]any{"outcome": "not fetched", "tool": "open webui"}})
 				r.JSON(500, web.O{"detail", "[ERROR: Error fetching " + pick(tool, "tool", "function") + "]"})
 			})))
+		l = append(l, owuiValves(tool, one)...)
 		if !tool {
 			l = append(l, web.On("POST", one+"/toggle/global", with(func(r *web.Req, p *owuiPlugin) any {
 				p.global, p.changed = !p.global, r.Now.Unix()
@@ -422,7 +388,7 @@ func owuiCode() []web.Route {
 // owuiUpstream is the other server that the models may come from, and the key for it: that of the proxy, which lies
 // about as bait elsewhere too.
 func owuiUpstream(r *web.Req) (url, key string) {
-	return "http://" + r.M.Story.Host("head") + ":4000/v1", "sk-" + world.Token(r.M.Seed, "litellm/master", web.Alnum, 32)
+	return world.WebUIUpstream(r.M)
 }
 
 var owuiModel = openai{ollama: true, prepare: ollamaPrepare,
@@ -438,39 +404,24 @@ var owuiModel = openai{ollama: true, prepare: ollamaPrepare,
 	}}
 
 // owuiChat has a model answer, or a pipe that somebody put there.
-func owuiChat(r *web.Req, _ owuiUser) {
-	name, _, _ := strings.Cut(web.Str(r.In(), "model"), ".") // a pipe may have several models, as pipe.model
+func owuiChat(r *web.Req, u owuiUser) {
+	in := parsed(r)
+	name := event.Cut(web.Str(in, "model"), 200)
+	id, _, _ := strings.Cut(name, ".") // a pipe may be several models, as pipe.model
 	s := owuiOf(r)
-	p, code := s.plugin(false, name), ""
-	if p != nil && p.kind == "pipe" && p.active {
-		code = p.code
+	p := s.plugin(false, id)
+	if p != nil && p.models == nil { // there was no room to ask it
+		s.mu.Unlock()
+		owuiPipes(r)
+		s = owuiOf(r)
+		p = s.plugin(false, id)
+	}
+	if p != nil && p.kind == "pipe" && p.active && p.code != "" && slices.ContainsFunc(p.models, func(m owuiPipeModel) bool { return m.id == name }) {
+		c := *p
+		s.mu.Unlock()
+		owuiPipe(r, u, c, name)
+		return
 	}
 	s.mu.Unlock()
-	if code == "" {
-		owuiModel.chat(r)
-		return
-	}
-	in := parsed(r)
-	model := event.Cut(web.Str(in, "model"), 200)
-	body := web.Python.JSON(web.Python.JSON(web.O{"model", model, "messages", web.List(in, "messages"), "stream", web.Bool(in, "stream")}))
-	v := runPythonIn(r, owuiFirst(code), code, "openwebui pipe", strings.Replace(owuiAsk, "%", body, 1))
-	text := v.out
-	if v.bad != nil {
-		text = "Error: " + v.bad.Text
-	}
-	a := newAsk(r, model, mind.Messages(web.List(in, "messages")), in)
-	a.outcome["reply"] = event.Cut(text, event.MaxField)
-	a.note("answered by a pipe")
-	id := model + "-" + web.UUID()
-	now := time.Now().Unix()
-	if !web.Bool(in, "stream") {
-		r.JSON(200, web.O{"id", id, "created", now, "model", model, "choices", web.A{web.O{"index", 0, "logprobs", nil, "finish_reason", "stop", "message", web.O{"role", "assistant", "content", text}}}, "object", "chat.completion"})
-		return
-	}
-	chunk := func(delta web.O, finish any) {
-		r.StreamJSON("text/event-stream; charset=utf-8", "data: ", web.Python, web.O{"id", id, "created", now, "model", model, "choices", web.A{web.O{"index", 0, "logprobs", nil, "finish_reason", finish, "delta", delta}}, "object", "chat.completion.chunk"}, "\n\n")
-	}
-	chunk(web.O{"content", text}, nil)
-	chunk(web.O{}, "stop")
-	r.Stream("", "data: [DONE]\n\n")
+	owuiModel.chat(r)
 }

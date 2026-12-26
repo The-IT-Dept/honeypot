@@ -31,6 +31,7 @@ func (q *req) through(name string) bool {
 		q.empty413()
 		return true
 	}
+	httpx.Conn(q.r).Sess.Behind(name)
 	scheme := strings.TrimSuffix(q.origin(), "://"+q.r.Host)
 	from := httpx.Conn(q.r).Sess.Src.Addr().String()
 	more := [][2]string{{"X-Forwarded-For", from}, {"X-Forwarded-Host", q.r.Host}, {"X-Forwarded-Proto", scheme}}

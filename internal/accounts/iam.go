@@ -428,6 +428,18 @@ func init() {
 		}
 		return O{"AttachedPolicies", A{ofPolicy("arn:aws:iam::aws:policy/" + []string{"AdministratorAccess", "AmazonS3ReadOnlyAccess", "PowerUserAccess"}[i])}}, nil
 	}}
+	inGroup := func(do func(a *ask) (O, *Fault)) op {
+		return op{do: func(a *ask) (O, *Fault) {
+			if g := groupNames(a.m); !slices.Contains(g[:], a.str("GroupName")) {
+				return nil, a.noSuch("group", a.str("GroupName"))
+			}
+			return do(a)
+		}}
+	}
+	ops["iam:ListGroupPolicies"] = inGroup(func(*ask) (O, *Fault) { return O{"PolicyNames", A{}}, nil })
+	ops["iam:GetGroupPolicy"] = inGroup(func(a *ask) (O, *Fault) {
+		return nil, fault(404, "NoSuchEntity", "The group policy with name %s cannot be found.", a.str("PolicyName"))
+	})
 	ops["iam:ListRoles"] = op{on: func(a *ask) string { return "arn:aws:iam::" + a.acc + ":role/" }, do: func(a *ask) (O, *Fault) {
 		l := A{}
 		for _, r := range a.roles() {
@@ -526,20 +538,33 @@ func init() {
 	ops["iam:ListUserTags"] = ofUser(func(*ask, string) (O, *Fault) { return O{"Tags", A{}}, nil })
 	ops["iam:GenerateCredentialReport"] = op{do: func(*ask) (O, *Fault) { return O{"State", "COMPLETE"}, nil }}
 	ops["iam:GetCredentialReport"] = op{do: func(a *ask) (O, *Fault) {
-		s := "user,arn,user_creation_time,password_enabled,password_last_used,mfa_active,access_key_1_active,access_key_1_last_rotated,access_key_2_active\n"
+		s := "user,arn,user_creation_time,password_enabled,password_last_used,password_last_changed,password_next_rotation,mfa_active,access_key_1_active,access_key_1_last_rotated,access_key_1_last_used_date,access_key_1_last_used_region,access_key_1_last_used_service,access_key_2_active,access_key_2_last_rotated,access_key_2_last_used_date,access_key_2_last_used_region,access_key_2_last_used_service,cert_1_active,cert_1_last_rotated,cert_2_active,cert_2_last_rotated\n"
+		day := func(t time.Time) string { return t.UTC().Truncate(time.Second).Format("2006-01-02T15:04:05+00:00") }
+		const never = "false,N/A,N/A,N/A,N/A,"
+		s += "<root_account>,arn:aws:iam::" + a.acc + ":root," + day(a.made("root", 60)) + ",not_supported,no_information,not_supported,not_supported,true," + never + never + "false,N/A,false,N/A\n"
 		for _, x := range a.users() {
 			u := x.(O)
-			k := a.keysOf(u.Get("UserName").(string))
+			name, made := u.Get("UserName").(string), day(u.Get("CreateDate").(time.Time))
 			seen, person := u.Get("PasswordLastUsed").(time.Time)
-			last := "N/A"
+			s += fmt.Sprintf("%s,%s,%s,", name, u.Get("Arn"), made)
 			if person {
-				last = seen.UTC().Format(time.RFC3339)
+				s += "true," + day(seen) + "," + made + ",N/A,true,"
+			} else {
+				s += "false,N/A,N/A,N/A,false,"
 			}
-			rotated := "N/A"
-			if len(k) > 0 {
-				rotated = k[0].(O).Get("CreateDate").(time.Time).UTC().Format(time.RFC3339)
+			keys := a.keysOf(name)
+			for i := range 2 {
+				if i >= len(keys) {
+					s += never
+					continue
+				}
+				k, used := keys[i].(O), "N/A,N/A,N/A,"
+				if k.Get("AccessKeyId") == a.Keys.ID {
+					used = day(a.Now.Truncate(time.Hour)) + "," + a.m.Region() + ",sts,"
+				}
+				s += fmt.Sprintf("%t,%s,%s", k.Get("Status") == "Active", day(k.Get("CreateDate").(time.Time)), used)
 			}
-			s += fmt.Sprintf("%s,%s,%s,%t,%s,%t,%t,%s,%t\n", u.Get("UserName"), u.Get("Arn"), u.Get("CreateDate").(time.Time).UTC().Format(time.RFC3339), person, last, person, len(k) > 0, rotated, len(k) > 1)
+			s += "false,N/A,false,N/A\n"
 		}
 		return O{"Content", base64.StdEncoding.EncodeToString([]byte(s)), "ReportFormat", "text/csv", "GeneratedTime", a.Now.UTC().Truncate(time.Second)}, nil
 	}}

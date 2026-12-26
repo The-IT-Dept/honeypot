@@ -227,6 +227,9 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 	if v, ok := s.largeFunc(name, a); ok {
 		return v, true
 	}
+	if v, ok := s.xmlFunc(name, a); ok {
+		return v, true
+	}
 	switch name {
 	case "current_schema":
 		if l := s.path(); len(l) > 0 {

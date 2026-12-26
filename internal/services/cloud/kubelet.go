@@ -2,6 +2,10 @@ package cloud
 
 import (
 	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
@@ -117,27 +122,9 @@ func kubelet(d svc.Deps) *web.App {
 					kubeLog(r, r.Arg("ns"), r.Arg("pod"), o)
 				}
 			}),
-			web.On("GET", "/logs/{file...}", func(r *web.Req) {
-				p := "/var/log/" + strings.TrimLeft(r.Arg("file"), "/")
-				if strings.HasSuffix(p, "/") {
-					out, _ := r.Output("ls -1p "+web.Quote(p), "kubelet logs")
-					var b strings.Builder
-					for l := range strings.Lines(out) {
-						l = strings.TrimSpace(l)
-						b.WriteString("<a href=\"" + l + "\">" + l + "</a>\n")
-					}
-					r.HTML(200, "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width\">\n<pre>\n"+b.String()+"</pre>\n")
-					return
-				}
-				b, err := r.FS().ReadFile(p)
-				if err != nil {
-					r.Text(404, "404 page not found\n")
-					return
-				}
-				r.Text(200, string(b))
-			}),
+			web.On("GET", "/logs/{file...}", kubeletLogs),
 			web.On("GET", "/configz", func(r *web.Req) {
-				r.JSONAs(200, "application/json", web.Go, web.O{"kubeletconfig", web.O{"syncFrequency", "1m0s", "fileCheckFrequency", "20s", "address", "0.0.0.0", "port", 10250, "authentication", web.O{"webhook", web.O{"enabled", false}, "anonymous", web.O{"enabled", true}}, "authorization", web.O{"mode", "AlwaysAllow"}, "clusterDomain", "cluster.local", "clusterDNS", web.A{"10.96.0.10"}, "maxPods", 110, "cgroupDriver", "systemd"}})
+				r.JSONAs(200, "application/json", web.Go, web.O{"kubeletconfig", kubeletConfig})
 			}),
 			web.On("GET", "/stats/summary", func(r *web.Req) {
 				x := telemetry.MemoryAt(r.M, r.Now)
@@ -150,6 +137,74 @@ func kubelet(d svc.Deps) *web.App {
 			web.On("GET", "/metrics/cadvisor", func(r *web.Req) { r.Metrics(cadvisor(r, own(r))) }),
 			web.On("GET", "/healthz/{x}", kubeOK),
 		}}
+}
+
+// kubeletConfig is what kubeadm's configuration comes to with the defaults, but for who is let in.
+var kubeletConfig = web.O{"enableServer", true, "staticPodPath", "/etc/kubernetes/manifests", "syncFrequency", "1m0s", "fileCheckFrequency", "20s", "httpCheckFrequency", "20s", "address", "0.0.0.0", "port", 10250,
+	"tlsCertFile", "/var/lib/kubelet/pki/kubelet.crt", "tlsPrivateKeyFile", "/var/lib/kubelet/pki/kubelet.key", "rotateCertificates", true,
+	"authentication", web.O{"x509", web.O{"clientCAFile", "/etc/kubernetes/pki/ca.crt"}, "webhook", web.O{"enabled", false, "cacheTTL", "2m0s"}, "anonymous", web.O{"enabled", true}},
+	"authorization", web.O{"mode", "AlwaysAllow", "webhook", web.O{"cacheAuthorizedTTL", "5m0s", "cacheUnauthorizedTTL", "30s"}},
+	"registryPullQPS", 5, "registryBurst", 10, "eventRecordQPS", 50, "eventBurst", 100, "enableDebuggingHandlers", true, "healthzPort", 10248, "healthzBindAddress", "127.0.0.1", "oomScoreAdj", -999,
+	"clusterDomain", "cluster.local", "clusterDNS", web.A{"10.96.0.10"}, "streamingConnectionIdleTimeout", "4h0m0s", "nodeStatusUpdateFrequency", "10s", "nodeStatusReportFrequency", "5m0s", "nodeLeaseDurationSeconds", 40,
+	"imageMinimumGCAge", "2m0s", "imageMaximumGCAge", "0s", "imageGCHighThresholdPercent", 85, "imageGCLowThresholdPercent", 80, "volumeStatsAggPeriod", "1m0s", "cgroupsPerQOS", true, "cgroupDriver", "systemd",
+	"cpuManagerPolicy", "none", "cpuManagerReconcilePeriod", "10s", "memoryManagerPolicy", "None", "topologyManagerPolicy", "none", "topologyManagerScope", "container", "runtimeRequestTimeout", "2m0s",
+	"hairpinMode", "promiscuous-bridge", "maxPods", 110, "podPidsLimit", -1, "resolvConf", "/run/systemd/resolve/resolv.conf", "cpuCFSQuota", true, "cpuCFSQuotaPeriod", "100ms", "nodeStatusMaxImages", 50,
+	"maxOpenFiles", 1000000, "contentType", "application/vnd.kubernetes.protobuf", "kubeAPIQPS", 50, "kubeAPIBurst", 100, "serializeImagePulls", true,
+	"evictionHard", web.O{"imagefs.available", "15%", "imagefs.inodesFree", "5%", "memory.available", "100Mi", "nodefs.available", "10%", "nodefs.inodesFree", "5%"}, "evictionPressureTransitionPeriod", "5m0s",
+	"mergeDefaultEvictionSettings", false, "enableControllerAttachDetach", true, "makeIPTablesUtilChains", true, "iptablesMasqueradeBit", 14, "iptablesDropBit", 15, "failSwapOn", true, "memorySwap", web.O{},
+	"containerLogMaxSize", "10Mi", "containerLogMaxFiles", 5, "containerLogMaxWorkers", 1, "containerLogMonitorInterval", "10s", "configMapAndSecretChangeDetectionStrategy", "Watch", "enforceNodeAllocatable", web.A{"pods"},
+	"volumePluginDir", "/usr/libexec/kubernetes/kubelet-plugins/volume/exec/", "logging", web.O{"format", "text", "flushFrequency", "5s", "verbosity", 0, "options", web.O{"text", web.O{"infoBufferSize", "0"}, "json", web.O{"infoBufferSize", "0"}}},
+	"enableSystemLogHandler", true, "enableSystemLogQuery", false, "shutdownGracePeriod", "0s", "shutdownGracePeriodCriticalPods", "0s", "crashLoopBackOff", web.O{}, "enableProfilingHandler", true, "enableDebugFlagsHandler", true,
+	"seccompDefault", false, "memoryThrottlingFactor", 0.9, "registerNode", true, "localStorageCapacityIsolation", true, "containerRuntimeEndpoint", "unix:///run/containerd/containerd.sock", "failCgroupV1", false}
+
+// kubeletLogs serves /var/log as http.FileServer does, behind a http.ServeMux: a path with dots in it is sent to what it
+// comes to. The mux looks at it before %2f is a slash. The dots that get by it so end at the top of the directory.
+func kubeletLogs(r *web.Req) {
+	clean := func(p string) string {
+		return strings.TrimSuffix(path.Clean(p), "/") + pick(strings.HasSuffix(p, "/"), "/", "")
+	}
+	if p := r.URL.EscapedPath(); clean(p) != p {
+		r.Redirect(301, (&url.URL{Path: clean(p), RawQuery: r.URL.RawQuery}).String())
+		return
+	}
+	at := clean("/" + strings.TrimPrefix(r.URL.Path, "/logs/"))
+	fs, p := r.FS(), "/var/log"+at
+	x, err := fs.Stat(p)
+	if err != nil {
+		r.Text(404, "404 page not found\n")
+		return
+	}
+	switch slash := strings.HasSuffix(at, "/"); {
+	case x.Mode.IsDir() && !slash:
+		r.W.Set("Location", path.Base(at)+"/")
+		r.W.WriteHeader(301)
+	case !x.Mode.IsDir() && slash:
+		r.W.Set("Location", "../"+path.Base(at))
+		r.W.WriteHeader(301)
+	case x.Mode.IsDir():
+		l, _ := fs.ReadDir(p)
+		slices.SortFunc(l, func(a, b vfs.Info) int { return strings.Compare(a.Name, b.Name) })
+		var b strings.Builder
+		for _, x := range l {
+			name := x.Name
+			if x.Mode.IsDir() {
+				name += "/"
+			}
+			b.WriteString("<a href=\"" + html.EscapeString((&url.URL{Path: name}).String()) + "\">" + html.EscapeString(name) + "</a>\n")
+		}
+		r.HTML(200, "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width\">\n<pre>\n"+b.String()+"</pre>\n")
+	default:
+		b, err := fs.ReadFile(p)
+		if err != nil {
+			r.Text(404, "404 page not found\n")
+			return
+		}
+		kind := http.DetectContentType(b)
+		if strings.HasSuffix(p, ".gz") {
+			kind = "application/gzip"
+		}
+		r.W.Send(200, kind, string(b))
+	}
 }
 
 // podBox is the container of a pod.

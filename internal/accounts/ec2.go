@@ -424,12 +424,24 @@ func init() {
 	ops["ec2:DescribeRegions"] = op{do: func(a *ask) (O, *Fault) {
 		l := A{}
 		want := a.list("RegionNames")
-		for _, r := range a.regions() {
+		names := a.regions()
+		for _, r := range later {
+			if a.str("AllRegions") == "true" && !slices.Contains(names, r) {
+				names = append(slices.Clip(names), r)
+			}
+		}
+		for _, r := range names {
 			if len(want) == 0 || slices.Contains(want, r) {
-				l = append(l, O{"OptInStatus", pick(slices.Contains(Regions, r), "opt-in-not-required", "opted-in"), "RegionName", r, "Endpoint", "ec2." + r + ".amazonaws.com"})
+				l = append(l, O{"OptInStatus", pick(slices.Contains(Regions, r), "opt-in-not-required", pick(slices.Contains(a.regions(), r), "opted-in", "not-opted-in")), "RegionName", r, "Endpoint", "ec2." + r + ".amazonaws.com"})
 			}
 		}
 		return O{"Regions", l}, nil
+	}}
+	ops["ec2:DescribeSnapshots"] = op{do: func(a *ask) (O, *Fault) {
+		if l := a.list("SnapshotIds"); len(l) > 0 {
+			return nil, fault(400, "InvalidSnapshot.NotFound", "The snapshot '%s' does not exist.", l[0])
+		}
+		return O{"Snapshots", A{}}, nil
 	}}
 	ops["ec2:DescribeAvailabilityZones"] = op{do: func(a *ask) (O, *Fault) {
 		l := A{}

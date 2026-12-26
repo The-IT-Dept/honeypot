@@ -10,10 +10,12 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // owuiInstall is an install on which nobody has an account yet, or one where anybody may make one.
@@ -195,7 +197,7 @@ func TestOpenWebUIPlugins(t *testing.T) {
 	if e, ok := c.Find(event.Prompt); !ok || !strings.Contains(e.Command, `it's "me"`) {
 		t.Errorf("%+v", e)
 	}
-	if res, b := c.Do("POST", "/api/chat/completions", say+`,"stream":true}`, me); !strings.Contains(b, `"delta": {"content": "0\nit's`) || !strings.HasSuffix(b, "data: [DONE]\n\n") || res.Header.Get("X-Process-Time") == "" {
+	if res, b := c.Do("POST", "/api/chat/completions", say+`,"stream":true}`, me); !strings.Contains(b, `"delta": {"content": "0\nit's`) || !strings.HasSuffix(b, "data: [DONE]") || res.Header.Get("X-Process-Time") == "" {
 		t.Error(res.Header, b)
 	}
 	c.JSON(200, "DELETE", "/api/v1/functions/id/sh/delete", "", me)
@@ -225,6 +227,201 @@ func TestOpenWebUIHelpers(t *testing.T) {
 	}
 	if v := c.JSON(400, "POST", "/api/v1/functions/create", strings.Replace(boom, "shell", "other", 2), me); web.Str(v, "detail") != "[ERROR: Error creating function]" {
 		t.Error(v)
+	}
+}
+
+// owuiAsk makes a pipe of a class body, has it on, and returns what model answers: as one message, and as a stream.
+func owuiAsk(t *testing.T, c *webtest.Client, me, id, model, code string) (whole, stream string) {
+	t.Helper()
+	c.JSON(200, "POST", "/api/v1/functions/create", owuiModule(id, code), me)
+	c.JSON(200, "POST", "/api/v1/functions/id/"+id+"/toggle", "", me)
+	const said = `","messages":[{"role":"user","content":"hello"}],"stream":`
+	_, whole = c.Do("POST", "/api/chat/completions", `{"model":"`+model+said+`false}`, me)
+	_, stream = c.Do("POST", "/api/chat/completions", `{"model":"`+model+said+`true}`, me)
+	return whole, stream
+}
+
+// A pipe is called as the product calls it: with each argument by its name, and only those that it has.
+func TestOpenWebUIArguments(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	for _, x := range []struct{ id, args, back, want string }{
+		{"all", "*args, **kwargs", "repr((args, sorted(kwargs)))", `((), ['body'])`},
+		{"asked", "__metadata__, body, __user__, __request__", "' '.join([__metadata__['user_id'] == __user__['id'] and 'same', body['messages'][0]['content'], __user__['role'] if __request__.headers.get('Host') else ''])", "same hello admin"},
+		{"none", "body, user_message=None, model_id=None, messages=None", "repr((user_message, model_id, messages))", "(None, None, None)"},
+	} {
+		whole, stream := owuiAsk(t, c, me, x.id, x.id, "class Pipe:\n    def pipe(self, "+x.args+"):\n        return "+x.back+"\n")
+		v, _ := web.Parse([]byte(whole))
+		s := web.Str(v, "choices", "0", "message", "content")
+		if s != x.want || !strings.Contains(stream, x.want) {
+			t.Errorf("%s: %s\n%s", x.id, whole, stream)
+		}
+	}
+	if whole, stream := owuiAsk(t, c, me, "more", "more", "class Pipe:\n    def pipe(self, body, tone):\n        return tone\n"); whole != `{"error":{"detail":"Pipe.pipe() missing 1 required positional argument: 'tone'"}}` ||
+		stream != `data: {"error": {"detail": "Pipe.pipe() missing 1 required positional argument: 'tone'"}}`+"\n\n" {
+		t.Error(whole, stream)
+	}
+}
+
+// What a pipe returns is told as the product tells it, of whatever kind it is.
+func TestOpenWebUIAnswers(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	for _, x := range []struct {
+		id, body      string
+		whole, stream []string
+	}{
+		{"parts", "        for i in range(3):\n            yield f'p{i} '\n", []string{`"content":"p0 p1 p2 "`}, []string{`{"content": "p0 "}`, `{"content": "p2 "}`, `"finish_reason": "stop", "delta": {}`}},
+		{"dict", "        return {'k': 1}\n", []string{`{"k":1}`}, []string{"data: {\"k\": 1}\n\n"}},
+		{"nothing", "        return None\n", []string{`"choices":[{"index":0,"logprobs":null,"finish_reason":"stop"}]`}, []string{`"delta": {}`, "data: [DONE]"}},
+		{"fails", "        raise ValueError('not so')\n", []string{`{"error":{"detail":"not so"}}`}, []string{`data: {"error": {"detail": "not so"}}`}},
+		{"breaks", "        yield 'a'\n        raise ValueError('not so')\n", []string{`{"detail":"not so"}`}, []string{`{"content": "a"}`, "Chat completion stream failed"}},
+		{"response", "        from fastapi.responses import StreamingResponse\n        return StreamingResponse(iter(['data: x\\n\\n', b'y']), media_type='text/event-stream')\n", []string{"data: x\n\ny"}, []string{"data: x\n\ny"}},
+		{"lacks", "        import nowhere_to_be_found\n", []string{`{"error":{"detail":"No module named 'nowhere_to_be_found'"}}`}, []string{"No module named"}},
+	} {
+		whole, stream := owuiAsk(t, c, me, x.id, x.id, "class Pipe:\n    async def pipe(self, body):\n"+x.body)
+		has(t, whole, x.whole...)
+		has(t, stream, x.stream...)
+	}
+}
+
+// A pipe that is several models is each of them and not itself, keeps what it writes down, and has the valves that were set.
+func TestOpenWebUIManifold(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	code := `from pydantic import BaseModel
+class Pipe:
+    class Valves(BaseModel):
+        word: str = "first"
+        size: int = 3
+    def __init__(self):
+        self.valves = self.Valves()
+        self.name = "Set/"
+        self.n = 0
+    def pipes(self):
+        return [{"id": "a", "name": "A"}, {"id": self.valves.word, "name": "W"}]
+    def pipe(self, body):
+        self.n += 1
+        return f"{body['model']} {self.n} {self.valves.word} {self.valves.size}"
+`
+	if whole, stream := owuiAsk(t, c, me, "set", "set.first", code); !strings.Contains(whole, `"content":"set.first 1 first 3"`) || !strings.Contains(stream, `"content": "set.first 2 first 3"`) {
+		t.Error(whole, stream)
+	}
+	models := func() string { return web.Compact.JSON(c.JSON(200, "GET", "/api/models", "", me)) }
+	if l := models(); !strings.Contains(l, `"id":"set.a","name":"Set/A"`) || !strings.Contains(l, `"id":"set.first"`) || strings.Contains(l, `"id":"set",`) {
+		t.Error(l)
+	}
+	const say = `","messages":[{"role":"user","content":"hello"}]}`
+	if v := c.JSON(400, "POST", "/api/chat/completions", `{"model":"set`+say, me); web.Str(v, "detail") != "Model not found" {
+		t.Error(v)
+	}
+	if v := c.JSON(200, "GET", "/api/v1/functions/id/set/valves/spec", "", me); web.Str(v, "properties", "size", "type") != "integer" || web.Str(v, "properties", "word", "default") != "first" {
+		t.Error(v)
+	}
+	c.JSON(400, "POST", "/api/v1/functions/id/set/valves/update", `{"size":"many"}`, me)
+	c.JSON(200, "POST", "/api/v1/functions/id/set/valves/update", `{"word":"second"}`, me)
+	if v := c.JSON(200, "GET", "/api/v1/functions/id/set/valves", "", me); web.Compact.JSON(v) != `{"word":"second"}` {
+		t.Error(v)
+	}
+	if l := models(); !strings.Contains(l, `"id":"set.second"`) {
+		t.Error(l)
+	}
+	if v := c.JSON(200, "POST", "/api/chat/completions", `{"model":"set.a`+say, me); web.Str(v, "choices", "0", "message", "content") != "set.a 3 second 3" {
+		t.Error(v)
+	}
+	// It stays on over an update, and what it had in memory is gone.
+	c.JSON(200, "POST", "/api/v1/functions/id/set/update", owuiModule("set", strings.Replace(code, `return f"`, `return f"new `, 1)), me)
+	if v := c.JSON(200, "POST", "/api/chat/completions", `{"model":"set.a`+say, me); web.Str(v, "choices", "0", "message", "content") != "new set.a 1 second 3" {
+		t.Error(v)
+	}
+}
+
+// Pipes are asked which models they are for a while only. One that nobody got round to, or that never got to its answer, is
+// what it was before.
+func TestOpenWebUIAsking(t *testing.T) {
+	was := owuiAsking
+	owuiAsking = 200 * time.Millisecond
+	defer func() { owuiAsking = was }()
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	for i := range 6 {
+		id := "slow" + strconv.Itoa(i)
+		c.JSON(200, "POST", "/api/v1/functions/create", owuiModule(id, `import time
+class Pipe:
+    n = 0
+    def pipes(self):
+        self.n += 1
+        if self.n > 1:
+            time.sleep(0.3)
+            raise SystemExit
+        return [{"id": "a", "name": "A"}]
+    def pipe(self, body):
+        return "here"
+`), me)
+		c.JSON(200, "POST", "/api/v1/functions/id/"+id+"/toggle", "", me)
+	}
+	began := time.Now()
+	l := web.Compact.JSON(c.JSON(200, "GET", "/api/models", "", me))
+	if d := time.Since(began); d > raced.Limit(1200*time.Millisecond) {
+		t.Error(d)
+	}
+	for i := range 6 {
+		if !strings.Contains(l, `"id":"slow`+strconv.Itoa(i)+`.a"`) {
+			t.Error(l)
+		}
+	}
+	if _, b := c.Do("POST", "/api/chat/completions", `{"model":"slow0.a","messages":[{"role":"user","content":"x"}]}`, me); !strings.Contains(b, `"content":"here"`) {
+		t.Error(b)
+	}
+}
+
+// Many talk to a pipe while it is changed, and each gets an answer of it.
+func TestOpenWebUIAtOnce(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	code := "class Pipe:\n    def pipes(self):\n        return [{'id': 'a', 'name': 'A'}]\n    def pipe(self, body):\n        return 'here'\n"
+	c.JSON(200, "POST", "/api/v1/functions/create", owuiModule("run", code), me)
+	c.JSON(200, "POST", "/api/v1/functions/id/run/toggle", "", me)
+	c.AtOnce(5, func(c *webtest.Client, i int) {
+		for j := range 3 {
+			switch i {
+			case 0:
+				c.Do("POST", "/api/v1/functions/id/run/update", owuiModule("run", code+"# "+strconv.Itoa(j)+"\n"), me)
+			case 1:
+				c.Do("GET", "/api/models", "", me)
+			default:
+				// One that finds no memory to run in says nothing, but the model is there.
+				if _, b := c.Do("POST", "/api/chat/completions", `{"model":"run.a","messages":[{"role":"user","content":"x"}]}`, me); !strings.Contains(b, `"content":"here"`) && !strings.Contains(b, `{"error":{"detail":""}}`) {
+					t.Error(b)
+				}
+			}
+		}
+	})
+}
+
+// What a pipe gives a command to finish in is kept to, and none is run because somebody saves the code.
+func TestOpenWebUITimeout(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	c.JSON(200, "POST", "/api/v1/functions/create", owuiModule("late", `import subprocess
+class Pipe:
+    def pipe(self, body):
+        try:
+            return subprocess.run(["/bin/sh", "-c", "echo a; sleep 45"], capture_output=True, timeout=1).stdout
+        except subprocess.TimeoutExpired as e:
+            return f"{e} {e.stdout}"
+`), me)
+	if c.Ran("echo a; sleep 45") {
+		t.Error("it ran when it was saved")
+	}
+	c.JSON(200, "POST", "/api/v1/functions/id/late/toggle", "", me)
+	began := time.Now()
+	v := c.JSON(200, "POST", "/api/chat/completions", `{"model":"late","messages":[{"role":"user","content":"x"}]}`, me)
+	if s := web.Str(v, "choices", "0", "message", "content"); s != `Command '['/bin/sh', '-c', 'echo a; sleep 45']' timed out after 1 seconds b'a\n'` {
+		t.Errorf("%q", s)
+	}
+	if d := time.Since(began); d < time.Second || d > 6*time.Second {
+		t.Error(d)
 	}
 }
 

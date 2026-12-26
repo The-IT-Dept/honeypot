@@ -19,7 +19,8 @@ func TestFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(b), "SQLite format 3\x00") || len(b)%page != 0 || int(binary.BigEndian.Uint32(b[28:])) != len(b)/page || binary.BigEndian.Uint32(b[60:]) != 31 {
+	if !strings.HasPrefix(string(b), "SQLite format 3\x00") || len(b)%page != 0 || int(binary.BigEndian.Uint32(b[28:])) != len(b)/page || binary.BigEndian.Uint32(b[60:]) != 31 ||
+		binary.BigEndian.Uint32(b[92:]) != binary.BigEndian.Uint32(b[24:]) || binary.BigEndian.Uint32(b[96:]) != 3046001 {
 		t.Errorf("the head is %q", b[:100])
 	}
 	count := 0

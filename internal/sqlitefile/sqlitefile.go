@@ -97,7 +97,7 @@ func File(userVersion uint32, tables []Table, more ...[4]string) ([]byte, error)
 	for _, n := range []uint32{2, uint32(len(w.pages)), 0, 0, uint32(len(schema)), 4, 0, 0, 1, userVersion, 0} { //nolint:gosec // small
 		head = binary.BigEndian.AppendUint32(head, n)
 	}
-	head = append(head, make([]byte, 20)...)
+	head = append(head, make([]byte, 24)...)
 	head = binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(head, 2), 3046001)
 	copy(w.pages[0], head)
 	return bytes.Join(w.pages, nil), nil

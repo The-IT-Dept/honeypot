@@ -101,6 +101,21 @@ func xmlText(s string) string {
 	return b.String()
 }
 
+// JenkinsPlugins are the short name, version and long name of what is installed in Jenkins.
+var JenkinsPlugins = [][3]string{{"ant", "497.v94e7d9fffa_b_9", "Ant Plugin"}, {"credentials", "1319.v7eb_51b_3a_c97b_", "Credentials Plugin"}, {"credentials-binding", "642.v737c34dea_6c2", "Credentials Binding Plugin"}, {"git", "5.2.1", "Git plugin"}, {"git-client", "4.6.0", "Git client plugin"},
+	{"mailer", "463.vedf8358e006b_", "Mailer Plugin"}, {"matrix-auth", "3.2.1", "Matrix Authorization Strategy Plugin"}, {"plain-credentials", "143.v1b_df8b_d3b_e48", "Plain Credentials Plugin"}, {"script-security", "1326.vdb_c154de8669", "Script Security Plugin"},
+	{"ssh-credentials", "308.ve4497b_ccd8f4", "SSH Credentials Plugin"}, {"ssh-slaves", "2.948.vb_8050d697fec", "SSH Build Agents plugin"}, {"workflow-aggregator", "596.v8c21c963d92d", "Pipeline"}, {"workflow-cps", "3853.vb_a_490d892963", "Pipeline: Groovy"}, {"ws-cleanup", "0.45", "Workspace Cleanup Plugin"}}
+
+// jenkinsPlugin is a plugin as the settings name it that it has written: git@5.2.1.
+func jenkinsPlugin(name string) string {
+	for _, p := range JenkinsPlugins {
+		if p[0] == name {
+			return name + "@" + p[1]
+		}
+	}
+	return name
+}
+
 // jenkins fills the home of Jenkins, if there is one.
 func (b *builder) jenkins(now time.Time) {
 	m := b.m
@@ -124,6 +139,13 @@ func (b *builder) jenkins(now time.Time) {
 	for _, d := range []string{"", "/secrets", "/jobs", "/users", "/plugins", "/nodes", "/workspace", "/userContent"} {
 		dir(d)
 	}
+	for _, p := range JenkinsPlugins {
+		file := JenkinsHome + "/plugins/" + p[0]
+		b.t.Add(file+".jpi", &vfs.Node{Mode: 0o644, UID: who.UID, GID: who.GID, MTime: at, Data: []byte("PK\x03\x04\x14\x00\x08\x08\x08\x00"), Size: 30_000 + int64(m.Seed.Int("jenkins/plugin/"+p[0]+p[1], 900_000))})
+		dir("/plugins/" + p[0])
+		dir("/plugins/" + p[0] + "/META-INF")
+		add("/plugins/"+p[0]+"/META-INF/MANIFEST.MF", 0o644, "Manifest-Version: 1.0\r\nExtension-Name: "+p[0]+"\r\nShort-Name: "+p[0]+"\r\nLong-Name: "+p[2]+"\r\nPlugin-Version: "+p[1]+"\r\n\r\n")
+	}
 	version := m.Story.Release("jenkins").Version
 	master, _, sealed := jenkinsKeys(m)
 	add("/secrets/master.key", 0o600, master)
@@ -136,7 +158,7 @@ func (b *builder) jenkins(now time.Time) {
 	add("/config.xml", 0o644, head+"<hudson>\n  <disabledAdministrativeMonitors/>\n  <version>"+version+"</version>\n  <numExecutors>2</numExecutors>\n  <mode>NORMAL</mode>\n  <useSecurity>false</useSecurity>\n  <disableRememberMe>false</disableRememberMe>\n  <projectNamingStrategy class=\"jenkins.model.ProjectNamingStrategy$DefaultProjectNamingStrategy\"/>\n  <workspaceDir>${JENKINS_HOME}/workspace/${ITEM_FULL_NAME}</workspaceDir>\n  <buildsDir>${ITEM_ROOTDIR}/builds</buildsDir>\n  <jdks/>\n  <clouds/>\n  <scmCheckoutRetryCount>0</scmCheckoutRetryCount>\n  <views>\n    <hudson.model.AllView>\n      <owner class=\"hudson\" reference=\"../../..\"/>\n      <name>all</name>\n      <filterExecutors>false</filterExecutors>\n      <filterQueue>false</filterQueue>\n      <properties class=\"hudson.model.View$PropertyList\"/>\n    </hudson.model.AllView>\n  </views>\n  <primaryView>all</primaryView>\n  <slaveAgentPort>50000</slaveAgentPort>\n  <label></label>\n  <nodeProperties/>\n  <globalNodeProperties/>\n</hudson>\n")
 
 	var c strings.Builder
-	c.WriteString(head + "<com.cloudbees.plugins.credentials.SystemCredentialsProvider plugin=\"credentials\">\n  <domainCredentialsMap class=\"hudson.util.CopyOnWriteMap$Hash\">\n    <entry>\n      <com.cloudbees.plugins.credentials.domains.Domain>\n        <specifications/>\n      </com.cloudbees.plugins.credentials.domains.Domain>\n      <java.util.concurrent.CopyOnWriteArrayList>\n")
+	c.WriteString(head + "<com.cloudbees.plugins.credentials.SystemCredentialsProvider plugin=\"" + jenkinsPlugin("credentials") + "\">\n  <domainCredentialsMap class=\"hudson.util.CopyOnWriteMap$Hash\">\n    <entry>\n      <com.cloudbees.plugins.credentials.domains.Domain>\n        <specifications/>\n      </com.cloudbees.plugins.credentials.domains.Domain>\n      <java.util.concurrent.CopyOnWriteArrayList>\n")
 	for _, x := range JenkinsCredentials(m) {
 		c.WriteString("        <" + x.Class + ">\n          <scope>GLOBAL</scope>\n          <id>" + x.ID + "</id>\n          <description>" + xmlText(x.Description) + "</description>\n")
 		secret := JenkinsSeal(m, x.Secret)
@@ -154,7 +176,7 @@ func (b *builder) jenkins(now time.Time) {
 
 	admin := "admin_" + m.Seed.Digits("jenkins/user", 19)
 	add("/users/users.xml", 0o644, head+"<hudson.model.UserIdMapper>\n  <version>1</version>\n  <idToDirectoryNameMap class=\"concurrent-hash-map\">\n    <entry>\n      <string>admin</string>\n      <string>"+admin+"</string>\n    </entry>\n  </idToDirectoryNameMap>\n</hudson.model.UserIdMapper>")
-	add("/users/"+admin+"/config.xml", 0o600, head+"<user>\n  <version>10</version>\n  <id>admin</id>\n  <fullName>admin</fullName>\n  <properties>\n    <hudson.security.HudsonPrivateSecurityRealm_-Details>\n      <passwordHash>#jbcrypt:$2a$10$"+Token(m.Seed, "jenkins/bcrypt", alnum+"./", 53)+"</passwordHash>\n    </hudson.security.HudsonPrivateSecurityRealm_-Details>\n    <hudson.tasks.Mailer_-UserProperty plugin=\"mailer\">\n      <emailAddress>"+Staff(m)[0]+"@"+m.Domain+"</emailAddress>\n    </hudson.tasks.Mailer_-UserProperty>\n  </properties>\n</user>")
+	add("/users/"+admin+"/config.xml", 0o600, head+"<user>\n  <version>10</version>\n  <id>admin</id>\n  <fullName>admin</fullName>\n  <properties>\n    <hudson.security.HudsonPrivateSecurityRealm_-Details>\n      <passwordHash>#jbcrypt:$2a$10$"+Token(m.Seed, "jenkins/bcrypt", alnum+"./", 53)+"</passwordHash>\n    </hudson.security.HudsonPrivateSecurityRealm_-Details>\n    <hudson.tasks.Mailer_-UserProperty plugin=\""+jenkinsPlugin("mailer")+"\">\n      <emailAddress>"+Staff(m)[0]+"@"+m.Domain+"</emailAddress>\n    </hudson.tasks.Mailer_-UserProperty>\n  </properties>\n</user>")
 	dir("/users/" + admin)
 	for i, j := range JenkinsJobs(m) {
 		x := jenkinsLast(m, i, now)
@@ -245,5 +267,5 @@ func jenkinsLast(m *identity.Machine, i int, now time.Time) JenkinsBuild {
 func JenkinsJob(m *identity.Machine, i int) string {
 	repo := m.Story.Name(story.Repository, []string{"inference", "training", "evaluations"}[i%3])
 	cmd := []string{"docker login -u " + Staff(m)[2] + " -p $REGISTRY_PASSWORD " + m.Story.Host("registry") + "\ndocker compose pull\ndocker compose up -d", "./scripts/build.sh", "python3 -m eval --suite nightly"}[i%3]
-	return "<?xml version='1.1' encoding='UTF-8'?>\n<project>\n  <description></description>\n  <keepDependencies>false</keepDependencies>\n  <properties/>\n  <scm class=\"hudson.plugins.git.GitSCM\" plugin=\"git\">\n    <configVersion>2</configVersion>\n    <userRemoteConfigs>\n      <hudson.plugins.git.UserRemoteConfig>\n        <url>git@" + m.Story.Host("git") + ":" + repo + ".git</url>\n        <credentialsId>" + JenkinsCredentials(m)[2].ID + "</credentialsId>\n      </hudson.plugins.git.UserRemoteConfig>\n    </userRemoteConfigs>\n    <branches>\n      <hudson.plugins.git.BranchSpec>\n        <name>*/main</name>\n      </hudson.plugins.git.BranchSpec>\n    </branches>\n  </scm>\n  <canRoam>true</canRoam>\n  <disabled>false</disabled>\n  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>\n  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>\n  <triggers/>\n  <concurrentBuild>false</concurrentBuild>\n  <builders>\n    <hudson.tasks.Shell>\n      <command>" + xmlText(cmd) + "</command>\n      <configuredLocalRules/>\n    </hudson.tasks.Shell>\n  </builders>\n  <publishers/>\n  <buildWrappers/>\n</project>"
+	return "<?xml version='1.1' encoding='UTF-8'?>\n<project>\n  <description></description>\n  <keepDependencies>false</keepDependencies>\n  <properties/>\n  <scm class=\"hudson.plugins.git.GitSCM\" plugin=\"" + jenkinsPlugin("git") + "\">\n    <configVersion>2</configVersion>\n    <userRemoteConfigs>\n      <hudson.plugins.git.UserRemoteConfig>\n        <url>git@" + m.Story.Host("git") + ":" + repo + ".git</url>\n        <credentialsId>" + JenkinsCredentials(m)[2].ID + "</credentialsId>\n      </hudson.plugins.git.UserRemoteConfig>\n    </userRemoteConfigs>\n    <branches>\n      <hudson.plugins.git.BranchSpec>\n        <name>*/main</name>\n      </hudson.plugins.git.BranchSpec>\n    </branches>\n  </scm>\n  <canRoam>true</canRoam>\n  <disabled>false</disabled>\n  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>\n  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>\n  <triggers/>\n  <concurrentBuild>false</concurrentBuild>\n  <builders>\n    <hudson.tasks.Shell>\n      <command>" + xmlText(cmd) + "</command>\n      <configuredLocalRules/>\n    </hudson.tasks.Shell>\n  </builders>\n  <publishers/>\n  <buildWrappers/>\n</project>"
 }

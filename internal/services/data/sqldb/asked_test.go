@@ -49,5 +49,6 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"value.go":      counted,
 		"whole.go":      names,
 		"window.go":     rows,
+		"xml.go":        counted,
 	})
 }

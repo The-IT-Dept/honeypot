@@ -3,6 +3,7 @@ package accounts
 import (
 	"encoding/base64"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -465,6 +466,84 @@ func init() {
 		n := "/aws/lambda/" + function(a).Get("FunctionName").(string)
 		return O{"logGroups", A{O{"logGroupName", n, "creationTime", a.made("lambda", 0).UnixMilli(), "metricFilterCount", 0, "arn", a.arn("logs", "log-group:"+n+":*"), "storedBytes", 48_213 + a.m.Seed.Int("aws/logs", 900_000), "logGroupClass", "STANDARD", "logGroupArn", a.arn("logs", "log-group:"+n)}}}, nil
 	}}
+	runs := func(a *ask) (group string, f *Fault) {
+		group = "/aws/lambda/" + function(a).Get("FunctionName").(string)
+		if n := a.str("LogGroupName") + a.str("LogGroupIdentifier"); !a.home() || n != group && n != a.arn("logs", "log-group:"+group) {
+			return "", fault(400, "ResourceNotFoundException", "The specified log group does not exist.")
+		}
+		return group, nil
+	}
+	ops["logs:DescribeLogStreams"] = op{do: func(a *ask) (O, *Fault) {
+		group, f := runs(a)
+		if f != nil {
+			return nil, f
+		}
+		l := A{}
+		for _, s := range a.streams() {
+			if strings.HasPrefix(s.name, a.str("LogStreamNamePrefix")) {
+				l = append(l, O{"logStreamName", s.name, "creationTime", s.at.UnixMilli(), "firstEventTimestamp", s.at.UnixMilli(), "lastEventTimestamp", s.end.UnixMilli(), "lastIngestionTime", s.end.UnixMilli() + 4310,
+					"uploadSequenceToken", "490" + world.Token(a.m.Seed, "aws/logs/token/"+s.name, "0123456789", 53), "arn", a.arn("logs", "log-group:"+group+":log-stream:"+s.name), "storedBytes", 0})
+			}
+		}
+		if a.str("Descending") == "true" {
+			slices.Reverse(l)
+		}
+		return O{"logStreams", l[:min(len(l), a.num("Limit", 50, 1, 50))]}, nil
+	}}
+	said := func(a *ask) (l A) {
+		from, to := a.num("StartTime", 0, 0, 1<<53), a.num("EndTime", 1<<53, 0, 1<<53)
+		want, some := strings.Trim(a.str("FilterPattern"), `" `), append(a.list("LogStreamNames"), a.list("LogStreamName")...)
+		for _, s := range a.streams() {
+			if len(some) > 0 && !slices.Contains(some, s.name) || !strings.HasPrefix(s.name, a.str("LogStreamNamePrefix")) {
+				continue
+			}
+			for i, line := range s.lines {
+				at := pick(i < 2, s.at, s.end).UnixMilli()
+				if int(at) < from || int(at) > to || !strings.Contains(line, want) {
+					continue
+				}
+				o := O{"logStreamName", s.name, "timestamp", at, "message", line, "ingestionTime", s.end.UnixMilli() + 4310, "eventId", a.eventID(s.name, i, at)}
+				if a.Op == "GetLogEvents" {
+					o = O{"timestamp", at, "message", line, "ingestionTime", s.end.UnixMilli() + 4310}
+				}
+				l = append(l, o)
+			}
+		}
+		return append(A{}, l[:min(len(l), a.num("Limit", 10_000, 1, 10_000))]...)
+	}
+	ops["logs:FilterLogEvents"] = op{do: func(a *ask) (O, *Fault) {
+		if _, f := runs(a); f != nil {
+			return nil, f
+		}
+		return O{"events", said(a), "searchedLogStreams", A{}}, nil
+	}}
+	ops["logs:GetLogEvents"] = op{do: func(a *ask) (O, *Fault) {
+		if _, f := runs(a); f != nil {
+			return nil, f
+		}
+		if !slices.ContainsFunc(a.streams(), func(s logStream) bool { return s.name == a.str("LogStreamName") }) {
+			return nil, fault(400, "ResourceNotFoundException", "The specified log stream does not exist.")
+		}
+		l, first, last := said(a), a.Now.UnixMilli(), a.Now.UnixMilli()
+		if len(l) > 0 {
+			first, last = l[0].(O).Get("timestamp").(int64), l[len(l)-1].(O).Get("timestamp").(int64)
+		}
+		return O{"events", l, "nextForwardToken", "f/" + a.eventID(a.str("LogStreamName"), 3, last) + "/s", "nextBackwardToken", "b/" + a.eventID(a.str("LogStreamName"), 0, first) + "/s"}, nil
+	}}
+	ops["organizations:DescribeOrganization"] = op{do: func(a *ask) (O, *Fault) {
+		id, master := "o-"+world.Token(a.m.Seed, "aws/organisation", "abcdefghijklmnopqrstuvwxyz0123456789", 10), "1"+world.Token(a.m.Seed, "aws/organisation/master", "0123456789", 11)
+		return O{"Organization", O{"Id", id, "Arn", "arn:aws:organizations::" + master + ":organization/" + id, "FeatureSet", "ALL", "MasterAccountArn", "arn:aws:organizations::" + master + ":account/" + id + "/" + master,
+			"MasterAccountId", master, "MasterAccountEmail", "aws@" + a.m.Domain, "AvailablePolicyTypes", A{O{"Type", "SERVICE_CONTROL_POLICY", "Status", "ENABLED"}}}}, nil
+	}}
+	ops["tag:GetResources"] = op{do: func(a *ask) (O, *Fault) { // the instances are all that has tags
+		l, kinds := A{}, a.list("ResourceTypeFilters")
+		for _, x := range a.instances() {
+			if _, state := x.now(a.Now); x.Name != "" && state != "terminated" && a.str("TagFilters") == "" && (len(kinds) == 0 || slices.Contains(kinds, "ec2") || slices.Contains(kinds, "ec2:instance")) {
+				l = append(l, O{"ResourceARN", a.arn("ec2", "instance/"+x.ID), "Tags", A{O{"Key", "Name", "Value", x.Name}}})
+			}
+		}
+		return O{"PaginationToken", "", "ResourceTagMappingList", l}, nil
+	}}
 	ops["ce:GetCostAndUsage"] = op{do: func(a *ask) (O, *Fault) {
 		from, to := fmt.Sprint(field(a.In["TimePeriod"], "Start")), fmt.Sprint(field(a.In["TimePeriod"], "End"))
 		spent := fmt.Sprintf("%d.%010d", 180+a.m.Seed.Int("aws/cost/"+from, 900), a.m.Seed.Int("aws/cost/cents/"+from, 1e9))
@@ -477,6 +556,33 @@ func init() {
 	ops["kms:ListKeys"] = op{do: func(a *ask) (O, *Fault) { return O{"Keys", A{}}, nil }}
 }
 
+// logStream is what one run of the function left in the log, which it has every night.
+type logStream struct {
+	name    string
+	at, end time.Time
+	lines   []string
+}
+
+func (a *ask) streams() (l []logStream) {
+	first := a.Now.UTC().Truncate(24 * time.Hour).Add(time.Duration(a.m.Seed.Int("aws/lambda/when", 6*3600)) * time.Second)
+	for i := range 14 {
+		at := first.AddDate(0, 0, i-13)
+		if at.After(a.Now) || at.Before(a.made("lambda", 0)) {
+			continue
+		}
+		day := at.Format("2006/01/02")
+		r := a.m.Seed.Rand("aws/lambda/run/" + day)
+		took, start := 900+float64(r.IntN(2_400_000))/100, 180+float64(r.IntN(20_000))/100
+		id := a.m.Seed.UUID("aws/lambda/request/" + day)
+		at = at.Add(time.Duration(r.IntN(900)) * time.Millisecond)
+		l = append(l, logStream{day + "/[$LATEST]" + a.hex("lambda/stream/"+day, 32), at, at.Add(time.Duration(took) * time.Millisecond), []string{
+			fmt.Sprintf("INIT_START Runtime Version: python:3.12.v%d\tRuntime Version ARN: arn:aws:lambda:%s::runtime:%s\n", 40+a.m.Seed.Int("aws/lambda/runtime", 50), a.Region, a.hex("lambda/runtime", 64)),
+			"START RequestId: " + id + " Version: $LATEST\n", "END RequestId: " + id + "\n",
+			fmt.Sprintf("REPORT RequestId: %s\tDuration: %.2f ms\tBilled Duration: %d ms\tMemory Size: 256 MB\tMax Memory Used: %d MB\tInit Duration: %.2f ms\t\n", id, took, int(took+start)+1, 70+r.IntN(30), start)}})
+	}
+	return l
+}
+
 func shortRegion(r string) string {
 	f := strings.Split(r, "-")
 	return f[0] + "-" + f[1] + "-" + f[len(f)-1]
@@ -485,4 +591,10 @@ func shortRegion(r string) string {
 // claude is an answer in the shape of Anthropic's API.
 func claude(id, model string, s said, prefix string) O {
 	return O{"model", model, "id", prefix + id, "type", "message", "role", "assistant", "content", s.blocks("tool_use"), "stop_reason", s.ended(), "stop_sequence", nil, "usage", O{"input_tokens", s.in, "cache_creation_input_tokens", 0, "cache_read_input_tokens", 0, "output_tokens", s.out}}
+}
+
+// eventID is the number of the i-th line of a stream, which has the time in its upper bits.
+func (a *ask) eventID(stream string, i int, at int64) string {
+	low, _ := new(big.Int).SetString(a.m.Seed.Hex("aws/logs/event/"+stream, 28)+fmt.Sprintf("%08x", i*0x1f3a7), 16)
+	return low.Add(low, new(big.Int).Lsh(big.NewInt(at), 144)).String()
 }

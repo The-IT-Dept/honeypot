@@ -18,6 +18,9 @@ var (
 	Bounce func(d svc.Deps, s *svc.Session, unit string, code int, after time.Duration, up func(pid int))
 	// Ended is told of one of the machine's processes that a signal has ended.
 	Ended func(s *Sys, x Process, sig int)
+	// Daemon is the process of the machine that serves the session: what a service starts is a child of it.
+	// It is 0 for a session that nothing on the machine serves.
+	Daemon func(s *Sys) (pid int)
 	// Kernel makes a file of /proc that says something else to this source than to others: what a visitor left running is
 	// in the load. Nil is for a name that it has nothing on. It is called with the files locked, what it returns is not.
 	Kernel func(s *Sys, name string) func(now time.Time) []byte

@@ -150,6 +150,18 @@ const (
 
 // Rename gives the process of ctx another name, another command line or both.
 func (p *Proc) Rename(ctx context.Context, name string, args []string) {
+	if f, ok := frameOf(ctx); ok && f.proc != nil && len(args) > 0 {
+		f.proc.mu.Lock()
+		if was := f.proc.about.env; was != nil { // a longer command line is written over the environment, which is cleared for it
+			f.proc.about.env = func() []string { return []string{strings.Repeat("\x00", len(strings.Join(was(), "\x00")))} }
+		}
+		f.proc.mu.Unlock()
+	}
+	p.Pose(ctx, name, args)
+}
+
+// Pose is Rename for a process that was started as what it says, and not as what it was for us.
+func (p *Proc) Pose(ctx context.Context, name string, args []string) {
 	f, ok := frameOf(ctx)
 	if !ok || f.proc == nil {
 		return
@@ -160,9 +172,6 @@ func (p *Proc) Rename(ctx context.Context, name string, args []string) {
 	}
 	if len(args) > 0 {
 		f.proc.about.args = args
-		if was := f.proc.about.env; was != nil { // a longer command line is written over the environment, which is cleared for it
-			f.proc.about.env = func() []string { return []string{strings.Repeat("\x00", len(strings.Join(was(), "\x00")))} }
-		}
 	}
 	a := f.proc.about
 	f.proc.mu.Unlock()

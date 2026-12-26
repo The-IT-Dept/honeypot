@@ -181,6 +181,9 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 			hang = func() { end(); over() }
 		}
 	}
+	if daemon == nil && r.ppid == 0 && !s.o.Window && s.o.Bare == nil && s.o.Processes == nil && !s.o.Init && Daemon != nil {
+		r.ppid = Daemon(s.sys)
+	}
 	pid := 0
 	if s.o.Init {
 		pid = 1

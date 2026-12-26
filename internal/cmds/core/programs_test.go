@@ -25,7 +25,7 @@ func (b *box) lacking() (l []string) {
 // written down. None may end with status 0 and nothing said.
 func TestNothingEndsSilently(t *testing.T) {
 	for _, c := range []struct{ run, says, note string }{
-		{`python3 -c 'print("a"); import sqlite3; print("b")'`, "ModuleNotFoundError: No module named '_sqlite3'", "_sqlite3"},
+		{`python3 -c 'print("a"); import _gdbm; print("b")'`, "ModuleNotFoundError: No module named '_gdbm'", "_gdbm"},
 		{`python3 -c 'import dis; dis.dis(compile("a", "", "eval")); print("b")'`, "MemoryError", ""},
 		{`python3 -c 'import numpy as np; np.fft.fft([1, 2]); print("b")'`, "ArrayMemoryError", "fft"},
 		{`python3 -c 'import numpy as np; np.no_such_thing'`, "AttributeError: module 'numpy' has no attribute 'no_such_thing'", "no_such_thing"},

@@ -167,11 +167,21 @@ type View struct {
 	Caps      string // the set it has in a container; empty for the usual ones
 }
 
+// gid is the group of whoever a process belongs to.
+func (v View) gid(m *identity.Machine) int {
+	for _, a := range Accounts(m) {
+		if v.UID != 0 && a.UID == v.UID {
+			return a.GID
+		}
+	}
+	return v.UID
+}
+
 func procStatus(m *identity.Machine, p shell.Process, v View) []byte {
-	uid := v.UID
+	uid, gid := v.UID, v.gid(m)
 	st := map[byte]string{'S': "S (sleeping)", 'R': "R (running)", 'I': "I (idle)", 'D': "D (disk sleep)"}[p.Stat[0]]
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%[6]d\t%[6]d\t%[6]d\t%[6]d\nGid:\t%[6]d\t%[6]d\t%[6]d\t%[6]d\nFDSize:\t128\nGroups:\t \nNStgid:\t%[3]d\nNSpid:\t%[3]d\nNSpgid:\t%[3]d\nNSsid:\t%[3]d\nKthread:\t%[7]d\n", Comm(p.Args), st, p.PID, p.PID, p.PPID, uid, pick(p.VSZ == 0, 1, 0))
+	fmt.Fprintf(&b, "Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%[6]d\t%[6]d\t%[6]d\t%[6]d\nGid:\t%[8]d\t%[8]d\t%[8]d\t%[8]d\nFDSize:\t128\nGroups:\t \nNStgid:\t%[3]d\nNSpid:\t%[3]d\nNSpgid:\t%[3]d\nNSsid:\t%[3]d\nKthread:\t%[7]d\n", Comm(p.Args), st, p.PID, p.PID, p.PPID, uid, pick(p.VSZ == 0, 1, 0), gid)
 	threads := 1
 	if p.VSZ > 0 {
 		if strings.Contains(p.Stat, "l") {
@@ -302,7 +312,7 @@ func (b *builder) proc(now time.Time) {
 	gen("self/cgroup", func(now time.Time) []byte {
 		return fmt.Appendf(nil, "0::/user.slice/user-0.slice/session-%d.scope\n", SessionAt(m, now))
 	})
-	text("self/limits", fmt.Sprintf("Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax file size             unlimited            unlimited            bytes     \nMax stack size            8388608              unlimited            bytes     \nMax core file size        0                    unlimited            bytes     \nMax processes             %-20[1]d %-20[1]d processes \nMax open files            1024                 1048576              files     \nMax locked memory         unlimited            unlimited            bytes     \nMax address space         unlimited            unlimited            bytes     \n", telemetry.TaskLimit(m)))
+	text("self/limits", procLimits(m))
 	text("self/maps", "5c1f0a3d2000-5c1f0a3d4000 r--p 00000000 09:00 17302731                   /usr/bin/cat\n5c1f0a3d4000-5c1f0a3d9000 r-xp 00002000 09:00 17302731                   /usr/bin/cat\n7f3b0b200000-7f3b0b228000 r--p 00000000 09:00 17305188                   /usr/lib/x86_64-linux-gnu/libc.so.6\n7f3b0b228000-7f3b0b3b0000 r-xp 00028000 09:00 17305188                   /usr/lib/x86_64-linux-gnu/libc.so.6\n7ffd3c5e2000-7ffd3c603000 rw-p 00000000 00:00 0                          [stack]\n")
 	t.File("/proc/self/environ", 0o400, boot, "SHELL=/bin/bash\x00HOME=/root\x00LANG=en_US.UTF-8\x00USER=root\x00PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\x00")
 	t.Link("/proc/self/exe", "/usr/bin/cat", boot)
@@ -314,16 +324,32 @@ func (b *builder) proc(now time.Time) {
 	t.Link("/proc/thread-self", "self", boot)
 }
 
+// procLimits is what ulimit -a says, in the words of the kernel.
+func procLimits(m *identity.Machine) string {
+	tasks, locked := strconv.FormatInt(telemetry.TaskLimit(m), 10), strconv.FormatInt(telemetry.MemoryAt(m, m.Boot).Total/8*1024, 10)
+	var b strings.Builder
+	const row = "%-25s %-20s %-20s %-10s\n"
+	fmt.Fprintf(&b, row, "Limit", "Soft Limit", "Hard Limit", "Units")
+	const no = "unlimited"
+	for _, x := range [][4]string{{"cpu time", no, no, "seconds"}, {"file size", no, no, "bytes"}, {"data size", no, no, "bytes"}, {"stack size", "8388608", no, "bytes"}, {"core file size", "0", no, "bytes"}, {"resident set", no, no, "bytes"},
+		{"processes", tasks, tasks, "processes"}, {"open files", "1024", "1048576", "files"}, {"locked memory", locked, locked, "bytes"}, {"address space", no, no, "bytes"}, {"file locks", no, no, "locks"}, {"pending signals", tasks, tasks, "signals"},
+		{"msgqueue size", "819200", "819200", "bytes"}, {"nice priority", "0", "0", ""}, {"realtime priority", "0", "0", ""}, {"realtime timeout", no, no, "us"}} {
+		fmt.Fprintf(&b, row, "Max "+x[0], x[1], x[2], x[3])
+	}
+	return b.String()
+}
+
 // AddProcess gives p its directory in /proc. A kernel thread has an empty command line and no program.
 func AddProcess(t *vfs.Tree, m *identity.Machine, p shell.Process, v View) {
-	d := "/proc/" + strconv.Itoa(p.PID)
-	t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o555, UID: v.UID, GID: v.UID, MTime: p.Start})
-	t.Add(d+"/comm", &vfs.Node{Mode: 0o644, UID: v.UID, GID: v.UID, MTime: p.Start, Data: []byte(Comm(p.Args) + "\n")})
+	d, gid := "/proc/"+strconv.Itoa(p.PID), v.gid(m)
+	t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o555, UID: v.UID, GID: gid, MTime: p.Start})
+	t.Add(d+"/comm", &vfs.Node{Mode: 0o644, UID: v.UID, GID: gid, MTime: p.Start, Data: []byte(Comm(p.Args) + "\n")})
 	t.Gen(d+"/status", 0o444, p.Start, func(time.Time) []byte { return procStatus(m, p, v) })
 	t.Gen(d+"/stat", 0o444, p.Start, func(time.Time) []byte { return procPIDStat(m, p) })
 	exe := Exe(p.Args)
 	if exe == "" {
 		t.File(d+"/cmdline", 0o444, p.Start, "")
+		t.File(d+"/environ", 0o400, p.Start, "")
 		return
 	}
 	t.File(d+"/cmdline", 0o444, p.Start, strings.ReplaceAll(p.Args, " ", "\x00")+"\x00")
@@ -331,7 +357,7 @@ func AddProcess(t *vfs.Tree, m *identity.Machine, p shell.Process, v View) {
 	t.Link(d+"/cwd", v.Dir, p.Start)
 	t.Link(d+"/root", "/", p.Start)
 	t.File(d+"/cgroup", 0o444, p.Start, "0::/"+v.Unit+"\n")
-	t.Add(d+"/environ", &vfs.Node{Mode: 0o400, UID: v.UID, GID: v.UID, MTime: p.Start, Data: []byte(strings.Join(v.Env, "\x00") + "\x00")})
+	t.Add(d+"/environ", &vfs.Node{Mode: 0o400, UID: v.UID, GID: gid, MTime: p.Start, Data: []byte(strings.Join(v.Env, "\x00") + "\x00")})
 }
 
 func (b *builder) procNet() {

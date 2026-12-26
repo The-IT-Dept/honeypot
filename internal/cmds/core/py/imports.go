@@ -100,7 +100,7 @@ func (t *Thread) module(name string) *Module {
 
 func (t *Thread) noModule(name, also string) {
 	top, _, _ := strings.Cut(name, ".")
-	private := top == "_sqlite3" || top == "_gdbm" || top == "_dbm" || top == "_curses" || top == "_curses_panel" || top == "_lsprof"
+	private := top == "_gdbm" || top == "_dbm" || top == "_curses" || top == "_curses_panel" || top == "_lsprof"
 	if private || (t.frame == nil || !t.frame.code.src.lib) && stdlib(top) && top != "tkinter" && top != "idlelib" && top != "ensurepip" && top != "lib2to3" && top != "_tkinter" || top != name && t.installed(top) {
 		t.unknown(t.cat("module ", name))
 	}

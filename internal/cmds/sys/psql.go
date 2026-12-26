@@ -1,9 +1,12 @@
 package sys
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
 	"slices"
 	"strconv"
@@ -28,6 +31,9 @@ type psqlClient struct {
 }
 
 func psqlCmd(ctx context.Context, p *shell.Proc, n string) int {
+	if n == "pg_restore" {
+		return pgRestore(p)
+	}
 	o, bad := getopt("h:,host p:,port U:,username d:,dbname W,password w,no-password c:,command f:,file l,list t,tuples-only A,no-align x,expanded F:,field-separator q,quiet X,no-psqlrc v:,set P:,pset 1,single-transaction a,echo-all e,echo-queries o:,output s,schema-only data-only O,no-owner clean C,create F:,format T: n: inserts table: if-exists", p.Args)
 	if bad != "" {
 		warn(p, "%s: unrecognized option '%s'\n%s: hint: Try \"%[1]s --help\" for more information.", n, bad, n)
@@ -506,4 +512,44 @@ func (m *psqlClient) dump(o *opts) int {
 	}
 	put(m.p, data+"--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict "+key+"\n\n")
 	return 0
+}
+
+// pgRestore reads no archive to its end: what lies about as one is noise after its head.
+func pgRestore(p *shell.Proc) int {
+	o, bad := getopt("h:,host p:,port U:,username d:,dbname W,password w,no-password l,list f:,file F:,format a,data-only s,schema-only c,clean C,create t:,table T: n:,schema N: I: P: S: L:,use-list j:,jobs O,no-owner x,no-privileges 1,single-transaction v,verbose e,exit-on-error if-exists", p.Args)
+	fail := func(f string, a ...any) int {
+		warn(p, "pg_restore: error: "+f, a...)
+		return 1
+	}
+	if bad != "" {
+		warn(p, "pg_restore: unrecognized option '%s'\npg_restore: hint: Try \"pg_restore --help\" for more information.", bad)
+		return 1
+	}
+	if len(o.args) > 1 {
+		fail("too many command-line arguments (first is \"%s\")", o.args[1])
+		warn(p, "pg_restore: hint: Try \"pg_restore --help\" for more information.")
+		return 1
+	}
+	if !o.has("d") && !o.has("f") && !o.has("l") {
+		return fail("one of -d/--dbname and -f/--file must be specified")
+	}
+	r := p.Stdin
+	if len(o.args) == 1 {
+		f, err := p.FS.Open(p.Path(o.args[0]))
+		if err != nil {
+			return fail("could not open input file \"%s\": %s", o.args[0], pick(errors.Is(err, fs.ErrPermission), "Permission denied", "No such file or directory"))
+		}
+		r = f
+	}
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(r, head)
+	switch head = head[:n]; {
+	case n < 5:
+		return fail("input file is too short (read %d, expected 5)", n)
+	case bytes.HasPrefix(head, []byte("--\n-- PostgreSQL database")):
+		return fail("input file appears to be a text format dump. Please use psql.")
+	case !bytes.HasPrefix(head, []byte("PGDMP")):
+		return fail("input file does not appear to be a valid archive")
+	}
+	return fail("could not read from input file: end of file")
 }

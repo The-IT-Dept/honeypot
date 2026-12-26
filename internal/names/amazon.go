@@ -21,7 +21,8 @@ var (
 )
 
 // amazonServices are those that there are answers for.
-var amazonServices = []string{"sts", "iam", "s3", "ec2", "lambda", "ssm", "secretsmanager", "bedrock", "bedrock-runtime", "email", "sns", "sqs", "rds", "dynamodb", "logs", "monitoring", "cloudtrail", "servicequotas", "kms", "eks", "ecs", "ecr", "api.ecr", "ce", "organizations", "sagemaker", "api.sagemaker", "guardduty", "cloudformation", "autoscaling", "elasticloadbalancing", "route53", "cloudfront", "lightsail", "batch", "account", "redshift", "elasticache"}
+var amazonServices = []string{"sts", "iam", "s3", "ec2", "lambda", "ssm", "secretsmanager", "bedrock", "bedrock-runtime", "email", "sns", "sqs", "rds", "dynamodb", "logs", "monitoring", "cloudtrail", "servicequotas", "kms", "eks", "ecs", "ecr", "api.ecr", "ce", "organizations", "sagemaker", "api.sagemaker", "guardduty", "cloudformation", "autoscaling", "elasticloadbalancing", "route53", "cloudfront", "lightsail", "batch", "account", "redshift", "elasticache",
+	"access-analyzer", "amplify", "apprunner", "athena", "codebuild", "config", "elasticbeanstalk", "glue", "route53domains", "securityhub", "sso", "states", "tagging", "transfer", "workmail"}
 
 var (
 	amazonS3   = netip.MustParsePrefix("52.216.0.0/15")

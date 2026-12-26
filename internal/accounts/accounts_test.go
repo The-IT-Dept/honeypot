@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -268,4 +269,68 @@ func TestTwoAccountsDiffer(t *testing.T) {
 	if x, y := who(a), who(b); x == "" || x == y {
 		t.Errorf("%q and %q", x, y)
 	}
+}
+
+// The administrator of an account that belongs to an organisation may do everything but what that keeps to itself, and what
+// he looks for is there: the function that is listed has left a log, the report has the root of the account.
+func TestTheAdministratorLooksRound(t *testing.T) {
+	m := machine(false)
+	v, _ := visitor(m)
+	ask := func(service, op string, in map[string]any) O {
+		t.Helper()
+		o, f := v.AWS(Call{Service: service, Op: op, Region: m.Region(), Keys: keys(m), In: in})
+		if f != nil {
+			t.Fatalf("%s %s: %v", service, op, f)
+		}
+		return o
+	}
+	group := ask("logs", "DescribeLogGroups", nil).Get("logGroups").(A)[0].(O).Get("logGroupName")
+	streams := ask("logs", "DescribeLogStreams", map[string]any{"LogGroupName": group}).Get("logStreams").(A)
+	if len(streams) < 10 {
+		t.Fatalf("%d streams", len(streams))
+	}
+	name := streams[3].(O).Get("logStreamName")
+	l := ask("logs", "GetLogEvents", map[string]any{"LogGroupName": group, "LogStreamName": name}).Get("events").(A)
+	all := ask("logs", "FilterLogEvents", map[string]any{"LogGroupName": group, "FilterPattern": `"REPORT RequestId"`}).Get("events").(A)
+	if len(l) != 4 || len(all) != len(streams) || !strings.HasPrefix(all[3].(O).Get("message").(string), "REPORT RequestId: ") {
+		t.Errorf("%d lines of a stream, %d reports of %d streams", len(l), len(all), len(streams))
+	}
+	for i := range all { // the numbers go up with the time
+		if a, b := all[max(i-1, 0)].(O).Get("eventId").(string), all[i].(O).Get("eventId").(string); len(b) != 56 || a > b {
+			t.Errorf("event %s after %s", b, a)
+		}
+	}
+	if _, f := v.AWS(Call{Service: "logs", Op: "DescribeLogStreams", Region: m.Region(), Keys: keys(m), In: map[string]any{"LogGroupName": "/aws/lambda/none"}}); f == nil || f.Code != "ResourceNotFoundException" {
+		t.Errorf("a group that is not there: %v", f)
+	}
+	for _, g := range groupNames(m) {
+		if l := ask("iam", "ListGroupPolicies", map[string]any{"GroupName": g}).Get("PolicyNames").(A); len(l) > 0 {
+			t.Errorf("%s has %v", g, l)
+		}
+	}
+	org := ask("organizations", "DescribeOrganization", nil).Get("Organization").(O)
+	if id := org.Get("MasterAccountId"); id == world.AWSAccount(m) || len(id.(string)) != 12 {
+		t.Errorf("the organisation belongs to %v", id)
+	}
+	if _, f := v.AWS(Call{Service: "organizations", Op: "ListAccounts", Region: "us-east-1", Keys: keys(m)}); f == nil || f.Message != "You don't have permissions to access this resource." {
+		t.Errorf("the accounts of the organisation: %v", f)
+	}
+	report, _ := base64.StdEncoding.DecodeString(ask("iam", "GetCredentialReport", nil).Get("Content").(string))
+	rows := strings.Split(strings.TrimSpace(string(report)), "\n")
+	if n := len(ask("iam", "ListUsers", nil).Get("Users").(A)); len(rows) != n+2 || !strings.HasPrefix(rows[1], "<root_account>,") {
+		t.Errorf("%d users, and\n%s", n, report)
+	}
+	for _, r := range rows {
+		if strings.Count(r, ",") != 21 {
+			t.Errorf("%d columns: %s", strings.Count(r, ",")+1, r)
+		}
+	}
+	if n := len(ask("ec2", "DescribeRegions", map[string]any{"AllRegions": true}).Get("Regions").(A)); n < 30 {
+		t.Errorf("%d regions", n)
+	}
+	if _, f := v.AWS(Call{Service: "ec2", Op: "DescribeSnapshots", Region: m.Region(), Keys: keys(m), In: map[string]any{"SnapshotIds": []any{"snap-0123456789abcdef0"}}}); f == nil || f.Code != "InvalidSnapshot.NotFound" {
+		t.Errorf("a snapshot of nobody's: %v", f)
+	}
+	ask("resourcegroupstaggingapi", "GetResources", nil)
+	ask("sso-admin", "ListInstances", nil)
 }

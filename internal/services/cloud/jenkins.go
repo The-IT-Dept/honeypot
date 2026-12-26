@@ -270,12 +270,12 @@ func jenkins(svc.Deps) *web.App {
 			}),
 			web.On("GET", "/pluginManager/api/json", func(r *web.Req) {
 				l := web.A{}
-				for range jenkinsPlugins {
+				for range world.JenkinsPlugins {
 					l = append(l, web.O{})
 				}
 				if d := r.Q("depth"); d != "" && d != "0" || strings.Contains(r.Q("tree"), "plugins") {
 					l = web.A{}
-					for _, p := range jenkinsPlugins {
+					for _, p := range world.JenkinsPlugins {
 						l = append(l, web.O{"active", true, "backupVersion", nil, "bundled", false, "deleted", false, "dependencies", web.A{}, "detached", false, "downgradable", false, "enabled", true, "hasUpdate", false, "longName", p[2], "minimumJavaVersion", "11", "pinned", false, "requiredCoreVersion", "2.387.3", "shortName", p[0], "supportsDynamicLoad", "MAYBE", "url", "https://plugins.jenkins.io/" + p[0], "version", p[1]})
 					}
 				}

@@ -1,11 +1,14 @@
 package cloud
 
 import (
+	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
@@ -57,5 +60,40 @@ func TestKubeletListsWithoutKeys(t *testing.T) {
 	}
 	if l := prime.Grown(); l != nil {
 		t.Errorf("it took %d primes", len(l))
+	}
+}
+
+// The kubelet hands out /var/log as a file server of Go's: everything in it with its dots, nothing beside it, and an error
+// for what is not there.
+func TestKubeletLogs(t *testing.T) {
+	w := webtest.New(t, "kubelet")
+	fs := w.Deps.Homes.For(shell.HomeKey(netip.MustParseAddr("127.0.0.1"))).As(0, 0)
+	for _, p := range []string{"/var/log/zz/.kept", "/var/log/zz/a b.log"} {
+		if err := errors.Join(fs.MkdirAll("/var/log/zz", 0o755), fs.WriteFile(p, []byte("x\n"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range []struct {
+		path string
+		code int
+		to   string
+		has  string
+	}{
+		{"/logs/", 200, "", "<a href=\"syslog\">syslog</a>\n"},
+		{"/logs/zz/", 200, "", "<pre>\n<a href=\".kept\">.kept</a>\n<a href=\"a%20b.log\">a b.log</a>\n</pre>\n"},
+		{"/logs/zz", 301, "zz/", ""},
+		{"/logs/zz/a%20b.log", 200, "", "x\n"},
+		{"/logs/zz/a%20b.log/", 301, "../a b.log", ""},
+		{"/logs/none/", 404, "", "404 page not found\n"},
+		{"/logs/none", 404, "", "404 page not found\n"},
+		{"/logs/..%2f..%2fetc%2fhostname", 404, "", "404 page not found\n"},
+		{"/logs/..%2fzz%2f", 200, "", ".kept"},
+		{"/logs/../../root/", 301, "/root/", "Moved Permanently"},
+		{"/logs/zz//.kept", 301, "/logs/zz/.kept", "Moved Permanently"},
+	} {
+		res, b := w.Do("GET", x.path, "")
+		if res.StatusCode != x.code || res.Header.Get("Location") != x.to || !strings.Contains(b, x.has) || strings.Contains(b, "ls:") {
+			t.Errorf("%s: %d %q %s", x.path, res.StatusCode, res.Header.Get("Location"), b)
+		}
 	}
 }

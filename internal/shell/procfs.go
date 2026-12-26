@@ -142,7 +142,7 @@ var procFiles = []string{"cgroup", "cmdline", "comm", "cwd", "environ", "exe", "
 	"net", "oom_adj", "oom_score", "oom_score_adj", "root", "sessionid", "stat", "statm", "status", "task", "uid_map", "wchan"}
 
 // alike are the files that the processes from before anybody came have like all others.
-var alike = []string{"cgroup", "limits", "loginuid", "maps", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
+var alike = []string{"cgroup", "limits", "loginuid", "maps", "mountinfo", "mounts", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
 
 // sockets adds what the visitor's programs listen on to the machine's own.
 func (l procFS) sockets(n *vfs.Node, v6 bool) *vfs.Node {

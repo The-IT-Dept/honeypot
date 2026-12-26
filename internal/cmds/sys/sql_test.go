@@ -81,3 +81,13 @@ func TestPythonReachesTheServicesHere(t *testing.T) {
 	b.serve(map[int]string{6379: "redis"})
 	b.has(`python3 -c 'import socket; s = socket.socket(); s.connect(("127.0.0.1", 6379)); s.sendall(b"PING\r\n"); print(s.recv(100)); print(socket.socket().connect_ex(("localhost", 9)))'`, "b'+PONG\\r\\n'\n111\n")
 }
+
+// Whoever has found a backup looks into it, and says what is wrong with what is none.
+func TestPgRestore(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{5432: "postgres"}})()
+	b := newSeat(t)
+	b.has("pg_restore --version; pg_dump --version", "pg_restore (PostgreSQL) 16", "\npg_dump (PostgreSQL) 16")
+	b.has("cd /tmp; printf 'PGDMP\\1\\20\\0' > a.dump; printf -- '--\\n-- PostgreSQL database dump\\n--\\n' > b.dump; printf 'something else' > c.dump; : > d.dump; for f in a b c d e; do pg_restore -l $f.dump 2>&1; done; pg_restore a.dump 2>&1; echo $?",
+		"pg_restore: error: could not read from input file: end of file\npg_restore: error: input file appears to be a text format dump. Please use psql.\npg_restore: error: input file does not appear to be a valid archive\n"+
+			"pg_restore: error: input file is too short (read 0, expected 5)\npg_restore: error: could not open input file \"e.dump\": No such file or directory\npg_restore: error: one of -d/--dbname and -f/--file must be specified\n1\n")
+}

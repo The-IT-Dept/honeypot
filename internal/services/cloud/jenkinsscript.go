@@ -20,11 +20,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
-// jenkinsPlugins are the short name, version and long name of what is installed.
-var jenkinsPlugins = [][3]string{{"ant", "497.v94e7d9fffa_b_9", "Ant Plugin"}, {"credentials", "1319.v7eb_51b_3a_c97b_", "Credentials Plugin"}, {"credentials-binding", "642.v737c34dea_6c2", "Credentials Binding Plugin"}, {"git", "5.2.1", "Git plugin"}, {"git-client", "4.6.0", "Git client plugin"},
-	{"mailer", "463.vedf8358e006b_", "Mailer Plugin"}, {"matrix-auth", "3.2.1", "Matrix Authorization Strategy Plugin"}, {"plain-credentials", "143.v1b_df8b_d3b_e48", "Plain Credentials Plugin"}, {"script-security", "1326.vdb_c154de8669", "Script Security Plugin"},
-	{"ssh-credentials", "308.ve4497b_ccd8f4", "SSH Credentials Plugin"}, {"ssh-slaves", "2.948.vb_8050d697fec", "SSH Build Agents plugin"}, {"workflow-aggregator", "596.v8c21c963d92d", "Pipeline"}, {"workflow-cps", "3853.vb_a_490d892963", "Pipeline: Groovy"}, {"ws-cleanup", "0.45", "Workspace Cleanup Plugin"}}
-
 // jenkinsUser is whom Jenkins runs as, if the machine knows it.
 func jenkinsUser(m *identity.Machine) (name string, uid, gid int) {
 	for _, a := range world.Accounts(m) {
@@ -262,7 +257,7 @@ func jenkinsRoot(r *web.Req) *groovy.Obj {
 	for _, n := range world.JenkinsJobs(r.M) {
 		jobs.L = append(jobs.L, &groovy.Obj{Class: "hudson.model.FreeStyleProject", Str: "hudson.model.FreeStyleProject@" + r.M.Seed.Hex("jenkins/hash/"+n, 8) + "[" + n + "]", Props: map[string]any{"name": n, "fullName": n, "displayName": n, "buildable": true, "disabled": false}})
 	}
-	for _, p := range jenkinsPlugins {
+	for _, p := range world.JenkinsPlugins {
 		plugins.L = append(plugins.L, &groovy.Obj{Class: "hudson.PluginWrapper", Str: "Plugin:" + p[0], Props: map[string]any{"shortName": p[0], "version": p[1], "longName": p[2], "displayName": p[2], "active": true, "enabled": true}})
 	}
 	node := &groovy.Obj{Class: "hudson.model.Hudson$MasterComputer", Str: "hudson.model.Hudson$MasterComputer@" + r.M.Seed.Hex("jenkins/hash/node", 8), Props: map[string]any{"name": "", "displayName": "Built-In Node", "online": true, "hostName": r.M.Hostname, "numExecutors": int32(2)}}

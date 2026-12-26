@@ -19,6 +19,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() { web.Register("openwebui", openwebui) } // 3000, 8080
@@ -75,7 +76,7 @@ var owuis = web.PerSource[owui]{Max: 128}
 // owuiFresh reports whether nobody has an account on this install yet. The first to sign up is then its administrator
 // and closes the door behind him. On the others anybody may sign up, and gets the same role: the setting that is behind
 // most of those that are broken into.
-func owuiFresh(m *identity.Machine) bool { return m.Seed.Int("openwebui/fresh", 2) == 0 }
+func owuiFresh(m *identity.Machine) bool { return world.WebUIFresh(m) }
 
 // owuiOf returns the state with its lock held.
 func owuiOf(r *web.Req) *owui {
@@ -89,7 +90,7 @@ func owuiOf(r *web.Req) *owui {
 }
 
 func (s *owui) add(r *web.Req, name, email string, at time.Time) owuiUser {
-	u := owuiUser{id: r.M.Seed.UUID("owui/" + email), name: name, email: email, at: at}
+	u := owuiUser{id: world.WebUIUser(r.M, email), name: name, email: email, at: at}
 	if len(s.users) < maxOwuiUsers {
 		s.users = append(s.users, u)
 	}
@@ -300,11 +301,9 @@ func owuiModels(r *web.Req, _ owuiUser) {
 			l = append(l, web.O{"id", w.Name, "name", w.Name, "object", "model", "created", w.At.Unix(), "owned_by", "ollama", "ollama", web.O{"name", w.Name, "model", w.Name, "size", w.Size, "digest", w.Digest, "details", w.details()}, "connection_type", "local", "tags", web.A{}, "actions", web.A{}, "filters", web.A{}})
 		}
 	}
-	s := owuiOf(r)
-	defer s.mu.Unlock()
-	for _, p := range s.plugins {
-		if p.kind == "pipe" && p.active {
-			l = append(l, web.O{"id", p.id, "name", p.name, "object", "model", "created", p.made, "owned_by", "openai", "pipe", web.O{"type", "pipe"}, "has_user_valves", false, "actions", web.A{}, "filters", web.A{}, "tags", web.A{}})
+	for _, p := range owuiPipes(r) {
+		for _, m := range p.models {
+			l = append(l, web.O{"id", m.id, "name", m.name, "object", "model", "created", p.made, "owned_by", "openai", "pipe", web.O{"type", "pipe"}, "has_user_valves", p.hasMine, "actions", web.A{}, "filters", web.A{}, "tags", web.A{}})
 		}
 	}
 	r.JSON(200, web.O{"data", l})

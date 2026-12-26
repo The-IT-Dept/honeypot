@@ -45,7 +45,7 @@ read id secret < /tmp/k; AWS_ACCESS_KEY_ID=$id AWS_SECRET_ACCESS_KEY=$secret aws
 		"arn:aws:iam::"+acc+":user/ops2\narn:aws:iam::"+acc+":user/ops2\n1\n")
 	b.has(k+"aws ec2 run-instances --image-id ami-0123456789abcdef0 --instance-type p4d.24xlarge", "(VcpuLimitExceeded) when calling the RunInstances operation")
 	b.has(k+`aws ec2 run-instances --image-id ami-0123456789abcdef0 --instance-type t3.micro --query 'Instances[0].State.Name'`, `"pending"`)
-	b.has(k+"aws organizations list-accounts", "(AccessDeniedException) when calling the ListAccounts operation: User: arn:aws:iam::"+acc+":user/")
+	b.has(k+"aws organizations list-accounts", "(AccessDeniedException) when calling the ListAccounts operation: You don't have permissions to access this resource.")
 	b.has(k+`aws bedrock-runtime converse --model-id anthropic.claude-3-haiku-20240307-v1:0 --messages '[{"role":"user","content":[{"text":"Say hello"}]}]'`, `"role": "assistant"`, `"stopReason": "end_turn"`)
 	b.has(k+"aws iam create-user", "the following arguments are required: --user-name")
 	b.has(k+"AWS_SECRET_ACCESS_KEY=x aws sts get-caller-identity; echo $?", "(SignatureDoesNotMatch) when calling the GetCallerIdentity operation", "254")
@@ -227,6 +227,25 @@ func TestLargeFilesFromTheAccount(t *testing.T) {
 	b.has(k+`curl -sS "$U" | wc -c`, "curl: (18) transfer closed with ")
 	b.wants(k+`curl -s -r 100-199 "$U" | wc -c`, "100\n")
 	b.has(k+`dd if=/dev/zero of=z bs=1M count=20 2>/dev/null; aws s3 cp z s3://$B/z --quiet; aws s3api head-object --bucket $B --key z --query ETag; aws s3 rm s3://$B/z`, `-3\""`)
+}
+
+// A long list may be had in parts, which is work of the client's, and services with nothing in them can be reached.
+func TestListsInParts(t *testing.T) {
+	b := newSeat(t)
+	k := keysOf(b)
+	all := strings.Fields(b.run(k + "aws iam list-users --query 'Users[].UserName' --output text"))
+	if len(all) < 2 {
+		t.Fatalf("too few users: %q", all)
+	}
+	b.wants(k+"aws iam list-users --max-items 1 --query 'Users[].UserName' --output text", all[0]+"\n")
+	b.wants(k+"T=$(aws iam list-users --max-items 1 --query NextToken --output text); echo $T | base64 -d; echo; aws iam list-users --starting-token $T --max-items 1 --query 'Users[].UserName' --output text", `{"Marker": null, "boto_truncate_amount": 1}`+"\n"+all[1]+"\n")
+	b.has(k+"aws iam list-users --max-items few", "argument --max-items: invalid int value: 'few'")
+	group := "G=$(aws logs describe-log-groups --query 'logGroups[0].logGroupName' --output text); "
+	b.has(k+group+"aws logs tail $G --since 3d --filter-pattern REPORT", "000+00:00 20", "/[$LATEST]", " REPORT RequestId: ")
+	b.has(k+group+"aws logs tail $G --since 3d --format short | cut -c20-36", " START RequestId:")
+	b.has(k+"aws logs tail /none", "(ResourceNotFoundException) when calling the FilterLogEvents operation")
+	b.has(k+"aws resourcegroupstaggingapi get-resources", `"ResourceTagMappingList": [`)
+	b.has(k+"aws sso-admin list-instances; aws configservice describe-configuration-recorders; aws accessanalyzer list-analyzers", `"Instances": []`, `"ConfigurationRecorders": []`, `"analyzers": []`)
 }
 
 // What would cost the machine is cut short or refused, and somebody else's region, key or name is none.
