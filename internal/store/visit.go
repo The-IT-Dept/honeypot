@@ -133,7 +133,11 @@ func ScanVisit(ctx context.Context, dir, id string, from, to time.Time, most int
 		if e.Time.After(past) {
 			past = e.Time
 		}
-		seen = seen || e.Session == id
+		if !seen && e.Session == id {
+			if seen = true; len(l) > most/2 { // so much of the room is for what it did
+				l, more = slices.Delete(l, 0, len(l)-most/2), true
+			}
+		}
 		if len(l) >= most {
 			more = true
 			if seen {

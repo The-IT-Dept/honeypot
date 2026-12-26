@@ -63,6 +63,11 @@ func visitAcross(t *testing.T, me, other string) {
 	if l, more, _ := ScanVisit(t.Context(), dir, "c", began.Add(time.Hour), time.Now(), 4); len(l) != 4 || !more {
 		t.Errorf("%q, %v", of(l), more)
 	}
+	for most, want := range map[int]string{1: "c", 2: "b c", 4: "b b c c", 5: "b b c c a"} {
+		if l, _, _ := ScanVisit(t.Context(), dir, "c", time.Time{}, time.Time{}, most); of(l) != want {
+			t.Errorf("the session asked for is not in %d: %q, not %q", most, of(l), want)
+		}
+	}
 	if l, _, err := ScanVisit(t.Context(), dir, "nobody", time.Time{}, time.Time{}, 4); len(l) > 0 || err != nil {
 		t.Errorf("%q, %v", of(l), err)
 	}
