@@ -73,6 +73,9 @@ func (s *Session) On(p Place) *Session {
 	return n
 }
 
+// Machine is the one that the session is on, or "" for the one that visitors reach first.
+func (s *Session) Machine() string { return s.place.Machine }
+
 type placeKey struct{}
 
 // At has the next JoinLocal happen at another place. Without it, that is where the session it comes from is.

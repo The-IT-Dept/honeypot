@@ -2,6 +2,7 @@ package sys
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,10 +59,15 @@ func TestDevicesHaveSessionsOfTheirOwn(t *testing.T) {
 	u := bmc.All(b.d.Machine)[0]
 	b.run("curl -sk https://" + u.Host + "-bmc/redfish/v1/")
 	b.run("srun hostname")
+	node := world.Peers(b.d.Machine)[0].Name
+	b.run(`kubectl run probe --image=ubuntu:24.04 --restart=Never --overrides='{"spec":{"nodeName":"` + node + `"}}' -- cat /etc/hostname`)
 	if l := b.events(event.ConnOpen); len(l) == 0 || l[len(l)-1].Machine != u.Host+"-bmc" || l[len(l)-1].Data["from_session"] == nil {
 		t.Errorf("%+v", l)
 	}
-	if len(b.events(Job)) != 1 || len(b.events(Container)) > 0 {
+	if !slices.ContainsFunc(b.events(event.Command), func(e event.Event) bool { return e.Command == "cat /etc/hostname" && e.Machine == node }) {
+		t.Errorf("the pod: %+v", b.events(event.Command))
+	}
+	if len(b.events(Job)) != 1 || len(b.events(Container)) != 1 {
 		t.Errorf("srun: %+v, %+v", b.events(Job), b.events(Container))
 	}
 }
