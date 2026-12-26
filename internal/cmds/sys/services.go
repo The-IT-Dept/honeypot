@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -57,11 +58,27 @@ type unit struct {
 // quiet are units that ran once at boot and are done.
 var quiet = map[string]string{"apparmor": "Load AppArmor profiles", "ufw": "Uncomplicated firewall", "netfilter-persistent": "netfilter persistent configuration", "systemd-sysctl": "Apply Kernel Variables", "nvidia-cdi-refresh": "Refresh NVIDIA CDI specification file", "keyboard-setup": "Set the console keyboard layout", "systemd-modules-load": "Load Kernel Modules", "networkd-dispatcher": "Dispatcher daemon for systemd-networkd", "nvidia-mlnx-config": "Configure Mellanox adapters for GPUDirect"}
 
+// quietOn are those of a machine.
+func quietOn(m *identity.Machine) map[string]string {
+	if !m.Serves() {
+		return quiet
+	}
+	l := maps.Clone(quiet)
+	maps.DeleteFunc(l, func(n, _ string) bool { return strings.HasPrefix(n, "nvidia") })
+	if m.Role == "storage" {
+		l["nfs-server"] = "NFS server and services"
+	}
+	return l
+}
+
 func unitName(n string) string {
 	n = path.Base(n)
 	n = strings.TrimSuffix(n, ".service")
-	if n == "sshd" {
+	switch n {
+	case "sshd":
 		n = "ssh"
+	case "nfs-kernel-server":
+		n = "nfs-server"
 	}
 	return clip(n, 200)
 }
@@ -91,7 +108,7 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 			u.cpu = time.Duration(x.CPU / 100 * float64(p.Now().Sub(m.Boot)))
 		}
 	}
-	d := quiet[u.name]
+	d := quietOn(m)[u.name]
 	if _, up := postMaster(p); u.name == "postfix" && up { // the unit that stands for all its instances
 		d, u.docs = "Postfix Mail Transport Agent", "man:postfix(1)"
 	}
@@ -611,7 +628,7 @@ func listUnits(p *shell.Proc, verb string, o *opts, args []string, st map[string
 	for _, u := range world.Services(m, p.Deps.Bus) {
 		names[u.Name] = true
 	}
-	for n := range quiet {
+	for n := range quietOn(p.Deps.Machine) {
 		names[n] = true
 	}
 	if _, up := postMaster(p); up {

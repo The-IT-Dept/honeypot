@@ -854,7 +854,7 @@ func (u unit) filed() string {
 
 // bad says why systemd would not have the file at all: "none" for a reason that it does not log like the others.
 func (u unit) bad(p *shell.Proc) string {
-	if u.base != nil || u.file == "" || quiet[u.name] != "" || strings.HasSuffix(u.name, ".timer") || strings.Contains(u.name, ".") && !strings.HasSuffix(u.name, ".service") {
+	if u.base != nil || u.file == "" || quietOn(p.Deps.Machine)[u.name] != "" || strings.HasSuffix(u.name, ".timer") || strings.Contains(u.name, ".") && !strings.HasSuffix(u.name, ".service") {
 		return ""
 	}
 	if len(u.start) == 0 {

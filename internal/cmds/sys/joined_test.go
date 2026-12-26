@@ -78,6 +78,36 @@ func TestEachCardHasItsDriver(t *testing.T) {
 	}
 }
 
+// What ss shows of a connection between two machines is the same on both.
+func TestBothEndsOfAConnection(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p, all := world.Peers(m), map[[2]string]string{}
+	for _, h := range world.Hosts(m) {
+		s := b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " 'ss -tnH'")
+		n := 0
+		for l := range strings.Lines(s) {
+			if f := strings.Fields(l); len(f) > 4 && !strings.HasSuffix(f[3], ":22") {
+				if n++; all[[2]string{f[3], f[4]}] != "" {
+					t.Errorf("%s has %s twice", h.Name, l)
+				}
+				all[[2]string{f[3], f[4]}] = h.Name
+			}
+		}
+		if n == 0 {
+			t.Errorf("%s talks to nobody: %s", h.Name, s)
+		}
+	}
+	for c, h := range all {
+		if all[[2]string{c[1], c[0]}] == "" {
+			t.Errorf("%s talks to %s from %s, which nobody there knows of", h, c[1], c[0])
+		}
+	}
+	// The head tells the time, by the name that the others know.
+	b.has("getent hosts ntp."+m.Domain+"; grep ^NTP /etc/systemd/timesyncd.conf; ssh -q -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+p[world.Head].Name+" 'ss -ulnH; systemctl is-active ntpsec systemd-timesyncd'",
+		p[world.Head].IP.String(), "NTP=ntp."+m.Domain, "0.0.0.0:123 ", "active\ninactive\n")
+}
+
 // Somebody who is not root has two processes of sshd, of which the logs name root's; what he does by sudo is in the log of
 // that machine; and he has the directory that logind makes, which is mounted.
 func TestALoginOnAnotherMachine(t *testing.T) {
@@ -89,6 +119,7 @@ func TestALoginOnAnotherMachine(t *testing.T) {
 		t.Errorf("%q", s)
 	}
 	b.has(on+"sudo -u root id; sudo cat /var/log/auth.log' | grep sudo:", who+" : PWD=/home/"+who+" ; USER=root ; COMMAND=/usr/bin/id\n", "session opened for user root(uid=0) by "+who+"(uid=1000)", "session closed for user root")
+	b.has(on+"sudo useradd -m eve; echo eve:Example-1 | sudo chpasswd; sudo journalctl -n 20 --no-pager; sudo cat /var/log/auth.log'", ": new user: name=eve, UID=1003, GID=1003, home=/home/eve, shell=/bin/sh, from=none\n", "]: pam_unix(chpasswd:chauthtok): password changed for eve\n")
 	b.has(on+"grep -c $XDG_RUNTIME_DIR /proc/mounts /proc/self/mountinfo; mount | grep -c $XDG_RUNTIME_DIR; stat -c \"%a %u\" $XDG_RUNTIME_DIR'", "mounts:1\n", "mountinfo:1\n", "\n1\n700 1000\n")
 	// As for what somebody mounts himself.
 	b.has("mkdir -p '/tmp/a b' && mount -t tmpfs none '/tmp/a b' && tail -n 1 /proc/mounts && tail -n 1 /proc/1/mounts && umount '/tmp/a b' && grep -c 'a.040b' /proc/mounts", "none /tmp/a\\040b tmpfs rw,relatime 0 0\nnone /tmp/a\\040b tmpfs rw,relatime 0 0\n0\n")

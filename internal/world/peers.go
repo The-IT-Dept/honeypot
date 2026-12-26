@@ -83,7 +83,7 @@ func Aliases(m *identity.Machine) map[string]netip.Addr {
 	p := Peers(m.Front())
 	_, nfs := StorageNet(m.Front())
 	return map[string]netip.Addr{"git": p[Git].IP, "gitlab": p[Git].IP, "registry": p[Git].IP, "mlflow": p[Head].IP, "s3": p[Storage].IP, "minio": p[Storage].IP,
-		"grafana": p[Monitor].IP, "prometheus": p[Monitor].IP, "proxy": p[Bastion].IP, p[Storage].Name + "-stor": nfs}
+		"grafana": p[Monitor].IP, "prometheus": p[Monitor].IP, "proxy": p[Bastion].IP, "ntp": p[Head].IP, p[Storage].Name + "-stor": nfs}
 }
 
 // Neighbour is the machine at an address of the site, or nil: one of the neighbours of the first machine, or that
@@ -152,7 +152,7 @@ func rolePorts(m *identity.Machine) Ports {
 	case "monitor":
 		tcp = map[uint16]string{3000: "grafana", 9090: "prometheus", 9093: "alertmanager"}
 	case "head":
-		return Ports{map[uint16]string{53: "dns", 5000: "mlflow", 5432: "postgres", 6817: "slurmctld", 6819: "slurmdbd"}, map[uint16]string{53: "dns"}}
+		return Ports{map[uint16]string{53: "dns", 5000: "mlflow", 5432: "postgres", 6817: "slurmctld", 6819: "slurmdbd"}, map[uint16]string{53: "dns", 123: "ntp"}}
 	case "storage":
 		tcp = map[uint16]string{873: "rsync", 2049: "nfs", 9000: "minio", 9001: "minio"}
 	case "git":
@@ -176,6 +176,8 @@ func spared(role, unit string) bool {
 		return true
 	case "rpcbind":
 		return role != "storage"
+	case "systemd-timesyncd": // ntpsec takes its place
+		return role == "head"
 	case "containerd", "kubelet", "munge":
 		return role != "head"
 	}
@@ -222,7 +224,7 @@ func training8(m *identity.Machine, q Queued) (l []shell.Process) {
 
 // ofGPUs reports whether a package, a program or a file is only on machines with GPUs.
 func ofGPUs(name string) bool {
-	return slices.ContainsFunc([]string{"nvidia", "dgx", "cuda", "datacenter-gpu", "dcgm", "gdrcopy", "nvlsm", "doca", "infiniband", "rdma", "rshim", "docker", "mosquitto", "nvsm", "nccl", "nvtop", "mlnx", "opensm", "nvcc", "nvswitch", "mlx5", "nvme-of"}, //nolint:misspell // the broker
+	return slices.ContainsFunc([]string{"nvidia", "dgx", "cuda", "datacenter-gpu", "dcgm", "gdrcopy", "nvlsm", "doca", "infiniband", "rdma", "rshim", "docker", "mosquitto", "nvsm", "fabricmanager", "nccl", "nvtop", "mlnx", "opensm", "nvcc", "nvswitch", "mlx5", "nvme-of"}, //nolint:misspell // the broker
 		func(s string) bool { return strings.Contains(name, s) })
 }
 
@@ -427,11 +429,12 @@ func (b *builder) server() {
 	t.File("/etc/fstab", 0o644, at, fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\n", FSUUID(m, "root"), EFIID(m))+
 		pick(m.Role == "storage", "UUID="+FSUUID(m, "raid")+" /export         xfs     noatime,nofail  0       2\n", ""))
 	if m.Role == "head" {
+		t.Drop("/etc/systemd/timesyncd.conf")
 		b.control()
 	}
 	n := NICs(m)
 	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      emit-lldp: true\n      addresses: [%s]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n",
-		n[0].Name, n[0].Addr, m.Gateway, m.Domain, pick(m.Role == "head", m.Gateway, Peers(m)[Head].IP), n[2].Name, n[2].Addr))
+		n[0].Name, n[0].Addr, m.Gateway, m.Domain, Peers(m)[Head].IP, n[2].Name, n[2].Addr))
 	history := func(home string, id int, l ...string) {
 		t.Add(home+"/.bash_history", &vfs.Node{Mode: 0o600, UID: id, GID: id, MTime: b.atWork(m.Boot, 3600+m.Own().Int("history", 9000)), Data: []byte(habit(m, home, l...))})
 	}

@@ -340,8 +340,8 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 	if prog == "sshd" {
 		add(v.In, 0, unit, prog, v.PID, "Accepted %s for %s from %s ssh2%s", pick(v.Method == "keyboard-interactive", "keyboard-interactive/pam", v.Method), v.User, from, pick(v.Key == "", "", ": "+v.Key))
 	}
-	add(v.In, 1903, unit, prog, v.PID, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=0)", pam, v.User, v.UID, pick(prog == "login", "LOGIN", v.User))
-	add(v.In, 9127, "systemd-logind", "systemd-logind", logind, "New session %d of user %s.", v.ID, v.User)
+	add(v.In, 211, unit, prog, v.PID, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=0)", pam, v.User, v.UID, pick(prog == "login", "LOGIN", v.User))
+	add(v.In, 934, "systemd-logind", "systemd-logind", logind, "New session %d of user %s.", v.ID, v.User)
 	if prog == "login" {
 		add(v.In, 21044, unit, prog, v.PID, "%s on '%s'%s", pick(v.User == "root", "ROOT LOGIN ", "LOGIN"), v.TTY, pick(v.From == "", "", " from '"+v.From+"'"))
 	}

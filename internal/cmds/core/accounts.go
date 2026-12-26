@@ -110,6 +110,27 @@ func account(p *shell.Proc, action, user, password string, data map[string]any) 
 	tag(p, "persistence")
 	note(p, event.Event{Kind: PersistAccount, User: user, Password: password, Data: d})
 	settle(p, action, user, password, data)
+	switch from := "none"; {
+	case action == "useradd":
+		if p.TTY != "" && p.TTY != "?" {
+			from = "/dev/" + p.TTY
+		}
+		if _, n, ok := groupName(p, user); ok && n == data["gid"] {
+			inLog(p, "new group: name=%s, GID=%v", user, data["gid"])
+		}
+		inLog(p, "new user: name=%s, UID=%v, GID=%v, home=%v, shell=%v, from=%s", user, data["uid"], data["gid"], data["home"], data["shell"], from)
+	case action == "userdel":
+		inLog(p, "delete user '%s'", user)
+	case data["changed"] == true:
+		inLog(p, "pam_unix(%s:chauthtok): password changed for %s", action, user)
+	}
+}
+
+// inLog has auth.log and the journal say something of the program that runs.
+func inLog(p *shell.Proc, f string, a ...any) {
+	if container.Of(p.Deps) == nil { // where nobody logs
+		container.Note(p.Deps, p.FS.Overlay(), world.LogLine{At: p.Now(), Unit: "session", Prog: base(p), PID: p.PID, Text: fmt.Sprintf(f, a...), Mute: base(p) == "sudo"})
+	}
 }
 
 // ask prompts for a password with echo off.
@@ -1451,25 +1472,17 @@ loop:
 
 // elevated has the logs tell that somebody goes on as u by sudo or su, and what it returns that this is over.
 func elevated(p *shell.Proc, u shell.User, by, cmd string) (over func()) {
-	if container.Of(p.Deps) != nil {
-		return func() {} // nothing logs in there
-	}
-	line := func(prog, f string, a ...any) world.LogLine {
-		return world.LogLine{At: p.Now(), Unit: "session", Prog: prog, PID: p.PID, Text: fmt.Sprintf(f, a...), Mute: prog == "sudo"}
-	}
-	first := line("su", "(to %s) %s on %s", u.Name, p.User.Name, or(p.TTY, "none"))
 	if by == "sudo" {
 		tty := ""
 		if p.TTY != "" && p.TTY != "?" {
 			tty = "TTY=" + p.TTY + " ; "
 		}
-		first = line("sudo", "%8s : %sPWD=%s ; USER=%s ; COMMAND=%s", p.User.Name, tty, p.Dir, u.Name, cmd)
+		inLog(p, "%8s : %sPWD=%s ; USER=%s ; COMMAND=%s", p.User.Name, tty, p.Dir, u.Name, cmd)
+	} else {
+		inLog(p, "(to %s) %s on %s", u.Name, p.User.Name, or(p.TTY, "none"))
 	}
-	prog := strings.TrimSuffix(by, "-l")
-	container.Note(p.Deps, p.FS.Overlay(), first, line(prog, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=%d)", by, u.Name, u.UID, p.User.Name, p.User.UID))
-	return func() {
-		container.Note(p.Deps, p.FS.Overlay(), line(prog, "pam_unix(%s:session): session closed for user %s", by, u.Name))
-	}
+	inLog(p, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=%d)", by, u.Name, u.UID, p.User.Name, p.User.UID)
+	return func() { inLog(p, "pam_unix(%s:session): session closed for user %s", by, u.Name) }
 }
 
 // member lists a user's groups, the primary one first and the rest in the order of /etc/group.

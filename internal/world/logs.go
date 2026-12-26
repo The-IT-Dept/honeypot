@@ -150,7 +150,7 @@ func SessionAt(m *identity.Machine, t time.Time) int {
 
 // Auth reports whether rsyslog keeps the line in auth.log rather than in syslog.
 func Auth(l LogLine) bool {
-	return l.Unit == "ssh" || l.Unit == "systemd-logind" || l.Prog == "login" || l.Prog == "sudo" || l.Prog == "su" || strings.HasPrefix(l.Text, "pam_unix")
+	return l.Unit == "ssh" || l.Unit == "systemd-logind" || slices.Contains([]string{"login", "sudo", "su", "useradd", "userdel"}, l.Prog) || strings.HasPrefix(l.Text, "pam_unix")
 }
 
 // routines are what routine has made of the last hours that were asked for: every login reads the journal of its day.
@@ -195,7 +195,7 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 		}
 		switch t.Minute() {
 		case 15:
-			add(at, "cron", "CRON", p+4, "(root) CMD (cd / && run-parts --report /etc/cron.hourly)")
+			add(at.Add(2*time.Millisecond), "cron", "CRON", p+pick(m.Serves(), 1, 4), "(root) CMD (cd / && run-parts --report /etc/cron.hourly)")
 		case 10, 40:
 			s := t.Add(jit(t, "sa", 20))
 			add(s, "init", "systemd", 1, "Starting sysstat-collect.service - system activity accounting tool...")
@@ -220,7 +220,10 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 		}
 		if t.Minute() == 0 && t.Hour()%6 == 0 {
 			add(t.Add(time.Second+jit(t, "rotate", 6)), "init", "systemd", 1, "logrotate.service: Deactivated successfully.")
-			add(t.Add(jit(t, "ntp", 1800)), "systemd-timesyncd", "systemd-timesyncd", pids["systemd-timesyncd"], "Contacted time server %s:123 (ntp.%s).", Peers(m)[7].IP, m.Domain)
+			if m.Role == "head" {
+				continue // the others ask it
+			}
+			add(t.Add(jit(t, "ntp", 1800)), "systemd-timesyncd", "systemd-timesyncd", pids["systemd-timesyncd"], "Contacted time server %s:123 (ntp.%s).", Peers(m)[Head].IP, m.Domain)
 		}
 	}
 	routines.Lock()
