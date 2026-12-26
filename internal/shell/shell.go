@@ -214,6 +214,7 @@ type Procs struct {
 	mu          sync.Mutex
 	next        int
 	clock       int // where the machine's own forks had taken the numbers when the last one was given
+	born        int // how many the machine had when the table was made
 	base, extra int // how many of list are the machine's own, and how many nothing here runs
 	list        []Process
 	running     map[int]*process
@@ -222,11 +223,15 @@ type Procs struct {
 	stood       map[int]Process // the machine's own whose places are taken by what runs here: process 1, and services
 	grips       map[gripper]grips
 	plays       map[int]*Play // the programs that are acted out, by number
+	others      []int32       // the numbers of the machine's own, in place of list: see rest
 }
 
 // NewProcs returns a table holding list.
 func NewProcs(list []Process) *Procs {
-	ps := &Procs{list: list, base: len(list), next: 1000, running: map[int]*process{}}
+	if cap(list) > len(list)+16 { // it stays
+		list = slices.Clone(list)
+	}
+	ps := &Procs{list: list, born: len(list), base: len(list), next: 1000, running: map[int]*process{}}
 	for _, x := range list {
 		ps.next = max(ps.next, x.PID+1)
 	}

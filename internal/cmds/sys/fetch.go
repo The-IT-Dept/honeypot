@@ -371,7 +371,7 @@ func (a reply) more(ctx context.Context, p *shell.Proc) bool {
 
 // save writes a download where the client was told to.
 func save(p *shell.Proc, file string, b []byte) error {
-	err := p.FS.WriteFile(p.Path(file), b, 0o644)
+	err := p.FS.GiveFile(p.Path(file), b, 0o644)
 	if at, e := p.FS.Resolve(p.Path(file)); e == nil {
 		p.FS.Overlay().Recorded(at) // with the download, or it is ours
 	}

@@ -64,5 +64,7 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.papers()
 	b.asks()
 	b.dates()
-	return b.t.Freeze()
+	t := b.t.Freeze()
+	b.t = nil // what is made when read has b, and may outlive the tree: see vfs.Homes.Lie
+	return t
 }

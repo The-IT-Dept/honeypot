@@ -43,6 +43,9 @@ type Device struct {
 func (v *Device) Deps(d svc.Deps) svc.Deps {
 	v.once.Do(func() {
 		v.homes = vfs.NewHomes(v.Tree, 256)
+		if d.Homes != nil {
+			v.homes.Within(d.Homes)
+		}
 		svc.Remember(d.Memory, v.Kind, v.homes)
 		v.applets = v.programs()
 		maps.Copy(v.applets, v.Commands)

@@ -222,7 +222,7 @@ func TestOwnListsOnlyTheAttackersFiles(t *testing.T) {
 func TestSizesAreMadeWhenAskedFor(t *testing.T) {
 	made, slow, waits := 0, true, 0
 	tr := NewTree(time.Unix(0, 0))
-	tr.Add("/keys/one", &Node{Mode: 0o600, Size: Measured, Slow: func() bool { return slow }, Gen: func(time.Time) []byte { made++; slow = false; return []byte("a key\n") }})
+	tr.Add("/keys/one", &Node{Mode: 0o600, Size: Measured, More: &More{Slow: func() bool { return slow }}, Gen: func(time.Time) []byte { made++; slow = false; return []byte("a key\n") }})
 	tr.Gen("/keys/log", 0o644, time.Unix(0, 0), func(time.Time) []byte { made++; return []byte("a line\n") })
 	f := NewOverlay(tr.Freeze(), DefaultLimits).As(0, 0)
 	f.Idle = func() func() { waits++; return func() { waits += 10 } }

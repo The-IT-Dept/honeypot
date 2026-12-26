@@ -27,9 +27,10 @@ func Restart(d svc.Deps, src netip.Addr, down, boot time.Time, lost ...string) {
 	o.Restart(down, boot, lost...)
 	o.SetState(bootKey, []byte("true"))
 	if v != nil {
-		v.meet()
-		for _, x := range v.procs.List() {
-			v.procs.Kill(x.PID)
+		if ps := v.known(); ps != nil {
+			for _, x := range ps.List() {
+				ps.Kill(x.PID)
+			}
 		}
 	}
 }

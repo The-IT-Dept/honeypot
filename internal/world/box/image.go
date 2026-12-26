@@ -441,35 +441,48 @@ var layers = struct {
 	sync.Mutex
 	files map[string][]vfs.Info
 	order []string
-}{files: map[string][]vfs.Info{}}
+	bytes map[string]int64 // what each takes
+	all   int64
+}{files: map[string][]vfs.Info{}, bytes: map[string]int64{}}
 
 const (
 	maxLayers     = 48 // over all sources
 	maxLayerFiles = 2000
 	maxLayerBytes = 8 << 20
+	layerCost     = 300 // of a file, besides its name and content
 )
 
 // Keep makes an image of what was changed in the container.
 func (b *Box) Keep(id string) {
 	var l []vfs.Info
-	left := maxLayerBytes
+	left, took := maxLayerBytes, int64(0)
 	b.mu.Lock() // commands go on inside, and Sync may be sharing what they write
 	for _, i := range b.FS().Overlay().Own() {
 		if left -= len(i.Data); left < 0 || len(l) == maxLayerFiles {
 			break
 		}
-		if !kernel(i.Path) && b.pairs[i.Path] == "" {
+		if !kernel(i.Path) && !b.shares(i.Path) {
 			l = append(l, i)
+			took += layerCost + int64(len(i.Path)+len(i.Data)+len(i.Tail()))
 		}
 	}
 	b.mu.Unlock()
 	layers.Lock()
 	defer layers.Unlock()
-	if len(layers.order) >= maxLayers {
-		delete(layers.files, layers.order[0])
+	if _, ok := layers.files[id]; ok {
+		layers.order = slices.DeleteFunc(layers.order, func(x string) bool { return x == id })
+		layers.all -= layers.bytes[id]
+	}
+	for n := len(layers.order); n > 0 && (n >= maxLayers || layers.all+took > maxHeld()/4); n-- {
+		old := layers.order[0]
+		layers.all -= layers.bytes[old]
+		delete(layers.files, old)
+		delete(layers.bytes, old)
 		layers.order = layers.order[1:]
 	}
 	layers.files[id], layers.order = l, append(layers.order, id)
+	layers.bytes[id] = took
+	layers.all += took
 }
 
 // lay puts the files of the container's image in it.

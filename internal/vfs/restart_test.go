@@ -11,7 +11,7 @@ func TestRestart(t *testing.T) {
 	b.File("/etc/x", 0o644, was, "x")
 	b.File("/run/x.pid", 0o644, was, "1")
 	b.File("/tmp/.X11", 0o644, was, "")
-	b.Add("/proc/uptime", &Node{Mode: 0o444, MTime: was, Gen: func(time.Time) []byte { return []byte("long") }, Again: func(_, boot, _ time.Time) []byte { return []byte(boot.Format("15:04")) }})
+	b.Add("/proc/uptime", &Node{Mode: 0o444, MTime: was, Gen: func(time.Time) []byte { return []byte("long") }, More: &More{Again: func(_, boot, _ time.Time) []byte { return []byte(boot.Format("15:04")) }}})
 	b.Freeze()
 	h := NewHomes(b, 4)
 	k := shelf{}

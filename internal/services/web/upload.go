@@ -168,7 +168,7 @@ var url64 = base64.URLEncoding.WithPadding(base64.NoPadding)
 func (q *req) put(p string, data []byte) bool {
 	q.webroot()
 	fs := q.fs(33)
-	return strings.HasPrefix(p, "/") && fs.MkdirAll(path.Dir(p), 0o755) == nil && fs.WriteFile(p, data, 0o644) == nil
+	return strings.HasPrefix(p, "/") && fs.MkdirAll(path.Dir(p), 0o755) == nil && fs.GiveFile(p, data, 0o644) == nil
 }
 
 const (

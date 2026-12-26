@@ -430,7 +430,7 @@ func (b *builder) logs() {
 	text := func(from, to time.Time, auth bool) []byte { return logText(m, from, to, auth) }
 	for name, auth := range map[string]bool{"/var/log/syslog": false, "/var/log/auth.log": true} {
 		adm := func(p string, gen func(now time.Time) []byte, wrote func(now time.Time) time.Time) {
-			t.Add(p, &vfs.Node{Mode: 0o640, UID: 102, GID: 4, MTime: m.Boot, Gen: gen, Wrote: wrote, Size: vfs.Measured})
+			t.Add(p, &vfs.Node{Mode: 0o640, UID: 102, GID: 4, MTime: m.Boot, Gen: gen, More: &vfs.More{Wrote: wrote}, Size: vfs.Measured})
 		}
 		adm(name, func(now time.Time) []byte { return text(midnight(now), now, auth) }, func(now time.Time) time.Time {
 			l := Journal(m, now.Add(-6*time.Minute), now)

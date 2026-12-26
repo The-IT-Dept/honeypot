@@ -70,8 +70,8 @@ func New(o Options) *Shell {
 		sys.TTY = or(o.Line, "pts/0") // before arrive, whose jobs may look at it at once
 	}
 	made := false
-	sys.visit, made = visit(o.Deps, HomeKey(src), sys, o.Processes)
-	sys.Procs = sys.visit.procs
+	sys.visit, made = visit(o.Deps, HomeKey(src))
+	sys.Procs = sys.visit.table(sys, o.Processes)
 	if o.Processes == nil {
 		sys.arrive(made)
 		sys.resume(made)

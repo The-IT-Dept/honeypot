@@ -6,6 +6,8 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,6 +36,11 @@ type Visitors struct {
 
 	hooks  []func()
 	saving sync.Mutex
+
+	writing sync.Mutex   // held by Write
+	z       *gzip.Writer // which that uses again
+	part    string       // the file that it has begun, and that Save has, under mu
+	fresh   string
 }
 
 // A small file takes a block of the disk and one of the files it has room for, of which a small disk runs out first.
@@ -74,27 +81,149 @@ func (v *Visitors) Flush() {
 
 // Load implements svc.Memory.
 func (v *Visitors) Load(kind, source string) []byte {
+	r := v.Read(kind, source)
+	if r == nil {
+		return nil
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	if err != nil { // cut short by a crash, or not ours
+		return nil
+	}
+	return b
+}
+
+var errTooMuch = errors.New("more than is kept of one source")
+
+// Read implements svc.Files.
+func (v *Visitors) Read(kind, source string) io.ReadCloser {
 	p := v.path(kind, source)
 	f, err := os.Open(p) //nolint:gosec // the name is a hash
 	if err != nil {
 		return nil
 	}
-	defer func() { _ = f.Close() }()
-	if i, err := f.Stat(); err != nil || !i.Mode().IsRegular() || time.Since(i.ModTime()) > cmp.Or(v.Age, 60*24*time.Hour) {
-		return nil
+	if i, err := f.Stat(); err == nil && i.Mode().IsRegular() && time.Since(i.ModTime()) <= cmp.Or(v.Age, 60*24*time.Hour) {
+		if z, err := gzip.NewReader(f); err == nil {
+			return &reader{v: v, p: p, f: f, z: z, sum: sha256.New()}
+		}
 	}
-	z, err := gzip.NewReader(f)
+	_ = f.Close()
+	return nil
+}
+
+type reader struct {
+	v   *Visitors
+	p   string
+	f   *os.File
+	z   *gzip.Reader
+	sum hash.Hash
+	n   int64
+}
+
+func (r *reader) Read(b []byte) (int, error) {
+	n, err := r.z.Read(b)
+	_, _ = r.sum.Write(b[:n])
+	if r.n += int64(n); r.n > maxState {
+		return n, errTooMuch
+	}
+	if errors.Is(err, io.EOF) {
+		r.v.mu.Lock()
+		r.v.remember(r.p, [32]byte(r.sum.Sum(nil)))
+		r.v.mu.Unlock()
+	}
+	return n, err
+}
+
+func (r *reader) Close() error { return r.f.Close() }
+
+// limited fails when more than n bytes are written to it.
+type limited struct {
+	w io.Writer
+	n int64
+}
+
+func (l *limited) Write(b []byte) (int, error) {
+	if l.n -= int64(len(b)); l.n < 0 {
+		return 0, errTooMuch
+	}
+	return l.w.Write(b)
+}
+
+// Write implements svc.Files. What put writes goes to the disk as it comes: first it is only counted and compared, for
+// most of what is saved has not changed.
+func (v *Visitors) Write(kind, source string, put func(io.Writer) error) (kept bool) {
+	v.writing.Lock() // one at a time: each takes what a compressor needs
+	defer v.writing.Unlock()
+	h := sha256.New()
+	if put(&limited{h, maxState}) != nil {
+		return false
+	}
+	p, sum := v.path(kind, source), [32]byte(h.Sum(nil))
+	v.mu.Lock()
+	same, ready := v.had[p] == sum, v.start()
+	if v.part = p + ".part"; same {
+		_, err := os.Lstat(p)
+		same = err == nil
+	}
+	v.mu.Unlock()
+	if same || !ready {
+		return same
+	}
+	if free, err := quarantine.Free(v.Dir); err == nil && free < quarantine.MinFree {
+		return false
+	}
+	f, err := os.OpenFile(p+".part", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) //nolint:gosec // the name is a hash
 	if err != nil {
-		return nil
+		return false
 	}
-	b, err := io.ReadAll(io.LimitReader(z, maxState+1))
-	if err != nil || len(b) > maxState { // cut short by a crash, or not ours
-		return nil
+	defer func() {
+		if !kept {
+			_ = os.Remove(p + ".part")
+		}
+	}()
+	if v.z == nil {
+		v.z, _ = gzip.NewWriterLevel(f, gzip.BestSpeed)
+	} else {
+		v.z.Reset(f)
+	}
+	err = errors.Join(put(&limited{v.z, maxState}), v.z.Close())
+	if v.z.Reset(io.Discard); err != nil {
+		_ = f.Close()
+		return false
+	}
+	i, err := f.Stat()
+	if errors.Join(err, f.Close()) != nil {
+		return false
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.remember(p, sha256.Sum256(b))
-	return b
+	return v.place(p+".part", p, i.Size(), sum)
+}
+
+// place makes room for a file of size bytes and has it take the place of what p held. The caller holds mu.
+func (v *Visitors) place(from, p string, size int64, sum [32]byte) bool {
+	size = onDisk(size)
+	quota := cmp.Or(v.Quota, 512<<20)
+	was := func() (int64, int) {
+		if i, err := os.Lstat(p); err == nil {
+			return onDisk(i.Size()), 1
+		}
+		return 0, 0
+	}
+	old, there := was()
+	if v.used+size-old > quota || v.files+1-there > cmp.Or(v.Files, maxKept) {
+		if v.prune(size); v.used+size > quota {
+			return false
+		}
+		old, there = was()
+	}
+	if os.Rename(from, p) != nil {
+		return false
+	}
+	v.used += size - old
+	v.files += 1 - there
+	v.remember(p, sum)
+	return true
 }
 
 // remember notes what a file holds. The caller holds mu.
@@ -127,30 +256,13 @@ func (v *Visitors) Save(kind, source string, b []byte) {
 	if !v.start() {
 		return
 	}
-	size, quota := onDisk(int64(z.Len())), cmp.Or(v.Quota, 512<<20)
-	was := func() (int64, int) {
-		if i, err := os.Lstat(p); err == nil {
-			return onDisk(i.Size()), 1
-		}
-		return 0, 0
-	}
-	old, there := was()
-	if v.used+size-old > quota || v.files+1-there > cmp.Or(v.Files, maxKept) {
-		if v.prune(size); v.used+size > quota {
-			return
-		}
-		old, there = was()
-	}
 	if free, err := quarantine.Free(v.Dir); err == nil && free < quarantine.MinFree {
 		return
 	}
-	if os.WriteFile(p+".new", z.Bytes(), 0o600) != nil || os.Rename(p+".new", p) != nil {
+	v.fresh = p + ".new"
+	if os.WriteFile(p+".new", z.Bytes(), 0o600) != nil || !v.place(p+".new", p, int64(z.Len()), sum) {
 		_ = os.Remove(p + ".new")
-		return
 	}
-	v.used += size - old
-	v.files += 1 - there
-	v.remember(p, sum)
 }
 
 // Forget removes the files that are too old.
@@ -195,7 +307,10 @@ func (v *Visitors) prune(need int64) {
 		if err != nil || !i.Mode().IsRegular() {
 			continue
 		}
-		if strings.HasSuffix(p, ".new") || aged && time.Since(i.ModTime()) > cmp.Or(v.Age, 60*24*time.Hour) {
+		if p == v.part || p == v.fresh {
+			continue
+		}
+		if strings.HasSuffix(p, ".new") || strings.HasSuffix(p, ".part") || aged && time.Since(i.ModTime()) > cmp.Or(v.Age, 60*24*time.Hour) {
 			_ = os.Remove(p)
 			continue
 		}

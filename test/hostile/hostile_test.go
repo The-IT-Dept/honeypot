@@ -327,7 +327,7 @@ type result struct {
 
 func TestHostile(t *testing.T) {
 	a := setup(t)
-	for _, x := range slices.Concat(attacks(), bombs(), thieves(), devices()) {
+	for _, x := range slices.Concat(attacks(), bombs(), thieves(), devices(), machines()) {
 		t.Run(x.name, func(t *testing.T) { a.t = t; a.measure(t, x) })
 	}
 }
@@ -364,7 +364,7 @@ func (a *arena) measure(t *testing.T, x attack) {
 	var good []probe
 	var times []time.Duration
 	for i := 0; ctx.Err() == nil && i < 50; i++ {
-		time.Sleep(700 * time.Millisecond)
+		time.Sleep(max(700*time.Millisecond, take/50)) // spread over all of it
 		from, mark := a.other[i], fmt.Sprintf("probe-%d-%d", i, time.Now().UnixNano())
 		pctx, end := context.WithTimeout(context.Background(), 30*time.Second)
 		start := time.Now()

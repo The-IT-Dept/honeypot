@@ -71,7 +71,7 @@ func (b *builder) dates() {
 	nodes := map[string]*vfs.Node{}
 	b.t.Each(func(p string, x *vfs.Node) {
 		nodes[p] = x
-		if !x.MTime.Equal(at) || x.Wrote != nil || p == "/" {
+		if !x.MTime.Equal(at) || x.Grows() || p == "/" {
 			return
 		}
 		if x.Mode.IsDir() {
@@ -84,9 +84,9 @@ func (b *builder) dates() {
 	newest := map[string]time.Time{}
 	b.t.Each(func(p string, x *vfs.Node) {
 		if x.MTime.Before(at) && x.BTime.IsZero() && vfs.Mount(p) == "/" { // unpacked with the date that its package has for it
-			x.BTime = at.Add(time.Duration(n(p, 1500))*time.Second + part(p))
+			x.BTime = vfs.StampOf(at.Add(time.Duration(n(p, 1500))*time.Second + part(p)))
 			x.CTime = x.BTime
-		} else if vfs.Mount(p) == "/" && x.Wrote == nil && x.MTime.Nanosecond() == 0 && !strings.Contains(p, "/pretrain/") { // only a package has whole seconds, and git has it in writing
+		} else if vfs.Mount(p) == "/" && !x.Grows() && x.MTime.Nanosecond() == 0 && !strings.Contains(p, "/pretrain/") { // only a package has whole seconds, and git has it in writing
 			x.MTime = x.MTime.Add(part(p))
 		}
 		if d := path.Dir(p); !x.Mode.IsDir() && x.MTime.After(newest[d]) && x.MTime.Before(m.First) {
@@ -95,7 +95,7 @@ func (b *builder) dates() {
 	})
 	for _, p := range dirs {
 		if path.Dir(p) == "/" || path.Dir(p) == "/etc" {
-			nodes[p].BTime = at.Add(time.Duration(n(p, 1500))*time.Second + part(p))
+			nodes[p].BTime = vfs.StampOf(at.Add(time.Duration(n(p, 1500))*time.Second + part(p)))
 		}
 		if nodes[p].MTime = newest[p]; !nodes[p].MTime.After(at) {
 			nodes[p].MTime = at.Add(time.Duration(n(p, 1500))*time.Second + part(p))

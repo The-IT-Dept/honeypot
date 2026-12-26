@@ -1,6 +1,8 @@
 package vfs
 
 import (
+	"bytes"
+	"io"
 	"io/fs"
 	"slices"
 	"testing"
@@ -110,8 +112,8 @@ func FuzzRestore(f *testing.F) {
 	f.Add(d["a"])
 	f.Add([]byte(`[{"Path":"L3RtcC9hL2I=","Mode":420,"Data":"eA=="},{"Path":"L3RtcC9h","Mode":2147484159,"Size":-5,"Rest":200},{"Path":"Lw==","Gone":true}]`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		o := NewOverlay(h.base, Limits{Bytes: 1 << 20, Nodes: 100, Disk: 1 << 30})
-		o.restore(b)
+		o := NewOverlay(h.Base(), Limits{Bytes: 1 << 20, Nodes: 100, Disk: 1 << 30})
+		o.fill(bytes.NewReader(b))
 		if o.Bytes() > 1<<20 || len(o.files) > 100 {
 			t.Error("more than the limits allow")
 		}
@@ -126,7 +128,7 @@ func FuzzRestore(f *testing.F) {
 			_, _ = s.ReadFile(i.Path)
 			_ = s.RemoveAll(i.Path)
 		}
-		if again := o.export(); again == nil && len(o.files) > 0 {
+		if s, _ := o.snapshot(); s.write(io.Discard) != nil {
 			t.Error("it cannot be saved again")
 		}
 	})

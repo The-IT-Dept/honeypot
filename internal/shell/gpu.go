@@ -78,7 +78,8 @@ func (ps *Procs) Holders() (out []Held) {
 	return out
 }
 
-// ProcsOf is the process table of a source that has been here, or nil. It is for who only wants to look.
+// ProcsOf is the process table of a source that has been here, or nil if nothing in it is other than when it came. It is
+// for who only wants to look.
 func ProcsOf(homes *vfs.Homes, source string) *Procs {
 	visitors.Lock()
 	v := visitors.m[visitorKey{weak.Make(homes), source}]
@@ -86,6 +87,8 @@ func ProcsOf(homes *vfs.Homes, source string) *Procs {
 	if v == nil {
 		return nil
 	}
-	v.meet() // which somebody else may still be at
-	return v.procs
+	if ps := v.known(); ps != nil && len(ps.others) == 0 {
+		return ps
+	}
+	return nil
 }

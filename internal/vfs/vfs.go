@@ -28,29 +28,37 @@ var DefaultLimits = Limits{Bytes: 32 << 20, Nodes: 1 << 16, Disk: 1 << 40}
 
 // Overlay is one attacker's private changes over a base tree. It is safe for concurrent sessions.
 type Overlay struct {
-	base  *Tree
-	homes *Homes // that count what it holds, if any
-	key   string // and its name there
-	mark  uint64 // of the source, for the content that is made for it
-	mu    sync.RWMutex
-	lim   Limits
-	files map[string]*inode              // nil: deleted
-	kids  map[string]map[string]struct{} // names the overlay itself has an entry for, by directory
-	bytes int64
-	disk  uint64 // the last inode number given out on the disk, and in memory
-	mem   uint64
-	used  atomic.Int64              // when it was last looked at, in Unix nanoseconds
-	saved atomic.Int64              // used, when it was last written to the state directory
-	away  atomic.Bool               // it was emptied to make room, and is to be read back
-	fresh map[any]map[*inode]*entry // by who wrote them
-	told  map[uint64]struct{}       // lines that News has returned
-	lost  []loss                    // for whoever holds the lock to hand over once it is free
-	by    any                       // who that is, whom to tell of what is lost, and whether it only adds to files
-	tell  func(Written)
-	grows bool
-	state map[string][]byte // see State
-	boot  time.Time         // when the machine was last started, if that was since the tree was built
-	down  time.Time         // and when it went down before that
+	tree   atomic.Pointer[Tree] // see base
+	from   *Homes               // that it is one of, if any
+	homes  *Homes               // and that count what it holds
+	key    string               // and its name there
+	mark   uint64               // of the source, for the content that is made for it
+	mu     sync.RWMutex
+	lim    Limits
+	files  map[string]*inode              // nil: deleted
+	kids   map[string]map[string]struct{} // names the overlay itself has an entry for, by directory
+	bytes  int64
+	held   atomic.Int64 // bytes, for whoever has not got the lock
+	disk   uint64       // the last inode number given out on the disk, and in memory
+	mem    uint64
+	used   atomic.Int64              // when it was last looked at, in Unix nanoseconds
+	woke   atomic.Int64              // when much was last brought back, the same
+	rev    atomic.Uint64             // goes up with every change
+	saved  atomic.Uint64             // rev, when it was last written to the state directory
+	put    sync.Mutex                // held while it is written
+	stored bool                      // something is there, under put or else mu
+	away   atomic.Bool               // its files are in the state directory only: see wake
+	light  bool                      // but its State is here
+	slept  bool                      // that has been so before
+	fresh  map[any]map[*inode]*entry // by who wrote them
+	told   map[uint64]struct{}       // lines that News has returned
+	lost   []loss                    // for whoever holds the lock to hand over once it is free
+	by     any                       // who that is, whom to tell of what is lost, and whether it only adds to files
+	tell   func(Written)
+	grows  bool
+	state  map[string][]byte // see State
+	boot   time.Time         // when the machine was last started, if that was since the tree was built
+	down   time.Time         // and when it went down before that
 
 	watch []string            // directories that other machines have too: see Moved
 	moved map[string]struct{} // what has changed in them
@@ -76,35 +84,90 @@ func NewOverlay(base *Tree, lim Limits) *Overlay {
 	if base.kids == nil {
 		panic("vfs: overlay over a tree that is not frozen")
 	}
-	o := &Overlay{base: base, lim: lim}
+	o := &Overlay{lim: lim}
+	o.tree.Store(base)
 	o.empty()
 	return o
+}
+
+// base is the tree that it lies over. Who is not at one of its files need not have that made: see Homes.Remake.
+func (o *Overlay) base() *Tree {
+	if t := o.tree.Load(); t != nil {
+		return t
+	}
+	t := o.from.Base()
+	o.tree.CompareAndSwap(nil, t)
+	return t
+}
+
+// last is the highest inode number in it.
+func (o *Overlay) last() uint64 {
+	if o.from != nil {
+		return o.from.last
+	}
+	return o.base().last
+}
+
+// read and write are the lock of an overlay, whose files are there from then on: use them for whatever is about those.
+func (o *Overlay) read() {
+	for {
+		o.mu.RLock()
+		if !o.away.Load() {
+			return
+		}
+		o.mu.RUnlock()
+		o.wake()
+	}
+}
+
+// know is read for what stays in memory as a rule when the files are put away.
+func (o *Overlay) know() {
+	o.mu.RLock()
+	for o.away.Load() && !o.light {
+		o.mu.RUnlock()
+		o.wake()
+		o.mu.RLock()
+	}
+}
+
+func (o *Overlay) write() { o.hold(); o.rev.Add(1) }
+
+// hold is write for what is not kept.
+func (o *Overlay) hold() {
+	o.mu.Lock()
+	for o.away.Load() {
+		o.mu.Unlock()
+		o.wake()
+		o.mu.Lock()
+	}
 }
 
 func (o *Overlay) empty() {
 	o.files, o.kids = map[string]*inode{}, map[string]map[string]struct{}{}
 	o.fresh, o.state, o.boot, o.down = nil, nil, time.Time{}, time.Time{}
-	o.disk, o.mem = max(o.disk, o.base.last+77), max(o.mem, 1000)
+	o.disk, o.mem = max(o.disk, o.last()+77), max(o.mem, 1000)
 	o.charge(-o.bytes)
 }
 
 func (o *Overlay) charge(n int64) {
 	o.bytes += n
+	o.held.Store(o.bytes)
 	if o.homes != nil {
 		o.homes.add(n)
 	}
 }
 
-// Bytes is how much memory the overlay holds.
-func (o *Overlay) Bytes() int64 { o.mu.RLock(); defer o.mu.RUnlock(); return o.bytes }
+// Bytes is how much memory the overlay holds. It does not wait for the lock, which one that is read back has for as long as
+// that takes: Homes looks at all of them while it keeps everybody else out.
+func (o *Overlay) Bytes() int64 { return o.held.Load() }
 
 // Own lists what this overlay holds itself: files the attacker made or changed, by path. Deleted ones are left out.
 func (o *Overlay) Own() []Info {
-	o.mu.RLock()
+	o.read()
 	defer o.mu.RUnlock()
 	out := make([]Info, 0, len(o.files))
 	for p, f := range o.files {
-		if f != nil && !f.quiet && !f.far && !f.n.derived {
+		if f != nil && !f.quiet && !f.far && !f.n.more().derived {
 			out = append(out, Info{Name: path.Base(p), Path: p, Node: f.n})
 		}
 	}
@@ -115,7 +178,7 @@ func (o *Overlay) Own() []Info {
 // Gone lists what was deleted of the files that came with the machine, by path, without what is under a directory that is
 // gone itself.
 func (o *Overlay) Gone() (out []string) {
-	o.mu.RLock()
+	o.read()
 	defer o.mu.RUnlock()
 	gone := func(p string) bool { f, ok := o.files[p]; return ok && f == nil && o.Original(p) != nil }
 	for p := range o.files {
@@ -129,7 +192,7 @@ func (o *Overlay) Gone() (out []string) {
 
 // Used is how many more bytes of a mount's disk are in use than when the machine was as it came: for df.
 func (o *Overlay) Used(mount string) int64 {
-	o.mu.RLock()
+	o.read()
 	defer o.mu.RUnlock()
 	return o.taken(mount)
 }
@@ -145,7 +208,7 @@ func (o *Overlay) taken(mount string) int64 {
 			seen[f] = true
 			sum += Info{Path: p, Node: f.n}.Blocks()
 		}
-		if n := o.base.nodes[p]; n != nil {
+		if n := o.base().nodes[p]; n != nil {
 			sum -= Info{Path: p, Node: n}.Blocks()
 		}
 	}
@@ -159,15 +222,15 @@ func (o *Overlay) get(p string) *Node {
 		}
 		return o.now(p, f.n)
 	}
-	return o.now(p, o.base.nodes[p])
+	return o.now(p, o.base().nodes[p])
 }
 
 // Original is what the machine came with at a clean path, whatever has been done to it since, or nil. It takes no
 // lock, so a Live may call it.
-func (o *Overlay) Original(p string) *Node { return o.base.nodes[p] }
+func (o *Overlay) Original(p string) *Node { return o.base().nodes[p] }
 
 // OriginalNames lists the names in a directory of the machine as it came. The caller must not change the slice.
-func (o *Overlay) OriginalNames(dir string) []string { return o.base.kids[dir] }
+func (o *Overlay) OriginalNames(dir string) []string { return o.base().kids[dir] }
 
 // note gives p an entry: f, or nil for a file that is deleted.
 func (o *Overlay) note(p string, f *inode) {
@@ -193,9 +256,9 @@ func (o *Overlay) own(p string) *inode {
 	if f := o.files[p]; f != nil {
 		return f
 	}
-	n := o.base.nodes[p]
+	n := o.base().nodes[p]
 	f := &inode{n: n}
-	names := o.base.links[n]
+	names := o.base().links[n]
 	if names == nil {
 		names = []string{p}
 	}
@@ -209,7 +272,7 @@ func (o *Overlay) own(p string) *inode {
 }
 
 func content(n *Node) int64 {
-	return int64(len(n.Data)+len(n.Tail)+len(n.Target)) + n.Body.weight() + n.Weight
+	return int64(len(n.Data)+len(n.Tail())+len(n.Target)) + n.Body.weight() + n.more().Weight
 }
 
 // shared reports whether two slices are the same memory.
@@ -222,14 +285,14 @@ func (o *Overlay) replace(p string, n *Node) error {
 		held, files = f.held, 0
 	}
 	d := int64(0)
-	if old := o.get(p); content(n) != content(old) || n.Body != old.Body || !shared(n.Data, old.Data) || !shared(n.Tail, old.Tail) {
+	if old := o.get(p); content(n) != content(old) || n.Body != old.Body || !shared(n.Data, old.Data) || !shared(n.Tail(), old.Tail()) {
 		d = content(n) - held
 	}
 	if !o.room(files, d) {
 		return syscall.ENOSPC
 	}
 	f := o.own(p)
-	same := shared(n.Data, f.n.Data) && shared(n.Tail, f.n.Tail) && n.Size == f.n.Size && n.Body == f.n.Body
+	same := shared(n.Data, f.n.Data) && shared(n.Tail(), f.n.Tail()) && n.Size == f.n.Size && n.Body == f.n.Body
 	if !same {
 		o.lose(f, n)
 	}
@@ -256,7 +319,7 @@ func (o *Overlay) add(p string, n *Node, now time.Time) error {
 		last = &o.mem
 	}
 	*last++
-	n.Ino, n.BTime, n.CTime = *last, now, now
+	n.Ino, n.BTime, n.CTime = *last, StampOf(now), StampOf(now)
 	f := &inode{n: n, names: 1, held: content(n)}
 	o.note(p, f)
 	o.charge(content(n))
@@ -273,7 +336,7 @@ func (o *Overlay) touch(dir string, now time.Time) {
 	}
 	quiet := o.files[dir] == nil || o.files[dir].quiet
 	c := *n
-	c.MTime, c.CTime, c.ATime = now, now, n.Accessed()
+	c.MTime, c.CTime, c.ATime = now, StampOf(now), StampOf(n.Accessed())
 	f := o.own(dir)
 	f.n, f.quiet = &c, quiet
 }
@@ -285,10 +348,10 @@ func (o *Overlay) drop(p string) {
 			o.lose(f, nil)
 			o.charge(-f.held)
 		}
-	} else if n := o.base.nodes[p]; len(o.base.links[n]) > 1 { // the other names must know that there is one fewer
+	} else if n := o.base().nodes[p]; len(o.base().links[n]) > 1 { // the other names must know that there is one fewer
 		o.own(p).names--
 	}
-	if o.base.nodes[p] != nil {
+	if o.base().nodes[p] != nil {
 		o.note(p, nil)
 		return
 	}
@@ -306,14 +369,14 @@ func (o *Overlay) drop(p string) {
 // names lists the directory in order.
 func (o *Overlay) names(dir string) []string {
 	var out []string
-	for _, k := range o.base.kids[dir] {
+	for _, k := range o.base().kids[dir] {
 		if f, ok := o.files[path.Join(dir, k)]; !ok || f != nil {
 			out = append(out, k)
 		}
 	}
 	for k := range o.kids[dir] {
 		p := path.Join(dir, k)
-		if o.files[p] != nil && o.base.nodes[p] == nil {
+		if o.files[p] != nil && o.base().nodes[p] == nil {
 			out = append(out, k)
 		}
 	}
@@ -324,10 +387,10 @@ func (o *Overlay) names(dir string) []string {
 // dirSize is the size a directory shows, or 0 for the usual one.
 func (o *Overlay) dirSize(dir string) int64 {
 	if memory(Mount(dir)) {
-		n := len(o.base.kids[dir])
+		n := len(o.base().kids[dir])
 		for k := range o.kids[dir] {
 			p := path.Join(dir, k)
-			switch base := o.base.nodes[p] != nil; {
+			switch base := o.base().nodes[p] != nil; {
 			case base && o.files[p] == nil:
 				n--
 			case !base && o.files[p] != nil:
@@ -337,9 +400,9 @@ func (o *Overlay) dirSize(dir string) int64 {
 		return 40 + 20*int64(n)
 	}
 	if len(o.kids[dir]) > 100 {
-		return max(o.base.dirs[dir], diskDir(o.names(dir)))
+		return max(o.base().dirs[dir], diskDir(o.names(dir)))
 	}
-	return o.base.dirs[dir]
+	return o.base().dirs[dir]
 }
 
 // Live makes the part of /proc that is different for each session: /proc/self, and the processes that an attacker has
@@ -408,16 +471,28 @@ func perr(op, p string, err error) error {
 	return &fs.PathError{Op: op, Path: p, Err: err}
 }
 
+// back has the files be there again if they were put away, and others make room for them. The caller holds no lock.
+func (f *FS) back() {
+	if f.o.away.Load() {
+		f.o.wake()
+		if f.o.from != nil {
+			f.o.from.settle(f.o)
+		}
+	}
+}
+
 func (f *FS) rlock() func() {
 	f.o.used.Store(time.Now().UnixNano())
-	f.o.mu.RLock()
+	f.back()
+	f.o.read()
 	return f.o.mu.RUnlock
 }
 
 // lock is for a change. Unlocking lets the homes make room if the change put them over their limit.
 func (f *FS) lock() func() {
 	f.o.used.Store(time.Now().UnixNano())
-	f.o.mu.Lock()
+	f.back()
+	f.o.write()
 	f.o.by, f.o.tell, f.o.grows, f.o.quiet = f.By, f.OnLost, false, f.Quiet
 	return func() {
 		h, tell := f.o.homes, f.o.lostNow()
@@ -533,10 +608,12 @@ func (f *FS) measured(i Info) Info {
 	if i.Size == Measured && i.Gen != nil {
 		n, now := i.Node, f.now()
 		c := *n
-		c.length = sync.OnceValue(func() int64 { return int64(len(f.gen(n, now))) })
-		if c.Wrote != nil {
-			c.MTime = c.Wrote(now)
-		}
+		c.with(func(m *More) {
+			m.length = sync.OnceValue(func() int64 { return int64(len(f.gen(n, now))) })
+			if m.Wrote != nil {
+				c.MTime = m.Wrote(now)
+			}
+		})
 		i.Node = &c
 	}
 	return i
@@ -544,7 +621,7 @@ func (f *FS) measured(i Info) Info {
 
 // gen makes the content of a file with a Gen.
 func (f *FS) gen(n *Node, now time.Time) []byte {
-	if f.Idle != nil && n.Slow != nil && n.Slow() {
+	if f.Idle != nil && n.Waits() {
 		defer f.Idle()()
 	}
 	return n.Gen(now)
@@ -616,7 +693,7 @@ func (f *FS) Links(i Info) int {
 		if o := f.o.files[i.Path]; o != nil {
 			return o.names
 		}
-		return max(1, len(f.o.base.links[f.o.base.nodes[i.Path]]))
+		return max(1, len(f.o.base().links[f.o.base().nodes[i.Path]]))
 	}
 	n := 2
 	for _, k := range f.names(i.Path) {
@@ -638,7 +715,7 @@ func (f *FS) Open(p string) (*File, error) {
 		head = f.gen(i.Node, f.now())
 	}
 	r := fileOf(i, head)
-	r.mark, r.own = f.o.mark, f.o.base.nodes[i.Path] == nil
+	r.mark, r.own = f.o.mark, f.o.base().nodes[i.Path] == nil
 	return r, nil
 }
 

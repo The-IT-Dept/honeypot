@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +110,75 @@ func TestVisitorsQuota(t *testing.T) {
 	}
 	if v.Load("a", "39") == nil {
 		t.Error("the newest is gone")
+	}
+}
+
+// What is large is written and read piece by piece, and is there or not as a whole.
+func TestVisitorsInPieces(t *testing.T) {
+	v := &Visitors{Dir: t.TempDir(), Quota: 8 << 20}
+	piece := make([]byte, 64<<10)
+	calls := 0
+	some := func(n int, fill byte) func(io.Writer) error {
+		return func(w io.Writer) error {
+			calls++
+			for i := range piece {
+				piece[i] = fill
+			}
+			for range n {
+				if _, err := w.Write(piece); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	read := func(k string) (n int64, err error) {
+		r := v.Read("a", k)
+		if r == nil {
+			return -1, nil
+		}
+		defer func() { _ = r.Close() }()
+		return io.Copy(io.Discard, r)
+	}
+	if n, _ := read("x"); n != -1 {
+		t.Error("something is there already")
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	kept := v.Write("a", "x", some(800, 'x'))
+	n, err := read("x")
+	runtime.ReadMemStats(&after)
+	if !kept || n != 50<<20 || err != nil || calls != 2 {
+		t.Fatalf("%v: %d bytes in %d calls, %v", kept, n, calls, err)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > 8<<20 {
+		t.Errorf("%d bytes were taken for it", took)
+	}
+	if !v.Write("a", "x", some(800, 'x')) || calls != 3 {
+		t.Errorf("what has not changed was written again")
+	}
+	if v = (&Visitors{Dir: v.Dir, Quota: v.Quota}); string(v.Load("a", "x")[:3]) != "xxx" || !v.Write("a", "x", some(800, 'x')) || calls != 4 {
+		t.Error("nor what was only read")
+	}
+	if err := os.Remove(v.path("a", "x")); err != nil || !v.Write("a", "x", some(800, 'x')) || calls != 6 {
+		t.Error("what somebody has removed is not there again", err)
+	}
+
+	// What is too large, breaks off or has no room leaves what was there before, and nothing else.
+	noise := make([]byte, 9<<20)
+	_, _ = rand.Read(noise)
+	for _, x := range []struct {
+		what string
+		put  func(io.Writer) error
+	}{{"large", some(1600, 'y')}, {"broken", func(io.Writer) error { return os.ErrInvalid }},
+		{"no room", func(w io.Writer) error { _, err := w.Write(noise); return err }}} { // last, for all else goes to make some
+		what := x.what
+		if v.Write("a", "x", x.put) {
+			t.Errorf("%s: kept", what)
+		}
+		l, _ := os.ReadDir(v.Dir)
+		if n, _ := read("x"); what != "no room" && n != 50<<20 || len(l) > 1 {
+			t.Errorf("%s: %d bytes there, and %d files", what, n, len(l))
+		}
 	}
 }

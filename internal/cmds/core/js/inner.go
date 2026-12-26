@@ -381,13 +381,13 @@ func (in *Interp) files(o *Object) {
 		dev, rdev := unix.Device(i)
 		in.charge(400)
 		at := func(t time.Time) any { return float64(t.UnixMicro()) / 1000 }
-		a, c, b := i.ATime, i.CTime, i.BTime
-		for _, t := range []*time.Time{&a, &c, &b} {
-			if t.IsZero() {
-				*t = i.MTime
+		or := func(s vfs.Stamp) any {
+			if s.IsZero() {
+				return at(i.MTime)
 			}
+			return at(s.Time())
 		}
-		return in.array([]any{float64(dev), float64(unix.ModeBits(i.Mode)), float64(in.os.FS().Links(i)), float64(i.UID), float64(i.GID), float64(rdev), float64(i.Ino), float64(i.Len()), at(a), at(i.MTime), at(c), at(b)})
+		return in.array([]any{float64(dev), float64(unix.ModeBits(i.Mode)), float64(in.os.FS().Links(i)), float64(i.UID), float64(i.GID), float64(rdev), float64(i.Ino), float64(i.Len()), or(i.ATime), at(i.MTime), or(i.CTime), or(i.BTime)})
 	}
 	kindOf := func(m fs.FileMode) any { // UV_DIRENT_…
 		switch {

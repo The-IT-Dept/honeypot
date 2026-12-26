@@ -519,7 +519,7 @@ func (c *copier) attrs(i vfs.Info, to string) {
 		_ = c.p.FS.Chmod(to, i.Mode)
 	}
 	if c.times {
-		_ = c.p.FS.SetTimes(to, i.ATime, i.MTime, true)
+		_ = c.p.FS.SetTimes(to, i.ATime.Time(), i.MTime, true)
 	}
 }
 

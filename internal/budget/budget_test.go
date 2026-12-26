@@ -106,7 +106,7 @@ type zero struct{}
 func (zero) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 
 func TestDefaultsFollowTheMemoryLimit(t *testing.T) {
-	if a := New(Options{Limit: 1200 << 20}); a.o.PerSource != 48<<20 || a.o.Total != 400<<20 {
+	if a := New(Options{Limit: 1200 << 20}); a.o.PerSource != 48<<20 || a.o.Total != 300<<20 {
 		t.Errorf("%+v", a.o)
 	}
 	if a := New(Options{}); a.o.Limit <= 0 || a.o.PerSource <= 0 {

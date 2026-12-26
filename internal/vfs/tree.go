@@ -7,7 +7,6 @@ import (
 	"maps"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -29,7 +28,10 @@ func NewTree(at time.Time) *Tree {
 
 // Add puts n at p, making missing parents as root-owned 0755 directories with n's time.
 func (t *Tree) Add(p string, n *Node) {
-	p = path.Clean("/" + p)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = path.Clean(p) // which is p itself as a rule: it makes no other string for the map to hold
 	for d := path.Dir(p); ; d = path.Dir(d) {
 		if _, ok := t.nodes[d]; !ok {
 			t.nodes[d] = &Node{Mode: fs.ModeDir | 0o755, MTime: n.MTime}
@@ -66,7 +68,7 @@ func (t *Tree) Link(p, target string, at time.Time) {
 
 // Again gives the file at p, which must be there, what it holds once a visitor has had the machine restarted.
 func (t *Tree) Again(p string, f func(down, boot, now time.Time) []byte) {
-	t.nodes[path.Clean("/"+p)].Again = f
+	t.nodes[path.Clean("/"+p)].with(func(m *More) { m.Again = f })
 }
 
 // Drop takes files out again, and directories with all that is in them. It must be called before Freeze.
@@ -119,21 +121,40 @@ func (t *Tree) Like(from *Tree) {
 
 // Freeze builds the directory index and numbers the inodes. Overlay calls need it done first.
 func (t *Tree) Freeze() *Tree {
-	t.kids = map[string][]string{}
+	paths := make([]string, 0, len(t.nodes))
+	many := map[string]int{}
 	for p := range t.nodes {
-		if p != "/" {
-			d := path.Dir(p)
-			t.kids[d] = append(t.kids[d], path.Base(p))
+		if paths = append(paths, p); p != "/" {
+			many[path.Dir(p)]++
 		}
 	}
+	slices.Sort(paths)
+	// All names are in one array, and what a map has grown by is left behind: there are many trees, and they stay.
+	names := make([]string, 0, len(paths))
+	t.kids = make(map[string][]string, len(many))
+	nodes := make(map[string]*Node, len(paths))
+	for _, p := range paths {
+		if nodes[p] = t.nodes[p]; p == "/" {
+			continue
+		}
+		d := path.Dir(p)
+		k, ok := t.kids[d]
+		if !ok {
+			n := len(names)
+			names = names[:n+many[d]]
+			k = names[n:n:len(names)]
+		}
+		t.kids[d] = append(k, path.Base(p))
+	}
+	t.nodes = nodes
 	t.dirs = map[string]int64{}
 	for d, k := range t.kids {
-		sort.Strings(k)
+		slices.Sort(k)
 		if n := diskDir(k); n > 4096 {
 			t.dirs[d] = n
 		}
 	}
-	t.number()
+	t.number(paths)
 	return t
 }
 
@@ -154,15 +175,10 @@ func diskDir(names []string) int64 {
 const groupInodes = 8192
 
 // number gives every file an inode number that is unique on its mount and stays the same from one start to the next. A
-// node added at several paths becomes several files, except through HardLink.
-func (t *Tree) number() {
+// node added at several paths becomes several files, except through HardLink. paths are all there are, in order.
+func (t *Tree) number(paths []string) {
 	t.links = map[*Node][]string{}
 	salt := t.nodes["/"].MTime.Unix() // differs between installs
-	paths := make([]string, 0, len(t.nodes))
-	for p := range t.nodes {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
 	hash := func(s string) uint64 {
 		h := fnv.New64a()
 		_, _ = h.Write([]byte(s))

@@ -40,6 +40,15 @@ type late struct {
 // Size is how long the file is.
 func (b *Blob) Size() int64 { return b.size }
 
+// Weight is about how much memory it takes to know what is where in the file.
+func (b *Blob) Weight() int64 {
+	n := int64(len(b.segs))*200 + int64(len(b.late))*64
+	for i := range b.segs {
+		n += int64(len(b.segs[i].text))
+	}
+	return n
+}
+
 func (b *Blob) text(t []byte) {
 	if len(t) > 0 {
 		b.segs = append(b.segs, seg{off: b.size, n: int64(len(t)), text: t})

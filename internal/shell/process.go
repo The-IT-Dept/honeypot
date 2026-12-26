@@ -498,7 +498,22 @@ func (ps *Procs) listener() int {
 }
 
 func (ps *Procs) used(pid int) bool {
-	return slices.ContainsFunc(ps.list, func(p Process) bool { return p.PID == pid })
+	return slices.ContainsFunc(ps.list, func(p Process) bool { return p.PID == pid }) || slices.Contains(ps.others, int32(pid)) //nolint:gosec // at most maxPID
+}
+
+// rest is what has to be known of a table that is as it was made, to make it again: its numbers. It is nil if anything
+// has been done to it.
+func (ps *Procs) rest() *Procs {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if ps.extra > 0 || ps.base != ps.born || len(ps.list) != ps.born || len(ps.running)+len(ps.grips)+len(ps.plays)+len(ps.stood) > 0 {
+		return nil
+	}
+	left := &Procs{next: ps.next, clock: ps.clock, small: ps.small, fresh: ps.fresh, running: map[int]*process{}, others: make([]int32, len(ps.list))}
+	for i := range ps.list {
+		left.others[i] = int32(ps.list[i].PID) //nolint:gosec // at most maxPID
+	}
+	return left
 }
 
 // NextPID takes the number of a process of the machine that src sees, for a log that names it before it is there. It is 0
@@ -510,10 +525,13 @@ func NextPID(d svc.Deps, src netip.Addr, now time.Time) int {
 	if v == nil {
 		return 0
 	}
-	v.meet()
-	v.procs.mu.Lock()
-	defer v.procs.mu.Unlock()
-	return v.procs.number(forks(d.Machine, now))
+	ps := v.known()
+	if ps == nil {
+		return 0
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.number(forks(d.Machine, now))
 }
 
 // forks is how many processes the machine has had, which is where its numbers have got to.
@@ -536,7 +554,7 @@ func (ps *Procs) insert(x Process, clock int, live *process) int {
 		}
 		ps.stood[own.PID], ps.list = own, slices.Delete(ps.list, i, i+1)
 		ps.base--
-	case i >= 0 || x.PID == 0 || x.PID == 1 || live == nil:
+	case x.PID <= 1 || live == nil || ps.used(x.PID):
 		x.PID = ps.number(clock)
 	}
 	if live == nil {

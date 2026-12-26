@@ -1012,7 +1012,7 @@ func receive(r *web.Req, in *box.Box, name, p string, mode fs.FileMode, data []b
 	sum, _ := r.Deps.Quarantine.Put(data)
 	r.Log(event.Event{Kind: event.FileUpload, File: p, SHA256: sum, Size: int64(len(data)), Data: map[string]any{"container": name}})
 	_ = f.MkdirAll(path.Dir(p), 0o755)
-	if f.WriteFile(p, data, mode) == nil {
+	if f.GiveFile(p, data, mode) == nil {
 		_ = f.Chmod(p, mode)
 	}
 }

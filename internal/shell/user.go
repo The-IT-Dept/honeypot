@@ -167,9 +167,11 @@ func lookupUser(root *vfs.FS, name string) (User, bool) {
 
 // visitor is what one source left behind that is not a file: the processes it started or killed, and when it was here.
 type visitor struct {
-	meet  func() // makes procs, once
-	procs *Procs
-	used  time.Time
+	used  time.Time  // under the lock of visitors
+	turn  sync.Mutex // for the next two
+	procs *Procs     // nil before the first login, and while nobody needs it: see Rest
+	left  *Procs     // what is left of it then: the numbers
+	was   weak.Pointer[Procs]
 	mu    sync.Mutex
 	last  map[string]string // by user: "Wed Dec 23 04:41:07 2026 from 198.51.100.7", for the next login
 }
@@ -183,12 +185,12 @@ const maxVisitors = 512
 
 var visitors = struct {
 	sync.Mutex
-	m map[visitorKey]*visitor
+	m     map[visitorKey]*visitor
+	swept time.Time
 }{m: map[visitorKey]*visitor{}}
 
-// visit finds the source's visitor, or makes one with the machine's own processes. The least recent is forgotten when
-// there are too many.
-func visit(d svc.Deps, source string, s *Sys, base []Process) (v *visitor, made bool) {
+// visit finds the source's visitor, or makes one. The least recent is forgotten when there are too many.
+func visit(d svc.Deps, source string) (v *visitor, made bool) {
 	k := visitorKey{weak.Make(d.Homes), source}
 	visitors.Lock()
 	v = visitors.m[k]
@@ -203,22 +205,85 @@ func visit(d svc.Deps, source string, s *Sys, base []Process) (v *visitor, made 
 			delete(visitors.m, old)
 		}
 		v = &visitor{}
-		v.meet = sync.OnceFunc(func() {
-			if s.bare {
-				v.procs = NewNamespace(BaseProcesses(s))
-			} else if base == nil {
-				v.procs = NewProcs(BaseProcesses(s))
-			} else {
-				v.procs = NewProcs(slices.Clone(base))
-				v.procs.small = true
-			}
-		})
 		visitors.m[k] = v
 	}
 	v.used = time.Now()
+	due := v.used.Sub(visitors.swept) > restAfter/4
+	if due {
+		visitors.swept = v.used
+	}
 	visitors.Unlock()
-	v.meet() // not under the lock: when hundreds come at once, somebody who is known already need not wait for them
-	return v, made
+	if due {
+		Rest(restAfter)
+	}
+	return v, made // table is not under the lock: when hundreds come at once, somebody who is known already need not wait for them
+}
+
+// table is the source's process table, which is made for the login s if need be: the machine's own, or that of a persona,
+// which has base.
+func (v *visitor) table(s *Sys, base []Process) *Procs {
+	v.turn.Lock()
+	defer v.turn.Unlock()
+	if v.procs != nil {
+		return v.procs
+	}
+	if ps := v.was.Value(); ps != nil { // a connection without a process has it still, as of SFTP
+		v.procs, v.left = ps, nil
+		return ps
+	}
+	var ps *Procs
+	switch {
+	case s.bare:
+		ps = NewNamespace(BaseProcesses(s))
+	case base == nil:
+		ps = NewProcs(BaseProcesses(s))
+	default:
+		ps = NewProcs(slices.Clone(base))
+		ps.small = true
+	}
+	if v.left != nil {
+		ps.next, ps.clock, v.left = v.left.next, v.left.clock, nil
+	}
+	v.procs = ps
+	return ps
+}
+
+// known is what there is of the table without a login: nil before the first.
+func (v *visitor) known() *Procs {
+	v.turn.Lock()
+	defer v.turn.Unlock()
+	if v.procs == nil {
+		return v.left
+	}
+	return v.procs
+}
+
+// restAfter is how long nobody has to have come for Rest to be called.
+const restAfter = time.Minute
+
+// Rest lets go of the process tables of those who have not come for so long and have nothing running, nor ended anything
+// that was. There is one for each scanner that has got a web page to run a command, with a thousand processes of the
+// machine's in it, and the next login has the same again.
+func Rest(idle time.Duration) {
+	visitors.Lock()
+	var l []*visitor
+	for _, v := range visitors.m {
+		if time.Since(v.used) >= idle {
+			l = append(l, v)
+		}
+	}
+	visitors.Unlock()
+	for _, v := range l {
+		if !v.turn.TryLock() { // somebody is at it
+			continue
+		}
+		if v.procs != nil {
+			if left := v.procs.rest(); left != nil {
+				v.was, v.procs, v.left = weak.Make(v.procs), nil, left
+			}
+		}
+		v.turn.Unlock()
+	}
 }
 
 // login returns the "Last login" text for this login, and leaves its own for the next.

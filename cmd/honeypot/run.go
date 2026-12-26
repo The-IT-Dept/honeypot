@@ -66,14 +66,19 @@ const (
 )
 
 const (
-	homes     = 1000 // attackers whose files are remembered; each may have 32 MiB, and all together vfs.DefaultTotal
+	homes     = 1000 // attackers whose files are remembered; each may have 32 MiB, and all together budget.Files
 	topValues = 2000
 )
 
-// tune sets memory limits for a machine with 2 GB. GOMEMLIMIT and GOGC in the environment win.
+// tune sets memory limits for a machine with 2 GB, or less where the kernel lets the process have less. GOMEMLIMIT and GOGC
+// in the environment win.
 func tune() {
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(1100 << 20)
+		limit := int64(1000 << 20)
+		if _, most := kernelMemory(cgroup("/")); most > 0 {
+			limit = min(limit, most/100*70)
+		}
+		debug.SetMemoryLimit(limit)
 	}
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(75)
@@ -586,6 +591,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		}
 	}
 	d.Memory = memory
+	d.Homes.Limit(budget.Share(budget.Files))
 	d.Homes.Mark = world.Marks(m)
 	world.WatchKeys(m, d.Homes, d.Access)
 	d.Access.Keep(svc.Shelf{Memory: memory, Kind: "access"})
@@ -686,6 +692,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			log.Warn("memory is short: what it grew by has been stopped", "source", s.From, "what", s.What, "grew by", s.Grew, "charged", s.Held, "in use", s.All)
 		})
 	})
+	wg.Go(func() { press(ctx, d, log) })
 	if teller != nil {
 		wg.Go(func() { teller.Run(ctx) })
 	}

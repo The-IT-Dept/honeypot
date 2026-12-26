@@ -121,7 +121,7 @@ func (b *Body) run(off int64) (int64, bool) {
 // Run says how much there is of the file from off on that is all noise, which is made of the seed and has no words in
 // it, or that has none of that: so a search for words need not go through all of what a model weighs.
 func (f *File) Run(off int64) (n int64, noise bool) {
-	tail := f.size - int64(len(f.Tail))
+	tail := f.size - int64(len(f.Tail()))
 	switch {
 	case off >= f.size:
 		return 0, false
@@ -270,7 +270,7 @@ func (b *Body) same(c *Body) bool {
 // false for a file that is held in memory, and where something that is held is in the way.
 func (f *File) Piece(off, n int64) (*Body, bool) {
 	n = min(n, f.size-off)
-	if f.Node.Size <= 0 || off < int64(len(f.head)) || n <= 0 || off+n > f.size-int64(len(f.Tail)) {
+	if f.Node.Size <= 0 || off < int64(len(f.head)) || n <= 0 || off+n > f.size-int64(len(f.Tail())) {
 		return nil, false
 	}
 	switch {
@@ -297,7 +297,7 @@ func (f *FS) WriteBody(p string, b *Body, app bool, mode fs.FileMode) error {
 		if all == nil {
 			return syscall.ENOSPC
 		}
-		n.Data, n.Size, n.Tail, n.Rest, n.Body = nil, all.size, nil, Made, all
+		n.holds(nil, all.size, nil, Made, all)
 		return f.fits(n)
 	})
 }
@@ -367,7 +367,7 @@ func (f *FS) Mark() uint64 { return f.o.mark }
 // Stock is the file at p as the machine came, whatever the visitor has done to it since: what another service has a
 // copy of. It has the visitor's mark all the same.
 func (f *FS) Stock(p string) (*File, bool) {
-	n := f.o.base.nodes[p]
+	n := f.o.base().nodes[p]
 	if n == nil || !n.Mode.IsRegular() {
 		return nil, false
 	}
@@ -378,9 +378,9 @@ func (f *FS) Stock(p string) (*File, bool) {
 
 // StockIn lists the files that a directory came with.
 func (f *FS) StockIn(dir string) (l []Info) {
-	for _, k := range f.o.base.kids[dir] {
-		if p := path.Join(dir, k); f.o.base.nodes[p] != nil && f.o.base.nodes[p].Mode.IsRegular() {
-			l = append(l, Info{Path: p, Name: k, Node: f.o.base.nodes[p]})
+	for _, k := range f.o.base().kids[dir] {
+		if p := path.Join(dir, k); f.o.base().nodes[p] != nil && f.o.base().nodes[p].Mode.IsRegular() {
+			l = append(l, Info{Path: p, Name: k, Node: f.o.base().nodes[p]})
 		}
 	}
 	return l

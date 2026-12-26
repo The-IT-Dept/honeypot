@@ -21,18 +21,18 @@ func (o *Overlay) Merge(from *Overlay) {
 		n *Node
 	}
 	var l []change
-	from.mu.RLock()
+	from.read()
 	for p, f := range from.files {
 		if f == nil {
 			l = append(l, change{p, nil, nil})
-		} else if !f.quiet && !f.n.derived {
+		} else if !f.quiet && !f.n.more().derived {
 			l = append(l, change{p, f, f.n})
 		}
 	}
 	from.mu.RUnlock()
 	sort.Slice(l, func(i, j int) bool { return l[i].p < l[j].p }) // a directory before what is in it
 
-	o.mu.Lock()
+	o.write()
 	defer o.mu.Unlock()
 	made := map[*inode]*inode{}
 	for _, c := range l {
@@ -44,7 +44,7 @@ func (o *Overlay) Merge(from *Overlay) {
 		switch {
 		case up == nil || !up.Mode.IsDir():
 		case c.f == nil:
-			if !changed && o.base.nodes[c.p] != nil && len(o.kids[c.p]) == 0 && o.room(1, 0) {
+			if !changed && o.base().nodes[c.p] != nil && len(o.kids[c.p]) == 0 && o.room(1, 0) {
 				o.note(c.p, nil)
 			}
 		case changed && mine == nil: // which o has removed
@@ -70,7 +70,8 @@ func (o *Overlay) extend(f *inode, more []byte) {
 		return
 	}
 	c := *f.n
-	c.Data, c.used = slices.Concat(c.Data, more), nil
+	c.Data = slices.Concat(c.Data, more)
+	c.with(func(m *More) { m.used = nil })
 	f.n = &c
 	f.held += int64(len(more))
 	o.charge(int64(len(more)))

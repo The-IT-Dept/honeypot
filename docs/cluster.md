@@ -266,7 +266,7 @@ What a site has once is kept once, for each visitor, and every machine shows the
 
 ## What it costs
 
-A machine is built when somebody first says something to it, or keeps a connection open for a quarter of a second. A scan that opens its ports and closes them, or reads what its sshd or its rsync daemon begins with, builds none, and finds what it would if the machine were there. To build one takes 0.1 to 0.6 seconds on a fast processor, once, and 3 to 7 MB of memory for as long as the honeypot runs; all ten together are some 55 MB. What visitors change there counts towards the same limits as on the first machine, with at most 16 MB for each of the others. A visitor may have 16 connections between machines at once, five deep, and past 512 in all only those below their share get another.
+A machine is built when somebody first says something to it, or keeps a connection open for a quarter of a second. A scan that opens its ports and closes them, or reads what its sshd or its rsync daemon begins with, builds none, and finds what it would if the machine were there. To build one takes 0.1 to 0.6 seconds on a fast processor, and 3 to 7 MB of memory; all ten together are some 45 MB. One that nobody has used for a quarter of an hour is let go of, and is the same when it is built again, down to the inode numbers and with what visitors left on it. What visitors change there counts towards the same limits as on the first machine, with at most 48 MB for each of the others. A visitor may have 16 connections between machines at once, five deep, and past 512 in all only those below their share get another.
 
 Nothing in the configuration turns the cluster on or off, and none of it needs a listener. These settings touch it:
 

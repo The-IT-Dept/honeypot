@@ -39,12 +39,15 @@ func (o *Overlay) remember(p string) {
 }
 
 // Unmoved reports whether Moved has nothing to say.
-func (o *Overlay) Unmoved() bool { o.mu.RLock(); defer o.mu.RUnlock(); return len(o.moved) == 0 }
+func (o *Overlay) Unmoved() bool { o.know(); defer o.mu.RUnlock(); return len(o.moved) == 0 }
 
 // Moved hands over the paths below the watched directories at which something has changed or gone since it was last asked,
 // a directory before what is in it.
 func (o *Overlay) Moved() []string {
-	o.mu.Lock()
+	if o.Unmoved() {
+		return nil
+	}
+	o.write()
 	defer o.mu.Unlock()
 	l := make([]string, 0, len(o.moved))
 	for p := range o.moved {

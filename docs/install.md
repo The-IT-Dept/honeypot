@@ -237,6 +237,24 @@ Both are a line in a drop-in, `sudo systemctl edit honeypot`:
 IPAddressAllow=10.0.0.2
 ```
 
+### Memory
+
+The numbers in the unit are for a machine with 2 GB. `GOMEMLIMIT` is the one to change: every limit inside follows it.
+
+| Part of `GOMEMLIMIT` | At 1000 MiB | For |
+|---|---|---|
+| 22% | 220 | the honeypot itself: eleven machines, all services, the dashboard. Around 100 at rest |
+| 25% | 250 | what visitors' programs, uploads and connections hold |
+| 12% | 120 | files that visitors leave, on all machines together |
+| 10% | 100 | containers that they start or look into, and images |
+| 6% | 60 | what they store in databases, mailboxes and the like |
+| **75%** | **750** | **the most that can be in use.** Past it, the programs that have grown are stopped |
+| 25% | 250 | room for what is no longer in use and not collected yet |
+
+`MemoryHigh` has to be about 400 MB more, for the kernel counts what the table does not: the program itself, buffers of connections, files just written. `MemoryMax` is 150 MB above that, and the system keeps the rest, some 400 MB. For a machine with 4 GB take `GOMEMLIMIT=2400MiB`, `MemoryHigh=3000M` and `MemoryMax=3300M`. Below 700 MiB visitors would notice. Without `GOMEMLIMIT` the honeypot takes 1000 MiB, or seven tenths of what its control group may have if that is less.
+
+Files of visitors who are gone go to the state directory and come back with them, and so do whole machines that nobody has been to for a quarter of an hour. When more than half of the limit is in use this happens after five minutes, and when two thirds are, or the control group comes within a tenth of its own limit, after half a minute. Then the log says `memory is short`, and large new things are refused until it says `there is memory to spare again`. If you see that often, look at the dashboard for who is there, or give it more.
+
 `systemctl reload honeypot` opens the event log again, for use after something has moved it. A changed configuration needs a restart, which ends every session.
 
 ## Docker

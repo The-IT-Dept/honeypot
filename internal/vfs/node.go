@@ -16,33 +16,102 @@ import (
 // Node is one file, directory or symlink. Nodes are immutable once in a tree: change one by replacing it.
 type Node struct {
 	Mode   fs.FileMode // permission bits, setuid/setgid/sticky, and fs.ModeDir, ModeSymlink, ModeDevice, …
+	Attr   Attr
 	UID    int
 	GID    int
 	MTime  time.Time
 	Data   []byte
-	Target string                        // of a symlink; of a device, its "major, minor"
-	Gen    func(now time.Time) []byte    // content made when read: /proc/uptime and the like
-	Wrote  func(now time.Time) time.Time // when a Measured file was last added to, instead of MTime
+	Target string                     // of a symlink; of a device, its "major, minor"
+	Gen    func(now time.Time) []byte // content made when read: /proc/uptime and the like
+	// Size is a pretend size for a file too big to hold (model weights), which Data only begins and Tail ends. 0 means
+	// that Data is all of it. Measured is for a Gen file outside /proc, a log, that is as long as what Gen makes.
+	Size int64
+	Body *Body  // makes what is between Data and Tail, instead of Rest; it is as long as the file without its Tail, or longer
+	Ino  uint64 // given by Freeze, or by the overlay that makes the file
+	// Access, change and creation times. Zero means the same as MTime.
+	ATime, CTime, BTime Stamp
+	More                *More // what few files have, or nil
+	Rest                Rest  // what a file with a Size holds between Data and Tail
+}
+
+// More is what few files have. Eleven machines and what containers mount of them come to some hundred thousand nodes, each
+// of which would have room for it. It never changes either: see Node.with.
+type More struct {
+	Wrote func(now time.Time) time.Time // when a Measured file was last added to, instead of MTime
 	// Slow reports whether Gen has something to make first that takes long, once, and is then there for everybody, as a
 	// key is. Whoever reads the file meanwhile only waits: see FS.Idle.
 	Slow func() bool
 	// Again makes the content instead of Gen once the machine has been started again, at boot, after it went down.
 	Again func(down, boot, now time.Time) []byte
-	// Size is a pretend size for a file too big to hold (model weights), which Data only begins and Tail ends. 0 means
-	// that Data is all of it. Measured is for a Gen file outside /proc, a log, that is as long as what Gen makes.
-	Size int64
 	// Weight is what Gen keeps in memory for a file that Grow adds to, about: it counts as content.
-	Weight int64
-	Rest   Rest   // what a file with a Size holds between Data and Tail
-	Tail   []byte // what was added to the end of a file with a Size
-	Body   *Body  // makes what is between Data and Tail, instead of Rest; it is as long as the file without its Tail, or longer
-	Attr   Attr
-	Ino    uint64 // given by Freeze, or by the overlay that makes the file
-	// Access, change and creation times. Zero means the same as MTime.
-	ATime, CTime, BTime time.Time
-	derived             bool          // see Overlay.Derive
-	length              func() int64  // of a Measured file, made when somebody asks: names alone cost nothing
-	used                *atomic.Int64 // of the array under Data, when there may be room after it; see grow
+	Weight  int64
+	Tail    []byte        // what was added to the end of a file with a Size
+	derived bool          // see Overlay.Derive
+	length  func() int64  // of a Measured file, made when somebody asks: names alone cost nothing
+	used    *atomic.Int64 // of the array under Data, when there may be room after it; see grow
+}
+
+var nothing More
+
+// more is what n has of that, to be read only.
+func (n *Node) more() *More {
+	if n.More == nil {
+		return &nothing
+	}
+	return n.More
+}
+
+// with changes what a new node, of which nobody knows yet, has of that.
+func (n *Node) with(f func(*More)) {
+	m := *n.more()
+	f(&m)
+	n.More = &m
+}
+
+// Tail is what was added to the end of a file with a Size.
+func (n *Node) Tail() []byte { return n.more().Tail }
+
+// Slow reports whether making the content may take long, the first time.
+func (n *Node) Slow() bool { return n.more().Slow != nil }
+
+// Waits reports whether it would now.
+func (n *Node) Waits() bool { m := n.more(); return m.Slow != nil && m.Slow() }
+
+// Grows reports whether something goes on writing to the file: then MTime is not when that was done last.
+func (n *Node) Grows() bool { return n.more().Wrote != nil }
+
+// holds gives a new node its content: data alone, or if size is more than that a file which only claims it.
+func (n *Node) holds(data []byte, size int64, tail []byte, rest Rest, body *Body) {
+	n.Data, n.Size, n.Rest, n.Body = data, size, rest, body
+	if m := n.more(); m.used != nil || m.Tail != nil || tail != nil {
+		n.with(func(m *More) { m.used, m.Tail = nil, tail })
+	}
+}
+
+// Stamp is a time as ext4 has it, in a third of the room of a time.Time: seconds from 1901 to 2446, and nanoseconds. What
+// is outside of that is at its end, as the kernel does it. Zero is none.
+type Stamp uint64
+
+const firstStamp = -1 << 31
+
+// StampOf is t as a Stamp.
+func StampOf(t time.Time) Stamp {
+	if t.IsZero() {
+		return 0
+	}
+	s := min(max(t.Unix(), firstStamp), firstStamp+1<<34-1)
+	return max(Stamp(s-firstStamp)<<30|Stamp(t.Nanosecond()), 1) //nolint:gosec // neither is negative
+}
+
+// IsZero reports whether there is none.
+func (s Stamp) IsZero() bool { return s == 0 }
+
+// Time is the zero time if there is none.
+func (s Stamp) Time() time.Time {
+	if s == 0 {
+		return time.Time{}
+	}
+	return time.Unix(int64(s>>30)+firstStamp, int64(s&(1<<30-1))).UTC() //nolint:gosec // 34 bits
 }
 
 // Measured is the Size of a Gen file that reports the length of its content.
@@ -77,8 +146,8 @@ func (n *Node) Len() int64 {
 		return int64(len(n.Target))
 	case n.Size > 0:
 		return n.Size
-	case n.Size == Measured && n.length != nil:
-		return n.length()
+	case n.Size == Measured && n.more().length != nil:
+		return n.more().length()
 	}
 	return int64(len(n.Data))
 }
@@ -93,11 +162,11 @@ func (n *Node) Device() (major, minor int, ok bool) {
 
 func device(major, minor int) string { return strconv.Itoa(major) + ", " + strconv.Itoa(minor) }
 
-func or(t, d time.Time) time.Time {
-	if t.IsZero() {
+func or(s Stamp, d time.Time) time.Time {
+	if s.IsZero() {
 		return d
 	}
-	return t
+	return s.Time()
 }
 
 // Accessed, Changed and Born are the times stat shows besides MTime.
@@ -141,7 +210,7 @@ func (i Info) Blocks() int64 {
 	case in == "/proc" || in == "/sys" || !i.Mode.IsRegular() && !i.Mode.IsDir() || i.Mode.IsDir() && memory(in):
 		return 0 // a short symlink is kept in its inode
 	case i.Rest == Hole && i.Size > 0:
-		return (int64(len(i.Data)+len(i.Tail)) + 4095) / 4096 * 8
+		return (int64(len(i.Data)+len(i.Tail())) + 4095) / 4096 * 8
 	}
 	return (i.Len() + 4095) / 4096 * 8
 }
@@ -199,7 +268,7 @@ func fileOf(i Info, head []byte) *File {
 		f.head = f.head[:min(int64(len(f.head)), i.Size)]
 		h := fnv.New64a() // of what a copy keeps, so that a copy reads the same
 		_, _ = h.Write(f.head[:min(len(f.head), 4096)])
-		f.key = mix(h.Sum64() ^ uint64(i.Size-int64(len(i.Tail))))
+		f.key = mix(h.Sum64() ^ uint64(i.Size-int64(len(i.Tail()))))
 	}
 	f.head = slices.Clip(f.head) // what a reader appends must not land in the room that grow keeps
 	return f
@@ -255,14 +324,14 @@ func (f *File) ReadAt(b []byte, off int64) (int, error) {
 		return 0, syscall.EINVAL
 	}
 	done := 0
-	tail := f.size - int64(len(f.Tail))
+	tail := f.size - int64(len(f.Tail()))
 	for done < len(b) && off < f.size {
 		n := 0
 		switch {
 		case off < int64(len(f.head)):
 			n = copy(b[done:], f.head[off:])
 		case off >= tail && f.Node.Size > 0:
-			n = copy(b[done:], f.Tail[off-tail:])
+			n = copy(b[done:], f.Tail()[off-tail:])
 		default:
 			n = int(min(int64(len(b)-done), tail-off))
 			f.rest(b[done:done+n], off)
@@ -306,13 +375,22 @@ func Same(a, b *Node) bool {
 	case a.Size == 0 && b.Size == 0:
 		return bytes.Equal(a.Data, b.Data)
 	case a.Body != nil || b.Body != nil:
-		return a.Body.same(b.Body) && bytes.Equal(a.Data, b.Data) && bytes.Equal(a.Tail, b.Tail)
+		return a.Body.same(b.Body) && bytes.Equal(a.Data, b.Data) && bytes.Equal(a.Tail(), b.Tail())
 	case a.Size == b.Size && a.Rest == b.Rest:
-		return bytes.Equal(a.Data, b.Data) && bytes.Equal(a.Tail, b.Tail)
+		return bytes.Equal(a.Data, b.Data) && bytes.Equal(a.Tail(), b.Tail())
 	case a.Len() > maxWhole:
 		return false
 	}
 	return bytes.Equal(whole(a, 0), whole(b, 0))
+}
+
+// Alike reports whether two nodes are the same file at the same moment, but for when it was last read: one of them may have
+// been put away and read back since.
+func (n *Node) Alike(m *Node) bool {
+	if n.Ino != m.Ino || n.Mode != m.Mode || n.UID != m.UID || n.GID != m.GID || !n.MTime.Equal(m.MTime) || n.CTime != m.CTime || n.Target != m.Target || n.Attr != m.Attr || n.Gen != nil || m.Gen != nil {
+		return false
+	}
+	return !n.Mode.IsRegular() || Same(n, m)
 }
 
 // maxWhole is the largest file with a pretend size that is ever put together in memory.

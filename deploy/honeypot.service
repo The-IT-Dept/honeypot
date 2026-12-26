@@ -67,10 +67,12 @@ SystemCallErrorNumber=EPERM
 IPAddressAllow=localhost
 IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 fc00::/7 fe80::/10 ff00::/8
 
-# For a machine with 2 GB.
-Environment=GOMEMLIMIT=1100MiB
+# For a machine with 2 GB, of which some 1950 MB are there and the system needs 300. All limits inside follow GOMEMLIMIT:
+# docs/install.md has the sum. The kernel counts some 250 MB that are not in it, and near MemoryHigh it slows everything
+# down, so leave 400 MB between the two.
+Environment=GOMEMLIMIT=1000MiB
 MemoryHigh=1400M
-MemoryMax=1600M
+MemoryMax=1550M
 MemorySwapMax=0
 TasksMax=256
 LimitNOFILE=65536

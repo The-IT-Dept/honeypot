@@ -35,23 +35,22 @@ type lazy struct {
 	mu    sync.Mutex
 	build func() *big.Blob
 	blob  *big.Blob
+	held  int64 // what that weighs, under the lock of recent; 0 when it is not there
 }
 
 var _ vfs.Maker = (*lazy)(nil)
 
-// lazyText is a long text, in which there is no mark.
-type lazyText struct{ lazy }
-
-// Unmarked implements vfs.Unmarked.
-func (*lazyText) Unmarked() {}
-
-// recent are the files that are laid out now. The list of tensors of one takes up to a megabyte.
+// recent are the files that are laid out now, the last read at the end. The list of tensors of one takes up to a megabyte.
 var recent struct {
 	sync.Mutex
-	l []*lazy
+	l    []*lazy
+	held int64
 }
 
-const maxRecent = 24
+const (
+	maxRecent = 24
+	maxLaid   = 8 << 20 // bytes, over all of them but the last
+)
 
 func (l *lazy) get() *big.Blob {
 	l.mu.Lock()
@@ -62,21 +61,47 @@ func (l *lazy) get() *big.Blob {
 	}
 	l.mu.Unlock()
 	recent.Lock()
+	if n := len(recent.l); n > 0 && recent.l[n-1] == l { // as most are, for a file is read in pieces
+		recent.Unlock()
+		return b
+	}
 	if i := slices.Index(recent.l, l); i >= 0 {
 		recent.l = slices.Delete(recent.l, i, i+1)
+	} else {
+		l.held = b.Weight()
+		recent.held += l.held
 	}
-	var old *lazy
-	if recent.l = append(recent.l, l); len(recent.l) > maxRecent {
-		old = recent.l[0]
-		recent.l = slices.Delete(recent.l, 0, 1)
-	}
+	recent.l = append(recent.l, l)
+	old := unlay(func() bool { return len(recent.l) > maxRecent || len(recent.l) > 1 && recent.held > maxLaid })
 	recent.Unlock()
-	if old != nil {
-		old.mu.Lock()
-		old.blob = nil
-		old.mu.Unlock()
-	}
+	old()
 	return b
+}
+
+// unlay forgets the files that were read longest ago while more says so. Call what it returns once the lock of recent,
+// which the caller holds, is free.
+func unlay(more func() bool) (forget func()) {
+	var old []*lazy
+	for len(recent.l) > 0 && more() {
+		x := recent.l[0]
+		recent.l, recent.held, x.held = slices.Delete(recent.l, 0, 1), recent.held-x.held, 0
+		old = append(old, x)
+	}
+	return func() {
+		for _, x := range old {
+			x.mu.Lock()
+			x.blob = nil
+			x.mu.Unlock()
+		}
+	}
+}
+
+// Unlay forgets how all big files are laid out, which is found again when somebody reads them.
+func Unlay() {
+	recent.Lock()
+	forget := unlay(func() bool { return true })
+	recent.Unlock()
+	forget()
 }
 
 func (l *lazy) Fill(b []byte, off int64, mark uint64) { l.get().Fill(b, off, mark) }

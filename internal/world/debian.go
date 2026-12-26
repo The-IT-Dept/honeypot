@@ -3,6 +3,8 @@ package world
 import (
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,7 +177,8 @@ func (b *builder) debian(group, shadow string) {
 	}
 	t.File("/etc/cron.weekly/man-db", 0o755, packed(2024, 4, 8, 16, 20, 5), "#!/bin/sh\n\nset -e\n\n[ -d /run/systemd/system ] && exit 0\n[ -x /usr/bin/mandb ] && mandb --quiet || true\nexit 0\n")
 
-	for name, s := range pamFiles {
+	for _, name := range slices.Sorted(maps.Keys(pamFiles)) { // in order: the first gives the directory its date
+		s := pamFiles[name]
 		when := packed(2024, 2, 22, 12, 30, 23)
 		if strings.HasPrefix(name, "common-") {
 			when = at

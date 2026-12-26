@@ -95,7 +95,7 @@ func TestNoFileIsFiller(t *testing.T) {
 			if n.Mode&fs.FileMode(0o111) != 0 && (bytes.HasPrefix(x, []byte("\x7fELF")) || bytes.HasPrefix(x, []byte("MZ"))) {
 				return
 			}
-			why := filler(size-int64(len(n.Tail)), x)
+			why := filler(size-int64(len(n.Tail())), x)
 			if aDatabase.MatchString(p) {
 				if dbs++; why == "" && len(x) == 0 {
 					why = "empty"

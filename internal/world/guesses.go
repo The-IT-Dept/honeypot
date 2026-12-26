@@ -337,7 +337,7 @@ func (b *builder) records() {
 		{"/var/log/wtmp", 0o664, wtmp, func(now time.Time) time.Time { return later(m.Boot, History(m, now)[0].Out) }},
 		{"/var/log/lastlog", 0o664, lastlog, func(now time.Time) time.Time { return History(m, now)[0].In }},
 	} {
-		b.t.Add(x.path, &vfs.Node{Mode: x.mode, GID: 43, MTime: m.Boot, Gen: func(now time.Time) []byte { return x.gen(m, now) }, Wrote: x.wrote, Size: vfs.Measured})
+		b.t.Add(x.path, &vfs.Node{Mode: x.mode, GID: 43, MTime: m.Boot, Gen: func(now time.Time) []byte { return x.gen(m, now) }, More: &vfs.More{Wrote: x.wrote}, Size: vfs.Measured})
 	}
 	b.t.Add("/var/log/faillog", &vfs.Node{Mode: 0o644, MTime: m.Boot, Size: 32 * 1003, Rest: vfs.Zeros})
 	b.t.Add("/run/utmp", &vfs.Node{Mode: 0o664, GID: 43, MTime: m.Boot, Data: b.utmpNow(m)})

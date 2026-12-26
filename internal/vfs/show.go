@@ -45,7 +45,10 @@ func (f *FS) Show(at string, from *FS, dir string, most int, readOnly bool) erro
 			return syscall.ENOSPC
 		}
 		n := *x.n
-		if n.used = nil; readOnly {
+		if n.more().used != nil {
+			n.with(func(m *More) { m.used = nil })
+		}
+		if readOnly {
 			n.Attr |= Immutable
 		}
 		f.o.note(p, &inode{n: &n, names: 1, held: x.h, far: true})
@@ -75,7 +78,7 @@ func (f *FS) Cover(dir string, most int) {
 
 // Forget has a directory be as it came with the machine, whatever was done in it.
 func (o *Overlay) Forget(dir string) {
-	o.mu.Lock()
+	o.write()
 	defer o.mu.Unlock()
 	o.quiet = true
 	defer func() { o.quiet = false }()

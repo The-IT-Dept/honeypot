@@ -82,7 +82,7 @@ func TestMountedRootsAreCounted(t *testing.T) {
 	for _, b := range boxes.m {
 		all += b.base
 	}
-	if all > maxHeld {
+	if all > maxHeld() {
 		t.Errorf("%d bytes of trees are held", all)
 	}
 }
@@ -131,5 +131,53 @@ func TestAContainerThatWentIsForgotten(t *testing.T) {
 	sess.End()
 	if n := kept.Load(); n != 3 {
 		t.Errorf("%d files were recorded in the end", n)
+	}
+}
+
+// Containers that grow after they were made give way too, and so do images.
+func TestContainersThatGrowGiveWay(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	src := netip.MustParseAddr("192.0.2.4")
+	var l []*Box
+	for i := range 9 {
+		b := Open(d, src, Spec{ID: fmt.Sprint("g", i), Host: "h", Image: "alpine", Started: time.Now()})
+		t.Cleanup(func() { Close(d, src, b.ID) })
+		l = append(l, b)
+	}
+	for i, b := range l {
+		if err := b.FS().WriteFile("/tmp/x", bytes.Repeat([]byte("x"), 7<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.FS().WriteFile("/tmp/y", bytes.Repeat([]byte("y"), 12<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		b.Keep(fmt.Sprint("image", i))
+		b.Sync(true)
+	}
+	var all int64
+	boxes.Lock()
+	for _, b := range boxes.m {
+		all += b.homes.Bytes() + b.base
+	}
+	boxes.Unlock()
+	if all > maxHeld() {
+		t.Errorf("%d bytes in containers", all)
+	}
+	if peek(d, src, "g8") == nil || peek(d, src, "g0") != nil {
+		t.Error("the wrong ones went")
+	}
+	for i := range 40 {
+		l[8].Keep(fmt.Sprint("more", i))
+	}
+	l[8].Keep("more39")
+	layers.Lock()
+	defer layers.Unlock()
+	sum := int64(0)
+	for _, n := range layers.bytes {
+		sum += n
+	}
+	if layers.all > maxHeld()/4 || layers.all != sum || len(layers.files) != len(layers.order) || len(layers.files) != len(layers.bytes) || len(layers.files["more39"]) == 0 {
+		t.Errorf("%d bytes in images, by another count %d", layers.all, sum)
 	}
 }

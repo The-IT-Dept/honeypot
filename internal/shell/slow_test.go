@@ -18,7 +18,7 @@ func TestTheWaitForAKeyIsNotCharged(t *testing.T) {
 	tr := world.Build(h.deps.Machine, testkit.Now)
 	const takes = 600 * time.Millisecond
 	slow, made := true, 0
-	tr.Add("/etc/slow", &vfs.Node{Mode: 0o600, Size: vfs.Measured, Slow: func() bool { return slow }, Gen: func(time.Time) []byte {
+	tr.Add("/etc/slow", &vfs.Node{Mode: 0o600, Size: vfs.Measured, More: &vfs.More{Slow: func() bool { return slow }}, Gen: func(time.Time) []byte {
 		if made++; slow {
 			time.Sleep(takes)
 		}

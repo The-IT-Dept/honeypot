@@ -145,8 +145,8 @@ func (b *builder) hostKeys(at time.Time) {
 		slow := func() bool { return !hostkey.Has(m) }
 		read := func() string { return must(hostkey.PublicFile(m, k)) }
 		like := must(hostkey.LikeRSA(m))
-		t.Add(p, &vfs.Node{Mode: 0o600, MTime: at, Size: int64(len(hostPrivate(m, like))), Slow: slow, Gen: func(time.Time) []byte { return []byte(hostPrivate(m, read())) }})
-		t.Add(p+".pub", &vfs.Node{Mode: 0o644, MTime: at, Size: int64(len(like)), Slow: slow, Gen: func(time.Time) []byte { return []byte(read()) }})
+		t.Add(p, &vfs.Node{Mode: 0o600, MTime: at, Size: int64(len(hostPrivate(m, like))), More: &vfs.More{Slow: slow}, Gen: func(time.Time) []byte { return []byte(hostPrivate(m, read())) }})
+		t.Add(p+".pub", &vfs.Node{Mode: 0o644, MTime: at, Size: int64(len(like)), More: &vfs.More{Slow: slow}, Gen: func(time.Time) []byte { return []byte(read()) }})
 	}
 }
 

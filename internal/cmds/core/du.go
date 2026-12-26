@@ -229,9 +229,9 @@ func du(ctx context.Context, p *shell.Proc) int {
 	stamp := func(i vfs.Info) time.Time {
 		switch when {
 		case "atime":
-			return i.ATime
+			return i.ATime.Time()
 		case "ctime":
-			return i.CTime
+			return i.CTime.Time()
 		}
 		return i.MTime
 	}

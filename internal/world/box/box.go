@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -90,8 +91,10 @@ type Box struct {
 	ready chan struct{}      // closed when it is made
 	homes *vfs.Homes         // those of Deps from then on, under the lock of boxes
 	base  int64              // what its tree takes, the same
-	pairs map[string]string  // each shared file: its path inside and on the host
-	seen  map[side]*vfs.Node // what each of the two was when they were last the same
+	fits  int64              // what homes held when all were last made to fit, the same
+	pairs map[string]string  // each shared file, but for those that came with the machine: its path inside and on the host
+	seen  map[side]*vfs.Node // what each of the two was when they were last the same, but for those again
+	gone  map[side]bool      // of those, what has been removed on one side and is known to be on the other
 	size  map[bool]int64     // of the overlay inside (true) and the host's, then
 	spare []string           // programs in its tree that the image does not have
 }
@@ -102,10 +105,13 @@ type boxKey struct {
 }
 
 const (
-	maxBoxes  = 48        // over all sources
-	perSource = 16        // enough for a pod on each node of the cluster, and one's way through those that were there
-	maxHeld   = 128 << 20 // of files, over all of them, those of the host that they mount too
+	maxBoxes  = 48 // over all sources
+	perSource = 16 // enough for a pod on each node of the cluster, and one's way through those that were there
 )
+
+// maxHeld is for files, over all of them, those of the host that they mount too. What images keep is as much again as a
+// quarter of it.
+var maxHeld = sync.OnceValue(func() int64 { return budget.Share(budget.Boxes) / 5 * 4 })
 
 var boxes = struct {
 	sync.Mutex
@@ -161,7 +167,7 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 		<-b.ready
 		return b
 	}
-	b = &Box{Spec: s, out: d, src: k.src, used: time.Now(), pairs: map[string]string{}, seen: map[side]*vfs.Node{}, size: map[bool]int64{}, ready: make(chan struct{})}
+	b = &Box{Spec: s, out: d, src: k.src, used: time.Now(), pairs: map[string]string{}, seen: map[side]*vfs.Node{}, gone: map[side]bool{}, size: map[bool]int64{}, ready: make(chan struct{})}
 	b.forget(k)
 	boxes.m[k] = b
 	boxes.Unlock() // the rest takes a while, and everybody comes by here
@@ -193,10 +199,18 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	b.Deps.Machine, b.Deps.Doors = &m, nil // its ports are not the machine's
 	t := b.tree(b.host())
 	b.Deps.Homes = vfs.NewHomes(t, 2)
+	b.Deps.Homes.Limit(maxHeld() / 2)
 	mark := b.host().Mark()
 	b.Deps.Homes.Mark = func(string) uint64 { return mark } // what is copied out is what the host has
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
 	b.lay()
+	if len(b.Binds) > 0 {
+		for _, in := range []bool{true, false} {
+			for _, p := range pick(in, b.FS(), b.host()).Overlay().Gone() {
+				b.gone[side{in, p}] = true
+			}
+		}
+	}
 	boxes.Lock()
 	defer boxes.Unlock()
 	if b.homes, b.base = b.Deps.Homes, int64(t.Len())*perFile; boxes.m[k] == b {
@@ -206,9 +220,9 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	return b
 }
 
-// perFile is what a file of the host takes in the tree of a container that mounts it, with its paths and what Sync
-// knows of it. The root of a machine comes to some eight megabytes.
-const perFile = 500
+// perFile is what a file of the host takes in the tree of a container that mounts it, with its paths. The root of a
+// machine comes to some four megabytes.
+const perFile = 300
 
 // forget makes room for k, whose old container goes in any case.
 func (b *Box) forget(k boxKey) {
@@ -264,7 +278,7 @@ func fit(made *Box) {
 				all, of[x.src] = all+n, of[x.src]+n
 			}
 		}
-		if all <= maxHeld {
+		if all <= maxHeld() {
 			return
 		}
 		var most boxKey
@@ -277,6 +291,19 @@ func fit(made *Box) {
 			return
 		}
 		drop(most)
+	}
+}
+
+// settle has others give way if this one has grown much since that was last looked at.
+func (b *Box) settle() {
+	boxes.Lock()
+	defer boxes.Unlock()
+	if b.homes == nil {
+		return
+	}
+	if n := b.homes.Bytes(); n > b.fits+1<<20 || n < b.fits {
+		b.fits = n
+		fit(b)
 	}
 }
 
@@ -372,7 +399,8 @@ func (b *Box) bind(t builder) {
 func (b *Box) share(t *vfs.Tree, at, from string, n *vfs.Node) {
 	c := *n
 	t.Add(at, &c)
-	if (n.Gen == nil || n.Slow != nil) && !kernel(from) {
+	// There are some twelve thousand that came with the machine, and Overlay.Gone tells of those that go.
+	if (n.Gen == nil || n.Slow()) && !kernel(from) && b.host().Overlay().Original(from) != n {
 		b.pairs[at], b.seen[side{false, from}] = from, n
 	}
 }
@@ -398,7 +426,13 @@ type side struct {
 func (b *Box) Sync(out bool) {
 	binds := b.binds()
 	if len(binds) == 0 {
+		if out {
+			b.settle()
+		}
 		return
+	}
+	if out {
+		defer b.settle() // once the lock is free
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -416,7 +450,7 @@ func (b *Box) Sync(out bool) {
 		}
 		for _, i := range from.Overlay().Own() {
 			q, ok := moved(i.Path, a, z)
-			if !ok || kernel(pick(out, q, i.Path)) || b.seen[side{out, i.Path}] == i.Node || i.Mode&fs.ModeDevice != 0 {
+			if !ok || kernel(pick(out, q, i.Path)) || b.knows(side{out, i.Path}, i.Node) || i.Mode&fs.ModeDevice != 0 {
 				continue
 			}
 			if at := pick(out, i.Path, q); b.pairs[at] != "" || len(b.pairs) < 2*maxGraft {
@@ -424,6 +458,8 @@ func (b *Box) Sync(out bool) {
 			}
 			b.seen[side{out, i.Path}] = i.Node
 			b.seen[side{!out, q}] = Put(to, q, i)
+			delete(b.gone, side{out, i.Path})
+			delete(b.gone, side{!out, q})
 		}
 	}
 	size := from.Overlay().Bytes()
@@ -443,6 +479,41 @@ func (b *Box) Sync(out bool) {
 			delete(b.seen, side{false, there})
 		}
 	}
+	for _, p := range from.Overlay().Gone() {
+		if b.gone[side{out, p}] {
+			continue
+		}
+		b.gone[side{out, p}] = true
+		for _, x := range binds {
+			a, z := x.from, x.at
+			if out {
+				a, z = z, a
+			}
+			if q, ok := moved(p, a, z); ok && !kernel(pick(out, q, p)) && (!out || !x.ro) {
+				_ = to.RemoveAll(q)
+				b.gone[side{!out, q}] = true
+			}
+		}
+	}
+}
+
+// knows reports whether n is what was at a place when both sides were last the same. If its visitor's files have been put
+// away since, it is another node with the same in it. The caller holds mu.
+func (b *Box) knows(at side, n *vfs.Node) bool {
+	was := b.seen[at]
+	if was == n {
+		return true
+	}
+	if was == nil || !was.Alike(n) {
+		return false
+	}
+	b.seen[at] = n
+	return true
+}
+
+// shares reports whether what is at a path inside is the host's, by what is mounted. The caller holds mu.
+func (b *Box) shares(p string) bool {
+	return slices.ContainsFunc(b.binds(), func(x bind) bool { _, ok := moved(p, x.at, x.from); return ok })
 }
 
 // moved is where p, which may be below a, is when a is at z.
@@ -470,7 +541,7 @@ func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 	default:
 		if i.Gen != nil {
 			if b := i.Gen(time.Now()); len(b) <= maxPut { // or it would have the size and nothing of what is in it
-				_ = f.WriteFile(p, b, i.Mode.Perm())
+				_ = f.GiveFile(p, b, i.Mode.Perm())
 			} else {
 				_ = f.WriteSized(p, nil, int64(len(b)), i.Rest, i.Mode.Perm())
 			}
@@ -479,7 +550,7 @@ func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 		} else if i.Len() > int64(len(i.Data)) {
 			_ = f.WriteSized(p, i.Data, i.Len(), i.Rest, i.Mode.Perm())
 		} else {
-			_ = f.WriteFile(p, i.Data, i.Mode.Perm())
+			_ = f.GiveFile(p, i.Data, i.Mode.Perm()) // both hold the same bytes
 		}
 		_ = f.Chmod(p, i.Mode)
 	}
@@ -515,7 +586,7 @@ func (b *Box) Mount(from, at string, idle func() (back func())) {
 		l, _ := host.ReadDir(todo[0])
 		for _, i := range l {
 			p := path.Join(todo[0], i.Name)
-			if i.Slow != nil && i.Slow() {
+			if i.Waits() {
 				_, _ = host.Open(p) // the wait is over before the lock: whoever is idle may have to wait for its turn again
 			}
 			all = append(all, entry{p, i})

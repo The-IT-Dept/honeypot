@@ -76,7 +76,7 @@ func (o *Overlay) Settled(by any, when When) []Written {
 
 // Recorded says that the content of the file at a clean path needs no more recording: the caller has done it.
 func (o *Overlay) Recorded(p string) {
-	o.mu.Lock()
+	o.hold()
 	defer o.mu.Unlock()
 	if f := o.files[p]; f != nil {
 		o.forget(f)
@@ -93,7 +93,7 @@ type digest struct {
 var seed = maphash.MakeSeed()
 
 func digestOf(n *Node) digest {
-	return digest{len(n.Data) + len(n.Tail), maphash.Bytes(seed, n.Data) ^ maphash.Bytes(seed, n.Tail)<<1}
+	return digest{len(n.Data) + len(n.Tail()), maphash.Bytes(seed, n.Data) ^ maphash.Bytes(seed, n.Tail())<<1}
 }
 
 func (o *Overlay) forget(f *inode) *entry {
@@ -111,7 +111,7 @@ func (o *Overlay) forget(f *inode) *entry {
 func (o *Overlay) wrote(p string, f *inode, by any) {
 	o.forget(f)
 	f.by = by
-	size := len(f.n.Data) + len(f.n.Tail)
+	size := len(f.n.Data) + len(f.n.Tail())
 	if by == nil || !f.n.Mode.IsRegular() || size == 0 || size == f.told.n && digestOf(f.n) == f.told {
 		return
 	}

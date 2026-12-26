@@ -370,7 +370,7 @@ func install(ctx context.Context, p *shell.Proc) int {
 			continue
 		}
 		if f.has("p") {
-			_ = p.FS.SetTimes(to, i.ATime, i.MTime, true)
+			_ = p.FS.SetTimes(to, i.ATime.Time(), i.MTime, true)
 		}
 		if err := finish(to); err != nil {
 			status = errf(p, "cannot change ownership of %s: %s", quote(d), errno(err))

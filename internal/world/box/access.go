@@ -33,7 +33,8 @@ type asked struct {
 
 const (
 	askedMax = 128 << 10 // of one source
-	askedAll = 16 << 20
+	askedAll = 8 << 20
+	lineCost = 24 // of each line, besides what is in it
 )
 
 // Asked keeps a line for the source's own access.log. The oldest lines go first, and the sources that asked longest ago.
@@ -50,10 +51,12 @@ func Asked(from netip.Addr, line string) {
 		a.at[key] = e
 	}
 	a.l.MoveToFront(e)
-	x := e.Value.(*asked) //nolint:forcetypeassert // nothing else goes in
-	x.lines, x.size, a.size = append(x.lines, line), x.size+len(line), a.size+len(line)
+	x := e.Value.(*asked)                          //nolint:forcetypeassert // nothing else goes in
+	x.lines = append(x.lines, strings.Clone(line)) // with no room to spare, of which whoever made it may have left as much again
+	x.size, a.size = x.size+len(line)+lineCost, a.size+len(line)+lineCost
 	for x.size > askedMax {
-		x.size, a.size = x.size-len(x.lines[0]), a.size-len(x.lines[0])
+		n := len(x.lines[0]) + lineCost
+		x.size, a.size, x.lines[0] = x.size-n, a.size-n, ""
 		x.lines = x.lines[1:]
 	}
 	for a.size > askedAll {

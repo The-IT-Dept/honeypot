@@ -46,8 +46,8 @@ func containerFiles(t *vfs.Tree, m *identity.Machine, c world.Container) {
 		return []byte(web.Compact.JSON(web.At(Docker{}.Inspect(m, c, now), "HostConfig")))
 	})
 	t.Add(dir+"/"+c.ID+"-json.log", &vfs.Node{Mode: 0o640, MTime: c.Created, Size: vfs.Measured,
-		Gen:   func(now time.Time) []byte { b, _ := logFile(m, c, now, keptLines); return b },
-		Wrote: func(now time.Time) time.Time { _, last := logFile(m, c, now, 1); return last }})
+		Gen:  func(now time.Time) []byte { b, _ := logFile(m, c, now, keptLines); return b },
+		More: &vfs.More{Wrote: func(now time.Time) time.Time { _, last := logFile(m, c, now, 1); return last }}})
 }
 
 // configOf is what Docker writes down of a container, from what it says of it.

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -16,11 +17,13 @@ import (
 
 const (
 	maxSources = 256
-	perSource  = 16 << 20  // room for a payload in hexadecimal and what is done with it
-	allSources = 192 << 20 // for every service's state together
+	perSource  = 16 << 20 // room for a payload in hexadecimal and what is done with it
 )
 
 var stored atomic.Int64
+
+// allSources is for every service's state together.
+var allSources = sync.OnceValue(func() int64 { return budget.Share(budget.States) })
 
 // Quota is what one source has stored in one service. Add is safe for concurrent use.
 type Quota struct {
@@ -44,7 +47,7 @@ func (q *Quota) Add(d int) bool {
 	if q.gone {
 		return n <= 0
 	}
-	if n > 0 && (q.n+n > perSource || stored.Load()+n > allSources) {
+	if n > 0 && (q.n+n > perSource || stored.Load()+n > allSources()) {
 		return false
 	}
 	n = max(n, -q.n)
@@ -204,7 +207,7 @@ func (s *Sources[T]) For(a netip.Addr) T {
 	if s.m == nil {
 		s.m = map[string]*source[T]{}
 	}
-	for len(s.m) >= maxSources || stored.Load() > allSources*3/4 && len(s.m) > 0 {
+	for len(s.m) >= maxSources || stored.Load() > allSources()/4*3 && len(s.m) > 0 {
 		s.evict()
 	}
 	e := &source[T]{used: time.Now()}

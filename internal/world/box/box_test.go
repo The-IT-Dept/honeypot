@@ -89,7 +89,7 @@ func TestKeysInsideAContainer(t *testing.T) {
 	defer stop()
 	away, slow, charged := false, true, false
 	tr := world.Build(d.Machine, testkit.Now)
-	tr.Add("/etc/late.key", &vfs.Node{Mode: 0o600, Size: vfs.Measured, Slow: func() bool { return slow }, Gen: func(time.Time) []byte { charged = charged || slow && !away; slow = false; return []byte("late\n") }})
+	tr.Add("/etc/late.key", &vfs.Node{Mode: 0o600, Size: vfs.Measured, More: &vfs.More{Slow: func() bool { return slow }}, Gen: func(time.Time) []byte { charged = charged || slow && !away; slow = false; return []byte("late\n") }})
 	d.Homes = vfs.NewHomes(tr.Freeze(), 16)
 	host := d.Homes.For(shell.HomeKey(src)).As(0, 0)
 	const key = "/etc/ssh/ssh_host_rsa_key"

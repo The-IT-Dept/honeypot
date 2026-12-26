@@ -77,15 +77,19 @@ func (f *FS) MayWrite(p string, app bool) error {
 // WriteFile creates or replaces a file, keeping an existing one's owner and mode.
 func (f *FS) WriteFile(p string, data []byte, mode fs.FileMode) error {
 	return f.put(p, mode, false, len(data) > 0, func(n *Node) error {
-		n.Data, n.Size, n.Tail, n.Rest, n.Body = slices.Clone(data), 0, nil, Made, nil
+		n.holds(slices.Clone(data), 0, nil, Made, nil)
 		return nil
 	})
 }
 
-// GiveFile is WriteFile for data that nobody changes any more: it is kept as it is, not copied.
+// GiveFile is WriteFile for data that nobody changes any more: it is kept as it is, not copied, unless it is a small part
+// of what would be kept with it.
 func (f *FS) GiveFile(p string, data []byte, mode fs.FileMode) error {
+	if cap(data)-len(data) > len(data)/2 {
+		return f.WriteFile(p, data, mode)
+	}
 	return f.put(p, mode, false, len(data) > 0, func(n *Node) error {
-		n.Data, n.Size, n.Tail, n.Rest, n.Body, n.used = slices.Clip(data), 0, nil, Made, nil, nil
+		n.holds(slices.Clip(data), 0, nil, Made, nil)
 		return nil
 	})
 }
@@ -100,11 +104,12 @@ func (f *FS) AppendFile(p string, data []byte, mode fs.FileMode) error {
 // writes to it, it is an ordinary file with what is in it then.
 func (f *FS) Grow(p string, mode fs.FileMode, more func(now time.Time) []byte, last func(now time.Time) time.Time) error {
 	return f.put(p, mode, true, true, func(n *Node) error {
-		if n.Size != 0 || len(n.Tail) > 0 || n.Body != nil || len(n.Data) > maxGrown {
+		if n.Size != 0 || len(n.Tail()) > 0 || n.Body != nil || len(n.Data) > maxGrown {
 			return syscall.EFBIG
 		}
 		before := n.Data[:len(n.Data):len(n.Data)]
-		n.Size, n.Wrote, n.Weight = Measured, last, growing
+		n.Size = Measured
+		n.with(func(m *More) { m.Wrote, m.Weight = last, growing })
 		n.Gen = func(now time.Time) []byte { return append(before, more(now)...) }
 		return nil
 	})
@@ -118,7 +123,7 @@ const growing = 48 << 10
 
 func (f *FS) extend(n *Node, data []byte) error {
 	size := n.Len() + int64(len(data))
-	if int64(len(n.Data)+len(n.Tail)+len(data)) > f.o.lim.Bytes {
+	if int64(len(n.Data)+len(n.Tail())+len(data)) > f.o.lim.Bytes {
 		return syscall.ENOSPC
 	}
 	switch {
@@ -127,9 +132,10 @@ func (f *FS) extend(n *Node, data []byte) error {
 	case n.Size == 0:
 		n.grow(data)
 	case size <= maxWhole/2 && n.Rest != Hole:
-		n.Data, n.Size, n.Tail, n.Rest, n.Body = slices.Concat(whole(n, f.o.mark), data), 0, nil, Made, nil
+		n.holds(slices.Concat(whole(n, f.o.mark), data), 0, nil, Made, nil)
 	default:
-		n.Size, n.Tail = size, slices.Concat(n.Tail, data)
+		n.Size = size
+		n.with(func(m *More) { m.Tail = slices.Concat(m.Tail, data) })
 	}
 	return nil
 }
@@ -139,11 +145,13 @@ func (f *FS) extend(n *Node, data []byte) error {
 // arrives in thousands of pieces would otherwise be copied as many times.
 func (n *Node) grow(data []byte) {
 	had := int64(len(n.Data))
-	if n.used == nil || cap(n.Data)-len(n.Data) < len(data) || !n.used.CompareAndSwap(had, had+int64(len(data))) {
+	if used := n.more().used; used == nil || cap(n.Data)-len(n.Data) < len(data) || !used.CompareAndSwap(had, had+int64(len(data))) {
 		b := make([]byte, had, int(had)+len(data)+int(had)/4)
 		copy(b, n.Data)
-		n.Data, n.used = b, new(atomic.Int64)
-		n.used.Store(had + int64(len(data)))
+		used = new(atomic.Int64)
+		used.Store(had + int64(len(data)))
+		n.Data = b
+		n.with(func(m *More) { m.used = used })
 	}
 	n.Data = append(n.Data, data...)
 }
@@ -152,7 +160,7 @@ func (n *Node) grow(data []byte) {
 func (f *FS) WriteSized(p string, head []byte, size int64, rest Rest, mode fs.FileMode) error {
 	return f.put(p, mode, false, size > 0, func(n *Node) error {
 		h := slices.Clone(head[:min(int64(len(head)), max(size, 0))])
-		n.Data, n.Size, n.Tail, n.Rest, n.Body = h, 0, nil, Made, nil
+		n.holds(h, 0, nil, Made, nil)
 		if size > int64(len(h)) {
 			n.Size, n.Rest = size, rest
 		}
@@ -185,10 +193,9 @@ func (f *FS) CopyFrom(other *FS, from, to string, mode fs.FileMode) error {
 		return perr("read", from, syscall.EINVAL)
 	}
 	return f.put(to, mode, false, src.size > 0, func(n *Node) error {
-		n.Data, n.Size, n.Tail, n.Rest, n.Body = src.head, 0, nil, Made, nil
-		n.used = nil // which was of the array that it had: see grow
+		n.holds(src.head, 0, nil, Made, nil)
 		if src.size > int64(len(src.head)) {
-			n.Size, n.Tail, n.Rest, n.Body = src.size, src.Tail, src.Rest, src.Body
+			n.holds(src.head, src.size, src.Tail(), src.Rest, src.Body)
 		}
 		return f.fits(n)
 	})
@@ -209,21 +216,22 @@ func (f *FS) Truncate(p string, size int64, alloc bool, mode fs.FileMode) error 
 		case size == old:
 			return nil
 		case size <= int64(len(n.Data)):
-			n.Data, n.Size, n.Tail, n.Rest, n.Body = n.Data[:size:size], 0, nil, Made, nil
+			n.holds(n.Data[:size:size], 0, nil, Made, nil)
 			return nil
 		case size < old:
-			keep := max(0, int64(len(n.Tail))-(old-size))
-			n.Size, n.Tail = size, n.Tail[:keep:keep]
+			keep := max(0, int64(len(n.Tail()))-(old-size))
+			n.Size = size
+			n.with(func(m *More) { m.Tail = m.Tail[:keep:keep] })
 			return nil
-		case n.Body != nil && len(n.Data)+len(n.Tail) == 0:
+		case n.Body != nil && len(n.Data)+len(n.Tail()) == 0:
 			if n.Body = n.Body.Slice(0, old).Join(zeros(size - old)); n.Body == nil {
 				return syscall.ENOSPC
 			}
 			n.Size = size
-		case old == int64(len(n.Data)) || len(n.Tail) == 0 && n.Rest != Made:
+		case old == int64(len(n.Data)) || len(n.Tail()) == 0 && n.Rest != Made:
 			n.Size, n.Rest = size, rest
 		case old <= maxWhole/2:
-			n.Data, n.Size, n.Tail, n.Rest, n.Body = whole(n, f.o.mark), size, nil, rest, nil
+			n.holds(whole(n, f.o.mark), size, nil, rest, nil)
 		default:
 			return syscall.ENOSPC
 		}
@@ -296,7 +304,8 @@ func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*
 	}
 	c := *n
 	if c.Gen != nil { // a log: it is an ordinary file from now on
-		c.Data, c.Gen, c.Wrote, c.Weight, c.derived = c.Gen(now), nil, nil, 0, false
+		c.Data, c.Gen = c.Gen(now), nil
+		c.with(func(m *More) { m.Wrote, m.Weight, m.derived = nil, 0, false })
 		if c.Size <= int64(len(c.Data)) {
 			c.Size = 0
 		}
@@ -304,7 +313,7 @@ func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*
 	if err := change(&c); err != nil {
 		return r, nil, err
 	}
-	c.MTime, c.CTime, c.ATime, c.BTime = now, now, n.Accessed(), n.Born()
+	c.MTime, c.CTime, c.ATime, c.BTime = now, StampOf(now), StampOf(n.Accessed()), StampOf(n.Born())
 	if f.UID != 0 {
 		c.Mode &^= fs.ModeSetuid | fs.ModeSetgid
 	}
@@ -424,7 +433,7 @@ func (f *FS) link(old, p string) (string, *Node, error) {
 	}
 	now := f.now()
 	c := *n
-	c.CTime, c.BTime = now, n.Born()
+	c.CTime, c.BTime = StampOf(now), StampOf(n.Born())
 	i := f.o.own(a)
 	i.n, i.quiet = &c, false
 	i.names++
@@ -505,13 +514,13 @@ func (f *FS) remove(p string, all bool) error {
 // unlink takes a name away and tells its directory, and the names that are left, the time.
 func (f *FS) unlink(r string, now time.Time) {
 	i := f.o.files[r]
-	if i == nil && len(f.o.base.links[f.o.base.nodes[r]]) > 1 {
+	if i == nil && len(f.o.base().links[f.o.base().nodes[r]]) > 1 {
 		i = f.o.own(r)
 	}
 	f.o.drop(r)
 	if i != nil && i.names > 0 {
 		c := *i.n
-		c.CTime, c.BTime = now, i.n.Born()
+		c.CTime, c.BTime = StampOf(now), StampOf(i.n.Born())
 		i.n = &c
 	}
 	f.o.touch(path.Dir(r), now)
@@ -629,7 +638,7 @@ func (f *FS) rename(from, to string) (string, *Node, error) {
 	}
 	i := f.o.files[b]
 	c := *i.n
-	c.CTime, c.BTime = now, i.n.Born()
+	c.CTime, c.BTime = StampOf(now), StampOf(i.n.Born())
 	i.n = &c
 	f.o.touch(path.Dir(a), now)
 	f.o.touch(path.Dir(b), now)
@@ -682,9 +691,9 @@ func (f *FS) SetTimes(p string, atime, mtime time.Time, follow bool) error {
 		if f.UID != n.UID && !f.can(n, 2) {
 			return syscall.EACCES
 		}
-		n.ATime = n.Accessed()
+		n.ATime = StampOf(n.Accessed())
 		if !atime.IsZero() {
-			n.ATime = atime
+			n.ATime = StampOf(atime)
 		}
 		if !mtime.IsZero() {
 			n.MTime = mtime
@@ -719,13 +728,13 @@ func (f *FS) change(op, p string, follow bool, do func(*Node) error) error {
 		return perr(op, p, syscall.EPERM)
 	}
 	c := *n
-	c.BTime = n.Born()
+	c.BTime = StampOf(n.Born())
 	if err := do(&c); err != nil {
 		return perr(op, p, err)
 	}
 	if f.live(r) {
 		return nil
 	}
-	c.CTime = f.now()
+	c.CTime = StampOf(f.now())
 	return perr(op, p, f.o.replace(r, &c))
 }

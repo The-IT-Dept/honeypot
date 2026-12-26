@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"net/netip"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,16 +81,14 @@ type Hold struct {
 	tally
 }
 
-// New makes an Account. By default a source may hold a twenty-fifth of the memory limit and all of them a third: 44 MB
-// and 370 MB of 1100 MB. The rest is for the honeypot itself, for the files attackers leave, and for garbage.
+// New makes an Account. By default a source may hold a twenty-fifth of the memory limit and all of them a quarter: 44 MB
+// and 275 MB of 1100 MB. For the rest see Share.
 func New(o Options) *Account {
 	if o.Limit == 0 {
-		if o.Limit = debug.SetMemoryLimit(-1); o.Limit == math.MaxInt64 {
-			o.Limit = unlimited
-		}
+		o.Limit = Limit()
 	}
 	if o.Total == 0 {
-		o.Total = o.Limit / 3
+		o.Total = o.Limit / 100 * Programs
 	}
 	if o.PerSource == 0 {
 		o.PerSource = o.Limit / 25
@@ -177,12 +174,15 @@ func (h *Hold) Account() *Account {
 
 // Charge takes n bytes, or nothing and returns ErrSpent. Call it before allocating. When everything is taken it makes
 // room at the cost of whoever has most, if this source has less than its even share, and waits a moment for that: do not
-// hold a lock that others need.
+// hold a lock that others need. While Press finds memory short, large charges get nothing.
 func (h *Hold) Charge(n int64) error {
 	if h == nil || h.a == nil || n == 0 {
 		return nil
 	}
 	a := h.a
+	if n >= large && near.Load() {
+		return ErrSpent
+	}
 	if a.grown.tight.Load() && !a.grown.settled(h, n) {
 		return ErrSpent
 	}

@@ -39,7 +39,7 @@ type peerKey struct {
 const (
 	maxPeers   = 24       // all that one site has, twice: tests have several
 	peerHomes  = 64       // overlays of each
-	peerMemory = 16 << 20 // and what they hold together, which is taken from what the first machine may
+	peerMemory = 48 << 20 // and what they hold together, more than any one of them may; it is taken from what the first machine may
 )
 
 var peers = struct {
@@ -90,9 +90,14 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 	peers.Unlock()
 	p.once.Do(func() {
 		d := main
-		t := world.Build(m, time.Now())
-		t.Like(main.Homes.Base())
-		d.Machine, d.Homes, d.Options, d.Node, d.Zones, d.Fronts, d.Doors = m, vfs.NewHomes(t, peerHomes), nil, "", nil, nil, nil // the network does not reach it
+		now := time.Now()
+		build := func() *vfs.Tree { // the same each time
+			t := world.Build(m, now)
+			t.Like(main.Homes.Base())
+			return t
+		}
+		d.Machine, d.Homes, d.Options, d.Node, d.Zones, d.Fronts, d.Doors = m, vfs.NewHomes(build(), peerHomes), nil, "", nil, nil, nil // the network does not reach it
+		d.Homes.Remake(build)
 		d.Homes.Limit(peerMemory)
 		d.Homes.Within(main.Homes)
 		// Nobody has a password that is right at the first try: only what lies about opens anything, or what they set.
@@ -135,7 +140,7 @@ func Unmade(d svc.Deps, src, a netip.Addr) *identity.Machine {
 	}
 	main := Home(d)
 	m := world.Neighbour(main.Machine, a)
-	if main.Memory != nil && len(main.Memory.Load(shelfOf(m), shell.HomeKey(src))) > 0 {
+	if main.Memory != nil && (svc.Shelf{Memory: main.Memory, Kind: shelfOf(m)}).Has(shell.HomeKey(src)) {
 		return nil
 	}
 	return m

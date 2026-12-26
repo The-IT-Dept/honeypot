@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/the-it-dept/honeypot/internal/big"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // The files of a published model hold the tensors that its architecture has, in about the order in which its makers
@@ -26,6 +27,7 @@ type plan struct {
 	total  int64  // of the numbers
 	names  []blob // of the files
 	index  int64  // how long the list of them all is
+	list   listing
 }
 
 func (p *plan) name(x piece) string {
@@ -59,6 +61,7 @@ func planOf(name string) *plan {
 
 func newPlan(name string) *plan {
 	p := &plan{}
+	p.list.p = p
 	p.names, _ = published(name)
 	all := p.tensors(name)
 	left, used := make([]int64, len(p.names)), make([]int64, len(p.names))
@@ -117,7 +120,7 @@ func newPlan(name string) *plan {
 		}
 		all = kept
 	}
-	p.index += int64(len(p.indexHead()) + len("  }\n}\n") - 1)
+	p.index += int64(len(p.indexHead()) + len(indexTail) - 1)
 	return p
 }
 
@@ -125,23 +128,84 @@ func (p *plan) indexHead() string {
 	return fmt.Sprintf("{\n  \"metadata\": {\n    \"total_size\": %d\n  },\n  \"weight_map\": {\n", p.total)
 }
 
-// list is the file that says where every tensor is.
-func (p *plan) list() []byte {
-	type at struct{ name, file string }
-	var l []at
-	for i, s := range p.shards {
+// listing is the file that says where every tensor is. As a text it is up to eight megabytes, and whoever looks for a word
+// in all files reads those of every model on every machine: so there is one for all of them, which knows the order alone.
+type listing struct {
+	p     *plan
+	once  sync.Once
+	order []listed
+	at    []int64 // where in the text every listStep-th of them begins
+}
+
+// listed is a tensor and the file it is in.
+type listed struct {
+	piece
+	file uint16
+}
+
+const listStep = 64
+
+var _ vfs.Maker = (*listing)(nil)
+
+// Unmarked implements vfs.Unmarked.
+func (*listing) Unmarked() {}
+
+func (l *listing) sort() {
+	type named struct {
+		name string
+		listed
+	}
+	var all []named
+	for i, s := range l.p.shards {
 		for _, x := range s {
-			l = append(l, at{p.name(x), p.names[i].path})
+			all = append(all, named{l.p.name(x), listed{x, uint16(i)}}) //nolint:gosec // there are two hundred files at most
 		}
 	}
-	slices.SortFunc(l, func(a, b at) int { return strings.Compare(a.name, b.name) })
-	b := append(make([]byte, 0, p.index), p.indexHead()...)
-	for i, x := range l {
-		b = append(append(append(append(b, `    "`...), x.name...), `": "`...), x.file...)
-		b = append(b, pick(i == len(l)-1, "\"\n", "\",\n")...)
+	slices.SortFunc(all, func(a, b named) int { return strings.Compare(a.name, b.name) })
+	l.order = make([]listed, len(all))
+	n := int64(len(l.p.indexHead()))
+	for i, x := range all {
+		if l.order[i] = x.listed; i%listStep == 0 {
+			l.at = append(l.at, n)
+		}
+		n += int64(len(l.line(nil, i)))
 	}
-	return append(b, "  }\n}\n"...)
 }
+
+// line adds the i-th line to b.
+func (l *listing) line(b []byte, i int) []byte {
+	x := l.order[i]
+	b = append(append(append(append(b, `    "`...), l.p.name(x.piece)...), `": "`...), l.p.names[x.file].path...)
+	return append(b, pick(i == len(l.order)-1, "\"\n", "\",\n")...)
+}
+
+// Fill implements vfs.Maker.
+func (l *listing) Fill(b []byte, off int64, _ uint64) {
+	l.once.Do(l.sort)
+	take := func(s []byte) { // s is what is at off, or begins before it
+		if n := copy(b, s); n > 0 {
+			b, off = b[n:], off+int64(n)
+		}
+	}
+	if head := l.p.indexHead(); off < int64(len(head)) {
+		take([]byte(head[off:]))
+	}
+	var text []byte
+	for i, _ := slices.BinarySearch(l.at, off+1); len(b) > 0 && i > 0 && i <= len(l.at); i++ {
+		text = text[:0]
+		for k := (i - 1) * listStep; k < min(i*listStep, len(l.order)); k++ {
+			text = l.line(text, k)
+		}
+		if skip := off - l.at[i-1]; skip < int64(len(text)) {
+			take(text[skip:])
+		}
+	}
+	if end := l.p.index - off; len(b) > 0 && end <= int64(len(indexTail)) {
+		take([]byte(indexTail[int64(len(indexTail))-end:]))
+	}
+}
+
+const indexTail = "  }\n}\n"
 
 // tensors lists those of a model, in the order of its layers.
 func (p *plan) tensors(name string) (all []piece) {

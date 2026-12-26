@@ -424,14 +424,14 @@ func (b *builder) daemonFiles() {
 				b.WriteString(l.Line)
 			}
 			return b.Bytes()
-		}, Wrote: func(now time.Time) time.Time { return midnight(now) }})
+		}, More: &vfs.More{Wrote: func(now time.Time) time.Time { return midnight(now) }}})
 		cert, key := certs.Of(m, certs.OpenSSL).Files()
 		t.File(siteCert(m), 0o644, m.Installed.Add(26*time.Minute), cert)
 		t.Add(siteKey(m), &vfs.Node{Mode: 0o640, GID: id[1], MTime: m.Installed.Add(26 * time.Minute), Data: []byte(key)})
 		t.File("/usr/share/caddy/index.html", 0o644, CaddyBuilt, CaddyWelcome)
 		b.siteFiles(id[1])
 	} else if p.has("http") {
-		t.Add("/var/log/nginx/access.log", &vfs.Node{Mode: 0o640, UID: 33, GID: 4, MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte { return visits(m, midnight(now), now) }, Wrote: func(now time.Time) time.Time { return midnight(now) }})
+		t.Add("/var/log/nginx/access.log", &vfs.Node{Mode: 0o640, UID: 33, GID: 4, MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte { return visits(m, midnight(now), now) }, More: &vfs.More{Wrote: func(now time.Time) time.Time { return midnight(now) }}})
 		t.Add("/var/log/nginx/error.log", &vfs.Node{Mode: 0o640, UID: 33, GID: 4, MTime: m.Boot})
 	}
 	if id := ids["ollama"]; serving(m, nil).has("ollama") {

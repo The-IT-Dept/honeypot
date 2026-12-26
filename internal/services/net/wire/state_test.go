@@ -86,7 +86,7 @@ func TestStateIsBounded(t *testing.T) {
 			t.Error("20 MB for one source")
 		}
 	}
-	if n := stored.Load(); n > allSources {
+	if n := stored.Load(); n > allSources() {
 		t.Errorf("%d bytes are held", n)
 	}
 	for len(s.m) > 0 {

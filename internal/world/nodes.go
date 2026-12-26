@@ -211,7 +211,7 @@ func overlayNICs(m *identity.Machine) []NIC {
 // keyed adds a file that has a key in it, or something that a key has signed. It is made when somebody asks for its size
 // or its content; there reports whether that takes no time any more.
 func (b *builder) keyed(p string, mode fs.FileMode, at time.Time, there func() bool, f func() string) {
-	b.t.Add(p, &vfs.Node{Mode: mode, MTime: at, Size: vfs.Measured, Slow: func() bool { return !there() }, Gen: func(time.Time) []byte { return []byte(f()) }})
+	b.t.Add(p, &vfs.Node{Mode: mode, MTime: at, Size: vfs.Measured, More: &vfs.More{Slow: func() bool { return !there() }}, Gen: func(time.Time) []byte { return []byte(f()) }})
 }
 
 // podFiles is what the kubelet keeps on the disk of its pods: their logs, and the tokens of their service accounts.
@@ -248,7 +248,7 @@ func (b *builder) podFiles() {
 		v := d + "/volumes/kubernetes.io~projected/kube-api-access-" + PodHash(home, "volume/"+p.Name, 5) + "/"
 		b.keyed(v+"ca.crt", 0o644, at(p), hasCA, ca)
 		t.File(v+"namespace", 0o644, at(p), p.NS)
-		t.Add(v+"token", &vfs.Node{Mode: 0o600, MTime: at(p), Size: vfs.Measured, Slow: func() bool { return !pki.HasKey("sa") }, Gen: func(now time.Time) []byte {
+		t.Add(v+"token", &vfs.Node{Mode: 0o600, MTime: at(p), Size: vfs.Measured, More: &vfs.More{Slow: func() bool { return !pki.HasKey("sa") }}, Gen: func(now time.Time) []byte {
 			made := now.Truncate(40 * time.Minute) // the kubelet asks for a new one before the hour is over
 			return []byte(ServiceToken(m, Bound{NS: p.NS, Account: p.Account, Pod: p.Name, Node: m.Hostname}, made, 365*24*time.Hour))
 		}})

@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -27,7 +28,10 @@ func TestMovedIsCounted(t *testing.T) {
 		t.Errorf("%d bytes for 100 names", held-before)
 	}
 	again := NewOverlay(b, DefaultLimits)
-	again.restore(o.export())
+	var kept bytes.Buffer
+	s, _ := o.snapshot()
+	_ = s.write(&kept)
+	again.fill(&kept)
 	if n := again.Bytes(); n < held-before {
 		t.Errorf("%d bytes after a restart, not %d", n, held-before)
 	}
