@@ -342,6 +342,10 @@ func tunnel(ctx context.Context, p *shell.Proc, c net.Conn, r request) (code int
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	to := net.JoinHostPort(r.host, strconv.Itoa(r.port))
 	p.Sess.Go(func() {
+		if r.agent == "" { // nc
+			_, _ = fmt.Fprintf(c, "CONNECT %s HTTP/1.0\r\n\r\n", to)
+			return
+		}
 		_, _ = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %[1]s\r\nUser-Agent: %s\r\nProxy-Connection: Keep-Alive\r\n\r\n", to, strings.Join(strings.Fields(r.agent), " "))
 	})
 	var head strings.Builder

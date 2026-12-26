@@ -126,13 +126,13 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(loot.Masked(clip(strings.Join(p.Args, " "), 16<<10)), 4096)}})
 	}()
 	if r.socks != nil {
+		start := p.Now()
 		c, addr, e := r.bySocks(ctx, p, &a)
 		if e != fine {
 			outcome = pick(e == noSocks, "the proxy refused", "no proxy")
-			return a, e, pick(e == refused || e == noSocks, time.Millisecond, goneAfter)
+			return a, e, max(p.Now().Sub(start), time.Millisecond)
 		}
 		if addr.IsValid() && locate(p, addr) != outside {
-			start := p.Now()
 			a, e = ask(ctx, p, c, r.here())
 			a.at = addr
 			return a, e, p.Now().Sub(start)
@@ -272,9 +272,9 @@ func (r request) bySocks(ctx context.Context, p *shell.Proc, a *reply) (net.Conn
 	if e != fine {
 		return nil, addr, e
 	}
-	if a.doubt = throughSocks(ctx, p, c, r.socks, r.host, addr, r.port); a.doubt != "" {
+	if a.doubt = throughSocks(ctx, p, c, r.socks, r.host, addr, r.port, r.connect); a.doubt != "" {
 		_ = c.Close()
-		return nil, addr, noSocks
+		return nil, addr, pick(a.doubt == socksSilent, timedOut, noSocks)
 	}
 	return c, addr, fine
 }

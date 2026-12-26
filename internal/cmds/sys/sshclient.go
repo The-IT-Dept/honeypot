@@ -49,6 +49,7 @@ type target struct {
 	known            string // UserKnownHostsFile
 	batch, noPass    bool
 	noKey            bool
+	strict           bool // ExitOnForwardFailure
 	quiet            bool // it says nothing of its own but errors, and does not show the banner
 	changed          bool // the host has another key than it had
 	limit            time.Duration
@@ -99,6 +100,8 @@ func (t *target) configured(p *shell.Proc, given []string, file string) {
 			}
 		case "loglevel":
 			t.quiet = t.quiet || slices.Contains([]string{"QUIET", "FATAL", "ERROR"}, strings.ToUpper(v))
+		case "exitonforwardfailure":
+			t.strict = strings.EqualFold(v, "yes")
 		case "batchmode":
 			t.batch = strings.EqualFold(v, "yes")
 		case "passwordauthentication":

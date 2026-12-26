@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,7 +103,35 @@ func nc(ctx context.Context, p *shell.Proc) int {
 	limit := time.Duration(o.num("w", 0, 0, 3600)) * time.Second
 	status := 1
 	proto := pick(o.has("u"), "udp", "tcp")
+	talk := func(c net.Conn, a netip.Addr) {
+		linger := limit
+		if q := o.num("q", -1, -1, 3600); o.has("q") && q >= 0 {
+			linger = time.Duration(q)*time.Second + time.Nanosecond
+		} else if o.has("N") {
+			linger = pick(names.At(a, lo) == "termbin.com", 2*loot.Patience, 200*time.Millisecond) // it says something when it has it all
+		}
+		if limit > 0 {
+			c = hasty{c, limit}
+			_ = c.SetReadDeadline(time.Now().Add(limit))
+		}
+		traffic(ctx, p, c, p.Stdin, linger)
+	}
 	for port := lo; port <= hi && ctx.Err() == nil; port++ {
+		if via := o.get("x", ""); via != "" && !o.has("u") {
+			c := ncVia(ctx, p, o, via, host, port, limit)
+			if c == nil {
+				continue
+			}
+			if status = 0; o.has("v") {
+				warn(p, "Connection to %s %d port [tcp/*] succeeded!", host, port)
+			}
+			if o.has("z") {
+				_ = c.Close()
+			} else {
+				talk(c, netip.Addr{})
+			}
+			continue
+		}
 		a, e := reach(ctx, p, host, port, limit)
 		label := host
 		if _, err := netip.ParseAddr(host); err != nil && !o.has("n") {
@@ -122,17 +152,7 @@ func nc(ctx context.Context, p *shell.Proc) int {
 				ncDatagrams(ctx, p, a, port, limit)
 			default:
 				if c, e := join(ctx, p, a, port); e == fine {
-					linger := limit
-					if q := o.num("q", -1, -1, 3600); o.has("q") && q >= 0 {
-						linger = time.Duration(q)*time.Second + time.Nanosecond
-					} else if o.has("N") {
-						linger = pick(names.At(a, port) == "termbin.com", 2*loot.Patience, 200*time.Millisecond) // it says something when it has it all
-					}
-					if limit > 0 {
-						c = hasty{c, limit}
-						_ = c.SetReadDeadline(time.Now().Add(limit))
-					}
-					traffic(ctx, p, c, p.Stdin, linger)
+					talk(c, a)
 				}
 			}
 		case o.has("v"):
@@ -146,6 +166,48 @@ func nc(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	return status
+}
+
+// ncVia connects as "nc -x" does, through a proxy: one for SOCKS, or with "-X connect" one for HTTP. It says why it cannot.
+func ncVia(ctx context.Context, p *shell.Proc, o *opts, via, host string, port int, limit time.Duration) net.Conn {
+	kind := o.get("X", "5")
+	at, n := clip(via, 300), pick(kind == "connect", 3128, socksPort)
+	if h, s, err := net.SplitHostPort(at); err == nil {
+		at = h
+		n, _ = portOf(s)
+	}
+	a, e := reach(ctx, p, at, n, limit)
+	var c net.Conn
+	if e == fine {
+		c, e = join(ctx, p, a, n)
+	}
+	switch {
+	case e == noName:
+		warn(p, "nc: getaddrinfo for host \"%s\" port %d: %s", at, n, unresolved(p, at))
+		return nil
+	case e != fine:
+		if o.has("v") {
+			warn(p, "nc: connect to %s port %d (tcp) failed: %s", at, n, e)
+		}
+		return nil
+	case kind == "connect":
+		if limit > 0 {
+			_ = c.SetReadDeadline(time.Now().Add(limit))
+		}
+		if code := tunnel(ctx, p, c, request{host: host, port: port}); code/100 != 2 {
+			warn(p, "nc: Proxy error: \"HTTP/1.1 %d %s\"", code, http.StatusText(code))
+			_ = c.Close()
+			return nil
+		}
+		return c
+	}
+	to, _ := lookup(p, host)
+	if why := throughSocks(ctx, p, c, &url.URL{Scheme: pick(kind == "4", "socks4", "socks5h")}, host, to, port, limit); why != "" {
+		warn(p, "nc: read failed (0/%d): Broken pipe", pick(kind == "4", 8, 2))
+		_ = c.Close()
+		return nil
+	}
+	return c
 }
 
 // hasty is a connection that is over when nothing has gone either way for a time, as "nc -w" has it.
@@ -355,7 +417,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 				return 255
 			}
 			defer func() { _ = c.Close() }()
-			forwarding(ctx, q, c, t, forwards)
+			if !forwarding(ctx, q, c, t, forwards) {
+				return 255
+			}
 			ready()
 			if o.has("N") {
 				return waits(ctx, q, c)
@@ -391,7 +455,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	forwarding(ctx, p, c, t, forwards)
+	if !forwarding(ctx, p, c, t, forwards) {
+		return 255
+	}
 	if o.has("N") {
 		return waits(ctx, p, c)
 	}

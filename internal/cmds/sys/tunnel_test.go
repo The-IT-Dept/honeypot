@@ -25,6 +25,10 @@ func TestSOCKS(t *testing.T) {
 	b.wants("curl -s -x socks5h://127.0.0.1:1080 http://nosuch.example/; echo $?", "52\n")
 	b.wants("curl -s --socks5 127.0.0.1:1080 http://nosuch.example/; echo $?", "97\n")
 	b.wants("curl -s --socks5 127.0.0.1:22 http://"+node+"/ -m 3; echo $?", "97\n")
+	b.has("ssh -q -f -N -D 1081 -D 1082 -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+node+"; ss -ltnp | grep '\"ssh\"'", "fd=4", "fd=5")
+	b.wants("echo | nc -w1 -x 127.0.0.1:1080 "+node+" 22 | head -n1 | cut -c1-15; nc -zv -x localhost:1080 "+node+" 22 2>&1", "SSH-2.0-OpenSSH\nConnection to "+node+" 22 port [tcp/*] succeeded!\n")
+	b.wants("nc -x 127.0.0.1:1099 "+node+" 22 </dev/null 2>&1; echo $?; nc -w1 -x 127.0.0.1:22 "+node+" 22 </dev/null 2>/dev/null; echo $?", "1\n1\n")
+	b.has("nc -l 127.0.0.1 5555 >/dev/null & sleep 0.3; curl -sS -m 0.5 --socks5 127.0.0.1:5555 http://"+node+"/ 2>&1; echo $?", "curl: (28) Connection timed out after 5", "28\n")
 	b.wants("pkill -x ssh; sleep 1; curl -sk --socks5 127.0.0.1:1080 "+git+"; echo $?", "7\n")
 }
 
@@ -40,6 +44,20 @@ func TestSSHListensOnTheOtherMachine(t *testing.T) {
 	b.has(ssh+"'nc -w1 127.0.0.1 9999 </dev/null'", "SSH-2.0-OpenSSH")
 	b.has(strings.Replace(ssh, "-q ", "-R 9999:127.0.0.1:22 ", 1)+"hostname 2>&1", "Warning: remote port forwarding failed for listen port 9999\n", node+"\n")
 	b.has("pkill -x ssh; sleep 1; "+ssh+"'nc -z 127.0.0.1 9999 || echo gone; hostname'", "gone\n"+node+"\n")
+}
+
+// The sshd at the other end listens on the loopback address alone, and nowhere that something listens already: a port that
+// was taken over would have the visitor's own ssh end up on another machine.
+func TestSSHListensWhereItMay(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	node := world.Peers(m)[0].Name
+	ssh := func(args string) string {
+		return "ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -i /home/" + world.Staff(m)[0] + "/.ssh/id_ed25519 " + args + " root@" + node + " "
+	}
+	b.has(ssh("-f -N -R 22:127.0.0.1:22 -R 0.0.0.0:8022:127.0.0.1:22")+"2>&1; "+ssh("")+"'hostname; ss -ltn'", "Warning: remote port forwarding failed for listen port 22\n", node+"\n", " 127.0.0.1:8022 ")
+	b.has(ssh("-N -o ExitOnForwardFailure=yes -R 22:127.0.0.1:22")+"2>&1; echo $?", "Error: remote port forwarding failed for listen port 22\n255\n")
+	b.has(ssh("-N -o ExitOnForwardFailure=yes -L 22:127.0.0.1:22")+"2>&1; echo $?", "bind [127.0.0.1]:22: Address already in use\n", "255\n")
 }
 
 // The halves and the fingerprint of a key are told by its content, wherever it has been copied to.

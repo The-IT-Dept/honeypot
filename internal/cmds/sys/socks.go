@@ -20,7 +20,14 @@ import (
 
 const (
 	socksPort = 1080             // where a client looks for a proxy that has no port
-	socksWait = 20 * time.Second // for one end to say what it wants
+	socksWait = 20 * time.Second // for a client to say what it wants
+	proxyWait = 5 * time.Minute  // for a proxy to answer, as curl has it
+)
+
+// Why throughSocks failed, in words that others than curl have to replace.
+const (
+	socksClosed = "connection to proxy closed"
+	socksSilent = "timed out"
 )
 
 // socksOf is the proxy that curl goes through, if that is one for any protocol: from its own options or among those that
@@ -51,12 +58,19 @@ func (r request) proxy() *url.URL {
 	return r.via
 }
 
-// throughSocks asks the proxy at the other end of c for a way to a host. why is what curl says when it does not get one.
-func throughSocks(ctx context.Context, p *shell.Proc, c net.Conn, via *url.URL, host string, at netip.Addr, port int) (why string) {
+// throughSocks asks the proxy at the other end of c for a way to a host, and waits for limit, or as long as curl if that is
+// 0. why is what curl says when it does not get one.
+func throughSocks(ctx context.Context, p *shell.Proc, c net.Conn, via *url.URL, host string, at netip.Addr, port int, limit time.Duration) (why string) {
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
-	_ = c.SetDeadline(time.Now().Add(socksWait))
-	defer func() { _ = c.SetDeadline(time.Time{}) }()
-	const closed = "connection to proxy closed"
+	end := time.Now().Add(pick(limit > 0, limit, proxyWait))
+	_ = c.SetDeadline(end)
+	defer shell.Idle(ctx)()
+	defer func() {
+		_ = c.SetDeadline(time.Time{})
+		if why == socksClosed && !time.Now().Before(end) {
+			why = socksSilent
+		}
+	}()
 	send := func(b []byte) { p.Sess.Go(func() { _, _ = c.Write(b) }) }
 	name := host
 	if a, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
@@ -77,7 +91,7 @@ func throughSocks(ctx context.Context, p *shell.Proc, c net.Conn, via *url.URL, 
 		send(b)
 		r := make([]byte, 8)
 		if _, err := io.ReadFull(c, r); err != nil {
-			return closed
+			return socksClosed
 		}
 		if r[0] != 0 {
 			return "SOCKS4 reply has wrong version, version should be 0."
@@ -91,7 +105,7 @@ func throughSocks(ctx context.Context, p *shell.Proc, c net.Conn, via *url.URL, 
 	send(pick(secret, []byte{5, 2, 0, 2}, []byte{5, 1, 0}))
 	r := make([]byte, 256+8)
 	if _, err := io.ReadFull(c, r[:2]); err != nil {
-		return closed
+		return socksClosed
 	}
 	switch {
 	case r[0] != 5:
@@ -101,7 +115,7 @@ func throughSocks(ctx context.Context, p *shell.Proc, c net.Conn, via *url.URL, 
 		pass = clip(pass, 255)
 		send(append(append(append([]byte{1, byte(len(user))}, user...), byte(len(pass))), pass...))
 		if _, err := io.ReadFull(c, r[:2]); err != nil {
-			return closed
+			return socksClosed
 		}
 		if r[1] != 0 {
 			return fmt.Sprintf("User was rejected by the SOCKS5 server (%d %d).", r[0], r[1])
@@ -120,14 +134,14 @@ func throughSocks(ctx context.Context, p *shell.Proc, c net.Conn, via *url.URL, 
 	}
 	send(binary.BigEndian.AppendUint16(b, n))
 	if _, err := io.ReadFull(c, r[:5]); err != nil {
-		return closed
+		return socksClosed
 	}
 	if r[1] != 0 {
 		return fmt.Sprintf("cannot complete SOCKS5 connection to %s. (%d)", pick(name == "", at.String(), host), r[1])
 	}
 	left := map[byte]int{1: 4 + 2 - 1, 3: int(r[4]) + 2, 4: 16 + 2 - 1}[r[3]]
 	if _, err := io.ReadFull(c, r[:left]); err != nil || left == 0 {
-		return closed
+		return socksClosed
 	}
 	return ""
 }

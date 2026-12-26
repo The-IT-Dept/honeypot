@@ -143,24 +143,37 @@ func parseForward(kind byte, s string) (f forward, ok bool) {
 	return f, ok && ok2
 }
 
-// forwarding starts what each of them asks for, until ctx ends. t is the other end.
-func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, given []forward) {
+// forwarding starts what each of them asks for, until ctx ends. t is the other end. Without ok ssh has been told to give up.
+func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, given []forward) (ok bool) {
 	room := make(chan struct{}, maxCarried)
-	for _, f := range given[:min(len(given), maxForwards)] {
-		at, dial := p, func(to string) (net.Conn, error) { return c.DialContext(ctx, "tcp", to) }
+	for i, f := range given[:min(len(given), maxForwards)] {
+		at, dial, fd := p, func(to string) (net.Conn, error) { return c.DialContext(ctx, "tcp", to) }, 4+i
 		if f.kind == 'R' {
-			if at, dial = t.other(ctx, p, c, f), func(to string) (net.Conn, error) { return dialFrom(ctx, p, to) }; at == nil {
-				warn(p, "Warning: remote port forwarding failed for listen port %d", f.at.Port())
-				continue
+			at, dial, fd = t.other(ctx, p, c, f), func(to string) (net.Conn, error) { return dialFrom(ctx, p, to) }, 8+i
+			f.at = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), f.at.Port()) // whatever was asked for: GatewayPorts is off
+		}
+		var ear *shell.Listener
+		bad := "refused"
+		if at != nil {
+			if bad = hinders(at, f.at.Addr(), int(f.at.Port())); bad == "" {
+				var err error
+				if ear, err = at.Listen(shell.Ear{Addr: f.at, FD: fd, Backlog: 128}); err != nil {
+					bad = "Address already in use"
+				}
 			}
 		}
-		ear, err := at.Listen(shell.Ear{Addr: f.at, FD: pick(f.kind == 'R', 8, 4), Backlog: 128})
-		if err != nil {
-			if at != p {
+		if bad != "" {
+			if at != p && at != nil {
 				at.Procs.Kill(at.PID)
 			}
-			warn(p, "%s", pick(f.kind == 'R', fmt.Sprintf("Warning: remote port forwarding failed for listen port %d", f.at.Port()),
-				fmt.Sprintf("bind [%s]:%d: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: %[2]d\nCould not request local forwarding.", f.at.Addr(), f.at.Port())))
+			if f.kind == 'R' {
+				warn(p, "%s: remote port forwarding failed for listen port %d", pick(t.strict, "Error", "Warning"), f.at.Port())
+			} else {
+				warn(p, "bind [%s]:%d: %s\nchannel_setup_fwd_listener_tcpip: cannot listen to port: %[2]d\nCould not request local forwarding.", f.at.Addr(), f.at.Port(), bad)
+			}
+			if t.strict {
+				return false
+			}
 			continue
 		}
 		p.Sess.Go(func() {
@@ -185,6 +198,7 @@ func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, 
 			}
 		})
 	}
+	return true
 }
 
 // other is the sshd that listens for -R, where the server has agreed to it, or nil. Its programs find the port there,
