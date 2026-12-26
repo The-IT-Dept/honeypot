@@ -95,7 +95,7 @@ sudo install -m 0644 honeypot.service /etc/systemd/system/ && sudo systemctl ena
 
 - **No attacker's input reaches the host.** The shell is an interpreter inside the program, its files are in memory, and its commands are Go functions. The source has no way to start another program, and a test reads the source to make sure: `os/exec`, `unsafe` and plugins are forbidden everywhere, and real files and outgoing connections in all but a few named packages, none of which speaks a protocol.
 - **Nobody else is attacked through it.** Mail is accepted and kept. Tunnels, proxies and callbacks are recorded and refused, or answered by a pretence. A datagram never gets an answer longer than itself, except from DNS, which gives a stranger at most twice the length of the question and is limited for each source.
-- **The one exception is off by default.** `fetch` lets the pretend `wget` download a file so that you can study it: one GET, to a public address, a few times an hour.
+- **The one exception is off by default.** `fetch` lets the pretend `wget` download a file so that you can study it: one GET, to a public address, a few times an hour, and with no query but a random token.
 - **Everything has a limit:** connections, memory, time, output, files, logs. Disk use has a ceiling, and writing stops before the disk is full.
 - **Attacker text is handled as hostile** to you as well, in the terminal and in the dashboard.
 - **Each install is a different machine.** Names, serial numbers, keys and bait come from a secret seed.

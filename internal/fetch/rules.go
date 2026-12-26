@@ -11,19 +11,23 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
-// plain is the only shape of URL that is fetched. It has no user, query, fragment or escape, so it cannot carry an
-// exploit to somebody else's server.
+// plain is the shape of a URL that is fetched. It has no user, fragment or escape, and a query only as ticket has it, so it
+// cannot carry an exploit to somebody else's server.
 var plain = regexp.MustCompile(`^(https?)://([A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\])(?::([0-9]{1,5}))?(/[A-Za-z0-9._~/-]{0,199})?$`)
 
 // label is one part of a host name.
 var label = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 
-// check applies the rules that need only the URL.
-func (f *Fetcher) check(raw string) (*url.URL, error) {
+// check applies the rules that need only the URL, and who wants it.
+func (f *Fetcher) check(src netip.Addr, raw string) (*url.URL, error) {
 	no := func(why string) (*url.URL, error) { return nil, fmt.Errorf("%w: %s", svc.ErrFetchRefused, why) }
-	m := plain.FindStringSubmatch(raw)
+	address, query, asks := strings.Cut(raw, "?")
+	m := plain.FindStringSubmatch(address)
 	if m == nil {
 		return no("not a plain download URL")
+	}
+	if asks && !ticket(m[4], query) {
+		return no("a query that may do more than download")
 	}
 	if f.o.Bait != nil && f.o.Bait(raw) {
 		return no("it has a planted credential in it")
@@ -56,6 +60,9 @@ func (f *Fetcher) check(raw string) (*url.URL, error) {
 	u.Host = strings.ToLower(u.Host)
 	if f.o.Never != nil && f.o.Never(u) {
 		return no("a place that takes note of who asks")
+	}
+	if f.o.Tells != nil && f.o.Tells(src, u) {
+		return no("it says something of the machine or of who asked")
 	}
 	return u, nil
 }

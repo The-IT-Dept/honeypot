@@ -1,7 +1,7 @@
 // Package fetch downloads the files attackers ask the pretend machine to download, so they can be studied. It is the
 // one place where an attacker's words make the honeypot open a connection, so it is off by default and strict: a plain
-// GET for a plain URL, only to a public address, seldom, and never twice in an hour for the same thing. That makes it
-// useless for attacking, scanning or flooding anybody.
+// GET for a plain URL, whose only query may be a token that chance has made, only to a public address, seldom, and never
+// twice in an hour for the same thing. That makes it useless for attacking, scanning or flooding anybody.
 package fetch
 
 import (
@@ -45,6 +45,9 @@ type Options struct {
 	// Never says of an address that it is not for asking, whoever wants it and wherever a redirect came from: at some a
 	// request is a message by itself, or tells its owner who asks.
 	Never func(*url.URL) bool
+	// Tells says of an address that whoever gets the request would learn something from it: of the pretend machine, or of
+	// src, who wants it.
+	Tells func(src netip.Addr, u *url.URL) bool
 }
 
 // Fetcher implements svc.Fetcher.
@@ -125,7 +128,7 @@ func (f *Fetcher) Fetch(ctx context.Context, src netip.Addr, raw string) ([]byte
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for range maxHops + 1 {
-		u, err := f.check(raw)
+		u, err := f.check(src, raw)
 		if err != nil {
 			return nil, "", err
 		}
