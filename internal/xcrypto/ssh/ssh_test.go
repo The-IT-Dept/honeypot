@@ -544,3 +544,49 @@ func testConfigFuzz(t *testing.T) *ServerConfig {
 	c.HostKeys = c.HostKeys[1:]
 	return c
 }
+
+// A login bound to the host key names that key in the question whether a key would do as well, which is how libssh 0.12
+// asks and OpenSSH's client does not.
+func TestABoundLoginAsksFirst(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	mine, _ := gossh.NewSignerFromKey(key)
+	cfg := testConfig(t)
+	theirs := cfg.HostKeys[len(cfg.HostKeys)-1].PublicKey().Marshal()
+	const bound = "publickey-hostbound-v00@openssh.com"
+	for name, c := range map[string]struct {
+		method, hostKey string
+		ok              bool
+	}{
+		"plain": {"publickey", "", true}, "bound": {bound, string(theirs), true},
+		"to another": {bound, string(mine.PublicKey().Marshal()), false}, "to none": {bound, "", false},
+	} {
+		client, server := pair(t)
+		go io.Copy(io.Discard, client) //nolint:errcheck // until it is closed
+		conn := &Conn{config: cfg, transport: &handshakeTransport{conn: newTransport(server, bufio.NewReader(server), rand.Reader),
+			config: cfg, sessionID: []byte("a session"), writePacketsLeft: 9, writeBytesLeft: 1 << 20}}
+		p := appendString(appendString([]byte{0}, "ssh-ed25519"), string(mine.PublicKey().Marshal()))
+		if c.method == bound {
+			p = appendString(p, c.hostKey)
+		}
+		var last keyAnswer
+		req := &userAuthRequestMsg{User: "root", Service: "ssh-connection", Method: c.method, Payload: p}
+		if _, answered, err := conn.publicKey(req, &last); answered != c.ok || (err == nil) != c.ok {
+			t.Errorf("%s: the question: %v, %v", name, answered, err)
+		}
+		p[0] = 1
+		data := append(appendString(nil, "a session"), msgUserAuthRequest)
+		for _, s := range []string{req.User, req.Service, req.Method} {
+			data = appendString(data, s)
+		}
+		sig, err := mine.Sign(rand.Reader, append(data, p...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Payload = appendString(p, string(gossh.Marshal(sig)))
+		if done, _, err := conn.publicKey(req, &last); done != c.ok || (err == nil) != c.ok {
+			t.Errorf("%s: the signature: %v, %v", name, done, err)
+		}
+		server.Close()
+		client.Close()
+	}
+}

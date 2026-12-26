@@ -430,6 +430,16 @@ func (c *Conn) publicKey(req *userAuthRequestMsg, last *keyAnswer) (done, answer
 	if !ok {
 		return false, false, bad
 	}
+	var hostKey []byte
+	bound := req.Method != "publickey"
+	if bound { // with the question as well as with the signature: libssh asks so, OpenSSH's own client does not
+		if hostKey, p, ok = parseString(p); !ok {
+			return false, false, bad
+		}
+		if !slices.ContainsFunc(c.config.HostKeys, func(k gossh.Signer) bool { return bytes.Equal(k.PublicKey().Marshal(), hostKey) }) {
+			return false, false, errors.New("ssh: login bound to another host key") // sshd ends the connection too
+		}
+	}
 	algo := string(algoName)
 	if last.blob == nil || last.algo != algo || !bytes.Equal(last.blob, blob) {
 		*last = keyAnswer{algo, blob, c.config.PublicKey(c, algo, blob)}
@@ -443,13 +453,6 @@ func (c *Conn) publicKey(req *userAuthRequestMsg, last *keyAnswer) (done, answer
 	c.keys++ // sshd looks the key up each time
 	if !signed {
 		return false, true, c.transport.writePacket(gossh.Marshal(&userAuthPubKeyOkMsg{Algo: algo, PubKey: blob}))
-	}
-	var hostKey []byte
-	bound := req.Method != "publickey"
-	if bound {
-		if hostKey, p, ok = parseString(p); !ok {
-			return false, false, bad
-		}
 	}
 	raw, p, ok := parseString(p)
 	if !ok || len(p) > 0 {
@@ -466,11 +469,6 @@ func (c *Conn) verify(req *userAuthRequestMsg, algo string, blob, hostKey []byte
 	}
 	var sig gossh.Signature
 	if err := gossh.Unmarshal(raw, &sig); err != nil || sig.Format != algo {
-		return false
-	}
-	if bound && !slices.ContainsFunc(c.config.HostKeys, func(k gossh.Signer) bool {
-		return bytes.Equal(k.PublicKey().Marshal(), hostKey)
-	}) {
 		return false
 	}
 	data := appendString(nil, string(c.transport.sessionID))
