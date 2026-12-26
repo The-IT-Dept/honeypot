@@ -211,7 +211,7 @@ func (j *Journal) Write(e event.Event) {
 			s.tags = join(s, s.tags, e.Tags, 12)
 		}
 		return
-	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise() && (s == nil || looked(&e) == "") && !(e.Machine != "" && e.Kind == event.HTTPRequest):
+	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise() && (s == nil || looked(&e) == "") && (e.Machine == "" || e.Kind != event.HTTPRequest):
 		return
 	}
 	if s == nil {
