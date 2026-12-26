@@ -44,11 +44,16 @@ func Line(e event.Event) string {
 			s += "  accepted"
 		case "false":
 			s += "  refused"
+			if why := str("outcome"); why != "" {
+				s += ": " + why
+			}
 		}
 	case event.Command, event.Prompt:
 		s = e.Command
 	case "ssh.kex":
 		s = e.Client + "  hassh " + str("hassh")
+	case "ssh.fault":
+		s = "cut off before a login: " + strings.TrimSuffix(str("why")+", in "+str("method"), ", in ")
 	case "http.attack":
 		s = strings.TrimSpace(e.Method + " " + e.Path)
 		for _, t := range e.Tags {

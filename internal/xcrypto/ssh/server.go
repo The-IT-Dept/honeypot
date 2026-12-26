@@ -38,9 +38,15 @@ type ServerConfig struct {
 	Password  func(c *Conn, password Password) error
 	Keyboard  func(c *Conn, ask func(prompt string, echo bool) (string, error)) error
 	PublicKey func(c *Conn, algo string, blob []byte) error
+	// Signed, if set, is told how a signature with the key that PublicKey accepted last turned out: only now is it known
+	// whether the client gets in.
+	Signed func(c *Conn, right bool)
 
 	// Garbled, if set, is told of a password whose message ends the connection.
 	Garbled func(c *Conn, password string)
+	// Fault, if set, is told why we cut a client off that has not logged in, when something in its messages was to blame:
+	// what was wrong, and the way to log in that it had asked for last.
+	Fault func(c *Conn, why, method string)
 
 	// Banner, if set, is what the client is told before its first attempt is answered.
 	Banner func() string
@@ -108,6 +114,7 @@ type Conn struct {
 	transport     *handshakeTransport
 	mux           *mux
 	user, service string
+	method        string // asked for last
 	keys          int
 	clientVersion string
 }
@@ -161,6 +168,9 @@ func NewServerConn(nc net.Conn, config *ServerConfig) (*Conn, error) {
 			c.transport.last(err)
 		}
 		_ = nc.Close()
+		if why := fault(err); why != "" && cfg.Fault != nil {
+			cfg.Fault(c, why, c.method)
+		}
 	}
 	if c.transport != nil {
 		c.transport.free()
@@ -169,6 +179,17 @@ func NewServerConn(nc net.Conn, config *ServerConfig) (*Conn, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// fault is what was wrong with what a client sent, or nothing if it left by itself, was no SSH client or had no more tries.
+// All that this package finds wrong begins with its name, as do the errors of the one that it comes from.
+func fault(err error) string {
+	gone, stranger := (*disconnectMsg)(nil), (*IdentError)(nil)
+	why, ours := strings.CutPrefix(err.Error(), "ssh: ")
+	if !ours || errors.As(err, &gone) || errors.As(err, &stranger) || errors.Is(err, errTries) || errors.Is(err, errFailures) || strings.HasPrefix(why, "internal error") {
+		return ""
+	}
+	return why
 }
 
 func (c *Conn) handshake() error {
@@ -224,6 +245,8 @@ func (c *Conn) handshake() error {
 }
 
 var errTries = errors.New("ssh: too many authentication failures")
+
+const errFailures = fatal("Too many authentication failures")
 
 // maxAuthRequests ends a client that keeps asking about keys, which does not count as failing. maxEarly does the same
 // for whatever else it sends before it has logged in.
@@ -310,6 +333,7 @@ func (c *Conn) authenticate() error {
 				return err
 			}
 		}
+		c.method = req.Method
 		if n == 0 {
 			c.user, c.service = req.User, req.Service
 			if c.config.Banner != nil {
@@ -353,7 +377,7 @@ func (c *Conn) authenticate() error {
 			failures++
 		}
 		if failures >= c.config.MaxAuthTries {
-			return fatal("Too many authentication failures")
+			return errFailures
 		}
 		if err := c.transport.writePacket(gossh.Marshal(&userAuthFailureMsg{Methods: c.config.Methods})); err != nil {
 			return err
@@ -467,7 +491,11 @@ func (c *Conn) publicKey(req *userAuthRequestMsg, last *keyAnswer) (done, answer
 	if !ok || len(p) > 0 {
 		return false, false, bad
 	}
-	return c.verify(req, algo, blob, hostKey, bound, raw), false, nil
+	done = c.verify(req, algo, blob, hostKey, bound, raw)
+	if c.config.Signed != nil {
+		c.config.Signed(c, done)
+	}
+	return done, false, nil
 }
 
 // verify checks a signature over the login request (RFC 4252 section 7, and OpenSSH's PROTOCOL for the bound form).

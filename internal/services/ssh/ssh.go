@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,9 @@ const (
 	Kex event.Kind = "ssh.kex"
 	// Env is a variable a client asked for: Data["name"], ["value"], ["accepted"].
 	Env event.Kind = "ssh.env"
+	// Fault is a client that was cut off for something in its messages before it had logged in: Data["why"], and
+	// Data["method"] if it was logging in. It never gets to a login that would show it, and the fault may be ours.
+	Fault event.Kind = "ssh.fault"
 )
 
 const (
@@ -104,11 +108,12 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	l := &login{s: s, sess: c.Sess, ctx: ctx}
 	grace := time.AfterFunc(loginGrace, func() { _ = c.Close() })
 	conn, err := ssh.NewServerConn(c, &ssh.ServerConfig{Version: s.version, HostKeys: s.keys, Methods: s.methods, MaxAuthTries: maxAuth,
-		Password: l.password, Garbled: l.garbled, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Banner: l.banner, Go: c.Sess.Go, Memory: c.Hold,
+		Password: l.password, Garbled: l.garbled, Keyboard: l.keyboard, PublicKey: l.key, Signed: l.verified, Fault: l.fault, ClientInit: l.offer, Banner: l.banner, Go: c.Sess.Go, Memory: c.Hold,
 		Panicked: func(v any, stack []byte) {
 			c.Sess.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(v), "stack": string(stack)}})
 		}})
 	grace.Stop()
+	l.unsigned()
 	if err != nil {
 		if bad := (*ssh.IdentError)(nil); errors.As(err, &bad) && len(bad.Got) > 0 {
 			c.Sess.Tag("scanner")
@@ -133,11 +138,13 @@ type login struct {
 
 	name    string // as given
 	windows bool
-	how     string // the method that was accepted
-	with    string // and the key, as sshd logs it
-	signed  func() // tells Access that the client has its private half, which it shows after it offered it
-	tries   int    // that were refused
-	pid     int    // of the process that the machine's log names for them
+	how     string                              // the method that was accepted
+	with    string                              // and the key, as sshd logs it
+	signed  func()                              // tells Access that the client has its private half, which it shows after it offered it
+	asked   func(accepted bool, outcome string) // records the key that would do; nil if there is none, or it has been told of
+	told    func(accepted bool, outcome string) // the same, once it has been told of
+	tries   int                                 // that were refused
+	pid     int                                 // of the process that the machine's log names for them
 	user    shell.User
 	visitor box.Visit // on Linux
 	watch   *capture.Watch
@@ -176,8 +183,18 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 	} else {
 		no = !a.Password(src, name, e.Password, known)
 	}
-	l.log(c, e, method, !no, more)
 	l.how, l.with, l.signed = method, "", func() {}
+	if l.unsigned(); e.Key != "" && !no { // it is in when it has signed, and not everybody goes on to that
+		l.asked = func(accepted bool, outcome string) {
+			about := maps.Clone(more)
+			if outcome != "" {
+				about["outcome"] = outcome
+			}
+			l.log(c, e, method, accepted, about)
+		}
+	} else {
+		l.log(c, e, method, !no, more)
+	}
 	if e.Key != "" {
 		l.signed = func() { a.Signed(src, name, e.Key) }
 	}
@@ -204,6 +221,38 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 		return errRefused
 	}
 	return nil
+}
+
+// verified records a login with a key once the signature has been checked.
+func (l *login) verified(_ *ssh.Conn, right bool) {
+	tell := l.asked
+	if tell == nil && right { // it signed wrongly before
+		tell = l.told
+	}
+	if tell != nil {
+		l.asked, l.told = nil, tell
+		tell(right, map[bool]string{false: "the signature was wrong"}[right])
+	}
+}
+
+// unsigned records a key that the client only asked about, when it goes on to something else or away.
+func (l *login) unsigned() {
+	if l.asked != nil {
+		l.asked(false, "it only asked whether the key would do")
+	}
+	l.asked, l.told = nil, nil
+}
+
+// fault records why a client was cut off that never got to log in.
+func (l *login) fault(c *ssh.Conn, why, method string) {
+	d := map[string]any{"why": event.Cut(why, 300)}
+	if method != "" {
+		d["method"] = event.Cut(method, 100)
+	}
+	if l.hassh != "" {
+		d["hassh"] = l.hassh
+	}
+	l.sess.Log(event.Event{Kind: Fault, User: c.User(), Client: c.ClientVersion(), Data: d})
 }
 
 // over is what the source sees of the Linux machine.
