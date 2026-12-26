@@ -345,6 +345,9 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 	if v.Out.IsZero() {
 		return l
 	}
+	if least := v.In.Add(24 * time.Millisecond); v.Out.Before(least) { // what lets somebody in takes longer than his command
+		v.Out = least
+	}
 	if prog == "sshd" {
 		add(v.Out, 0, unit, prog, v.PID, "Received disconnect from %s:11: disconnected by user", from)
 		add(v.Out, 88, unit, prog, v.PID, "Disconnected from user %s %s", v.User, from)

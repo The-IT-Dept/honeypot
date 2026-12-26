@@ -244,7 +244,7 @@ func (l *login) arrive(name string, v box.Visit) box.Visit {
 	if v.PID == 0 {
 		v.PID = shell.NextPID(l.s.d, l.sess.Src.Addr(), time.Now())
 	}
-	v.User, v.UID, v.From, v.Port, v.To, v.Method, v.Key, v.In = name, l.user.UID, l.sess.From().String(), l.sess.Src.Port(), l.sess.DstPort, l.how, l.with, time.Now()
+	v.User, v.UID, v.From, v.Port, v.To, v.Method, v.Key, v.In = name, l.user.UID, l.sess.From().String(), l.sess.FromPort(), l.sess.DstPort, l.how, l.with, time.Now()
 	if v.Failed && !box.Known(l.over(), name) {
 		v.UID = -1
 	}

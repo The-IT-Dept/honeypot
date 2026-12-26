@@ -162,3 +162,21 @@ func TestNote(t *testing.T) {
 		t.Errorf("it grew to %d (%v)", len(i.Data), err)
 	}
 }
+
+// Who only runs a command is in before he is out.
+func TestInBeforeOut(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	o, now := d.Homes.For("a"), testkit.Now
+	v := Arrive(d.Machine, o, Visit{User: "root", From: "198.51.100.7", Port: 40000, Method: "password", In: now})
+	Depart(o, v.ID, now.Add(time.Millisecond))
+	var said []string
+	for _, l := range Journal(d.Machine, o, now.Add(-time.Minute), now.Add(time.Minute)) {
+		if strings.Contains(l.Text, "ession "+strconv.Itoa(v.ID)) {
+			said = append(said, l.Text[:3])
+		}
+	}
+	if len(said) < 2 || said[0] != "New" || said[len(said)-1] != "Rem" {
+		t.Errorf("%q", said)
+	}
+}

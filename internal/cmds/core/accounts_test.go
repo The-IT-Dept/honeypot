@@ -45,6 +45,7 @@ func TestAccounts(t *testing.T) {
 		"useradd: Permission denied.\nuseradd: cannot lock /etc/passwd; try again later.\neve sudo docker\neve\nroot\nnobody\n0\n/root\nsudo: nope: command not found\nFOO=1\nroot\n" {
 		t.Errorf("eve got %q", out)
 	}
+	b.want(`su -s /bin/sh -c 'sudo -l | tail -n+4' www-data`, "User www-data may run the following commands on "+b.d.Machine.Hostname+":\n    (ALL) NOPASSWD: ALL\n") // it is in no group that /etc/sudoers names
 	made := false
 	for _, e := range b.events(PersistAccount) {
 		made = made || e.User == "system" && strings.HasPrefix(e.Password, "$1$") && e.Data["action"] == "useradd"

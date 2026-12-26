@@ -601,6 +601,9 @@ func gitClone(ctx context.Context, p *shell.Proc, dir string, args []string) int
 		}
 		return 0
 	}
+	if !p.IsTTY(2) { // git shows how far it is to people only
+		return 0
+	}
 	n := 90 + p.Deps.Machine.Seed.Int("git/n/"+url, 4000)
 	warn(p, "remote: Enumerating objects: %d, done.\nremote: Counting objects: 100%% (%[1]d/%[1]d), done.\nremote: Compressing objects: 100%% (%[2]d/%[2]d), done.\nremote: Total %[1]d (delta %[3]d), reused %[4]d (delta %[3]d), pack-reused 0\nReceiving objects: 100%% (%[1]d/%[1]d), %.2[5]f MiB | 11.42 MiB/s, done.\nResolving deltas: 100%% (%[3]d/%[3]d), done.", n, n*2/3, n/3, n*3/4, float64(n)/310)
 	return 0

@@ -599,9 +599,28 @@ func (o Object) Escapes() (why []string) {
 	return slices.Compact(why)
 }
 
-// PodAddress is a pod's own address on the node n.
+// PodAddress is a pod's own address on the node n. The cluster's own come first, and nobody gets one of theirs.
 func PodAddress(m *identity.Machine, name string, n world.Host) string {
-	return fmt.Sprintf("10.244.%d.%d", 1+n.IP.As4()[3], 2+m.Seed.Int("kube/ip/"+name, 240))
+	taken := map[int]bool{}
+	give := func(name string) int {
+		i := 2 + m.Seed.Int("kube/ip/"+name, 240)
+		for taken[i] {
+			i = 2 + (i-1)%240
+		}
+		taken[i] = true
+		return i
+	}
+	last := 0
+	for _, p := range world.Pods(world.Neighbour(m, n.IP)) {
+		if i := give(p.Name); p.Name == name {
+			last = i
+			break
+		}
+	}
+	if last == 0 {
+		last = give(name)
+	}
+	return fmt.Sprintf("10.244.%d.%d", 1+n.IP.As4()[3], last)
 }
 
 // on puts a pod on a machine.
