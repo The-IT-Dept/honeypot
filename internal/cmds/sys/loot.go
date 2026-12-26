@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +22,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
@@ -129,47 +127,6 @@ func handed(p *shell.Proc, tool, method string, u *url.URL, head http.Header, bo
 	}
 	v.Lost(u.Hostname(), u.String(), q, body, "")
 	return a
-}
-
-// unsent records the files that a command was to bring to a machine of theirs that nobody reached: what it would have
-// taken away is as good to know as if it had. Of a directory it is what lies in it.
-func unsent(p *shell.Proc, tool, host string, files ...string) {
-	if a, ok := lookup(p, host); ok && (locate(p, a) == here || locate(p, a) == neighbour || world.Neighbour(p.Deps.Machine, a) != nil) {
-		return
-	}
-	var names []string
-	var data [][]byte
-	var size int64
-	left := maxPost
-	var add func(name string, deep int)
-	add = func(name string, deep int) {
-		i, err := p.FS.Stat(name)
-		if err != nil || len(names) == 16 {
-			return
-		}
-		if i.Mode.IsDir() && deep > 0 {
-			l, _ := p.FS.ReadDir(name)
-			for _, x := range l[:min(len(l), 64)] {
-				if !x.Mode.IsDir() || deep > 1 {
-					add(path.Join(name, x.Name), deep-1)
-				}
-			}
-			return
-		}
-		f, err := p.FS.Open(name)
-		if err != nil || !i.Mode.IsRegular() {
-			return
-		}
-		b, _ := io.ReadAll(io.NewSectionReader(f, 0, min(f.Size(), int64(left))))
-		left -= len(b)
-		names, data, size = append(names, name), append(data, b), size+f.Size()
-	}
-	for _, name := range files[:min(len(files), 16)] {
-		add(p.Path(strings.TrimRight(name, "/")), 3)
-	}
-	if len(names) > 0 {
-		outing(p, tool, size).Kept(host, tool, names, data)
-	}
 }
 
 // loot answers q where one of the places does, and where somebody brings something to a server that is known only because
