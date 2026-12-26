@@ -221,10 +221,12 @@ type quota struct {
 	waiting  int                        // goroutines that would be active if they did not wait
 	aside    int                        // active ones that let others have the processor just now
 	threads  int                        // all goroutines but the first of each program
+	crews    map[*process]crew          // of those numbers, the ones of each program that has threads or waits
+	spare    int                        // active threads beside another of their program, which need no place
 	entering map[*process]chan struct{} // by who asks for a place, or nil for the shell: closed once the last has it
 	asking   int                        // how many stand in line for one
 	unasked  int                        // and of those, how many are to give it back at once, since another has left
-	behind   []chan struct{}            // threads that wait for entering, or for the place of one that stops
+	behind   []follower                 // threads that wait for entering, or for the place of one that stops
 	programs []*process                 // those that run, oldest first
 	mercy    int64                      // programs killed for the line
 	shell    *process                   // that runs the line
@@ -255,10 +257,29 @@ func (b *quota) advance() {
 	b.since = now
 }
 
+// crew is how many threads a program has beside its first, and how many of all of them wait.
+type crew struct{ threads, waiting int }
+
+// spare is how many of its active threads need no place: all but one. Whatever of a program without threads waits, each
+// of its goroutines counts.
+func (c crew) spare() int {
+	if c.threads == 0 {
+		return 0
+	}
+	return max(c.threads-c.waiting, 0)
+}
+
+type follower struct {
+	who *process
+	run chan struct{}
+}
+
 // places is how many programs run: no more than there are, however many threads they have. The caller holds the lock.
+// It is not enough to know how many threads there are in all: a thread that waits for the lock of its program would then
+// have the place of another program that sleeps, and the one with that lock stand in line behind it.
 // A program may end while a goroutine that reads for it still waits: then active is less than nothing for a moment, and
 // the end of that wait is no reason to get a place, which nobody would give back.
-func (b *quota) places() int { return max(0, min(b.active, max(b.active+b.waiting-b.threads, 1))) }
+func (b *quota) places() int { return max(0, min(b.active, max(b.active-b.spare, 1))) }
 
 func (b *quota) tick() {
 	b.mu.Lock()
@@ -380,14 +401,32 @@ func (b *quota) leave() { b.change(-1, 0, 0) }
 // the program if that makes a difference. A thread whose program is standing in line already waits with it.
 func (b *quota) change(active, waiting, threads int) { b.changeOf(nil, active, waiting, threads) }
 
+// count adds to the numbers. The caller holds the lock.
+func (b *quota) count(who *process, active, waiting, threads int) {
+	b.active, b.waiting, b.threads = b.active+active, b.waiting+waiting, b.threads+threads
+	if waiting != 0 || threads != 0 {
+		c := b.crews[who]
+		b.spare -= c.spare()
+		c.waiting, c.threads = c.waiting+waiting, c.threads+threads
+		b.spare += c.spare()
+		if c == (crew{}) {
+			delete(b.crews, who)
+		} else {
+			if b.crews == nil {
+				b.crews = map[*process]crew{}
+			}
+			b.crews[who] = c
+		}
+	}
+}
+
 // changeOf is change for a thread of who. It must not wait for the place of another program, as its own may have one, which
-// the other then waits for. But programs that forked are in one quota: one that stops leaves its place to a thread that
-// waits, whoever's it is.
+// the other then waits for. One that stops while the program goes on leaves its place to another thread of it that waits.
 func (b *quota) changeOf(who *process, active, waiting, threads int) {
 	b.mu.Lock()
 	b.advance()
 	before := b.places()
-	b.active, b.waiting, b.threads = b.active+active, b.waiting+waiting, b.threads+threads
+	b.count(who, active, waiting, threads)
 	after := b.places()
 	entering := b.entering[who]
 	var in chan struct{}
@@ -409,10 +448,12 @@ func (b *quota) changeOf(who *process, active, waiting, threads int) {
 	switch {
 	case active > 0 && in == nil && entering != nil:
 		mine = make(chan struct{})
-		b.behind = append(b.behind, mine)
-	case active < 0 && after == before && len(b.behind) > 0: // else nobody would run in it, and the clock go on
-		close(b.behind[0])
-		b.behind = b.behind[1:]
+		b.behind = append(b.behind, follower{who, mine})
+	case active < 0 && after == before: // else nobody would run in it, and the clock go on
+		if i := slices.IndexFunc(b.behind, func(f follower) bool { return f.who == who }); i >= 0 {
+			close(b.behind[i].run)
+			b.behind = slices.Delete(b.behind, i, i+1)
+		}
 	}
 	b.mu.Unlock()
 	switch {
@@ -444,7 +485,7 @@ func (b *quota) changeOf(who *process, active, waiting, threads int) {
 		case <-b.ctx.Done():
 		}
 		b.mu.Lock()
-		b.behind = slices.DeleteFunc(b.behind, func(c chan struct{}) bool { return c == mine })
+		b.behind = slices.DeleteFunc(b.behind, func(f follower) bool { return f.run == mine })
 		b.mu.Unlock()
 	}
 }
