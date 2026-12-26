@@ -260,7 +260,8 @@ Nothing in the configuration turns the cluster on or off, and none of it needs a
 
 ## Where it ends
 
-- `-R` from a visitor's own client is agreed to, and no connection ever comes. Between the machines it works.
+- `-R` from a visitor's own client is agreed to, and no connection ever comes. Between the machines it works, on the loopback address. `-L` and `-D` listen on `127.0.0.1` alone, not on `::1`, and `ProxyCommand` does nothing.
+- A Slurm job of several nodes goes on when one of them is restarted, and `last -x` shows no shutdowns.
 - A pod that is made for a node which has been off for longer than five minutes stays there. The organisation's own web portal goes on listing the jobs of a node that is off.
 - The InfiniBand ports have no network interfaces: `/etc/modprobe.d` forbids IP over them, because some miners take a machine with many interfaces for a sandbox. Who removes that file and loads `ib_ipoib` still gets none.
 - The head keeps the time for the others, but answers no question over NTP.
