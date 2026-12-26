@@ -422,15 +422,16 @@ func newcomer(book *evidence.Casebook, j *evidence.Journal) func(from netip.Addr
 
 // readBack gives the journal the last day before the start, slowly, since there are visitors to answer.
 func readBack(ctx context.Context, dir string, started time.Time, j *evidence.Journal) {
-	past, n := evidence.NewJournal(), 0
+	past, n, began := evidence.NewJournal(), 0, time.Now()
 	past.Own = j.Own
 	_, _ = store.ScanDeeds(ctx, dir, started.Add(-24*time.Hour), func(e event.Event) error {
 		if n++; n%500 == 0 {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(5 * time.Millisecond):
+			case <-time.After(giveWay(time.Since(began))):
 			}
+			began = time.Now()
 		}
 		if e.Time.Before(started) {
 			past.Write(e)
@@ -438,6 +439,13 @@ func readBack(ctx context.Context, dir string, started time.Time, j *evidence.Jo
 		return nil
 	})
 	j.Take(past)
+}
+
+// giveWay is how long to stop after having worked for that long: three quarters of a processor are for visitors, who are
+// there from the first second and take a slow machine for a pretended one. If they are many, the work itself takes longer
+// and so do the stops.
+func giveWay(worked time.Duration) time.Duration {
+	return min(max(3*worked, 5*time.Millisecond), 2*time.Second)
 }
 
 // run is the honeypot. It returns when ctx ends, within ten seconds, or at once if something is wrong at the start.

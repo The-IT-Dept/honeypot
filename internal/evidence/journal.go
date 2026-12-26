@@ -590,6 +590,15 @@ var (
 	mails = regexp.MustCompile(`\b[\w.%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,5}[A-Za-z]{2,24}\b`)
 )
 
+// mayNamePool is a quick look at whether there is anything in a text for pools, which is slow.
+func mayNamePool(t string) bool {
+	if !strings.Contains(t, ":") {
+		return false
+	}
+	t = strings.ToLower(t)
+	return strings.Contains(t, "stratum") || strings.Contains(t, "-o ") || strings.Contains(t, "-o=") || strings.Contains(t, "--url")
+}
+
 // coders are hosts on which everybody has pages of their own, so that an address there does say whose it is.
 var coders = []string{"raw.githubusercontent.com", "gist.githubusercontent.com", "codeload.github.com", "github.com", "gitlab.com", "bitbucket.org", "pastebin.com", "transfer.sh", "is.gd", "bit.ly", "tinyurl.com", "t.me"}
 
@@ -635,7 +644,7 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 	}
 	for _, t := range []string{e.Command, text(e, "script"), text(e, "text"), text(e, "added"), text(e, "exec")} {
 		t = t[:min(len(t), maxLook)]
-		if strings.Contains(t, ":") {
+		if mayNamePool(t) {
 			for _, m := range pools.FindAllStringSubmatch(t, 4) {
 				p := strings.ToLower(m[1] + m[2])
 				home(Pool, p)
