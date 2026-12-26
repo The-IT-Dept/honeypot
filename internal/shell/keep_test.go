@@ -17,13 +17,14 @@ import (
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// A container is a world of its own. When it is gone, nothing that remembers its visitors may keep its files.
+// A container is a world of its own. When it is gone, nothing that remembers its visitors may keep its files, such as
+// the timer of a job that ended before it had one.
 func TestAWorldThatIsGoneIsForgotten(t *testing.T) {
 	files := func() weak.Pointer[vfs.Homes] {
 		d, _, stop := testkit.Deps()
 		defer stop()
 		s := svc.NewSession(d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22)
-		shell.New(shell.Options{Deps: d, Sess: s, User: "root", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}).Run(t.Context(), "echo a > /tmp/a; sleep 0 & wait")
+		shell.New(shell.Options{Deps: d, Sess: s, User: "root", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}).Run(t.Context(), "echo a > /tmp/a; for i in {1..200}; do : & done; wait")
 		s.End()
 		return weak.Make(d.Homes)
 	}()

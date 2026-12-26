@@ -34,6 +34,7 @@ type job struct {
 	struck bool  // by the kill of the last line
 	seq    int64 // when it was started or stopped, to tell which is the current job
 	life   *time.Timer
+	over   bool   // it has ended, and life must not run
 	mode   func() // puts the terminal back as the job had it
 }
 
@@ -210,7 +211,7 @@ func (r *runner) launch(ctx context.Context, text string, own bool, f func(conte
 		defer func() {
 			j.mu.Lock()
 			defer j.mu.Unlock()
-			if j.life != nil {
+			if j.over = true; j.life != nil {
 				j.life.Stop()
 			}
 		}()
@@ -341,6 +342,9 @@ func (r *runner) spawn(ctx context.Context, text string, f func(context.Context,
 		defer j.mu.Unlock()
 		j.life.Reset(maxJobLife)
 	})
+	if j.over { // before it had one, which would keep the whole machine for as long
+		j.life.Stop()
+	}
 	j.mu.Unlock()
 	r.jobs.add(j)
 	r.lastBg = j.pid
