@@ -265,6 +265,34 @@ func TestDatesFitTogether(t *testing.T) {
 	}
 }
 
+// A login from the bastion or the head node lies within one of the same person there, and no two share a terminal.
+func TestLoginsPassTheBastion(t *testing.T) {
+	for i := range 20 {
+		m := machine(fmt.Sprint("hops", i), "")
+		p, all := world.Peers(m), map[string][]world.Login{}
+		for _, h := range world.Hosts(m) {
+			all[h.IP.String()] = world.History(world.Neighbour(m, h.IP), now)
+		}
+		for ip, l := range all {
+			first := world.Neighbour(m, netip.MustParseAddr(ip)).First
+			if len(l) < 5 {
+				t.Errorf("seed %d: %d logins on %s", i, len(l), ip)
+			}
+			for k, x := range l {
+				if k > 0 && x.TTY == l[k-1].TTY && l[k-1].In.Before(x.Out) {
+					t.Errorf("seed %d: two at once on %s of %s", i, x.TTY, ip)
+				}
+				if ip == p[world.Bastion].IP.String() || x.In.Equal(first.Add(9*time.Minute)) {
+					continue
+				}
+				if !slices.ContainsFunc(all[x.From], func(y world.Login) bool { return y.User == x.User && y.In.Before(x.In) && y.Out.After(x.Out) }) {
+					t.Errorf("seed %d: %s came to %s at %v from %s, where he was not", i, x.User, ip, x.In, x.From)
+				}
+			}
+		}
+	}
+}
+
 func TestLogsAgreeBetweenReads(t *testing.T) {
 	m := machine("logs", "b300")
 	a := world.Journal(m, now.Add(-3*time.Hour), now)

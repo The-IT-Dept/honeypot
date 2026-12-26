@@ -99,45 +99,95 @@ type Login struct {
 	In, Out         time.Time
 }
 
-// History lists staff logins since the last boot, newest first. A later call only adds to it.
+// History lists staff logins since the last boot, newest first. A later call only adds to it. People come to the bastion
+// from their desks and go on from there to the other machines, some of them by the head node: who compares what last says
+// on two machines finds that the one login lies within the other.
 func History(m *identity.Machine, now time.Time) []Login {
-	s := Staff(m)
-	froms := []string{Peers(m)[5].IP.String(), Peers(m)[7].IP.String()} // the bastion and the head node
-	switch m.Role {
-	case "bastion": // people come to it from their desks
-		froms = []string{m.WinIP.String(), m.WinIP.String()}
-	case "head":
-		froms[1] = froms[0]
+	s, p := Staff(m), Peers(m)
+	bastion, head := m, m
+	if m.Role != "bastion" {
+		bastion = Neighbour(m, p[Bastion].IP)
+	}
+	if m.Role != "head" {
+		head = Neighbour(m, p[Head].IP)
 	}
 	var out []Login
-	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First.Add(-20*24*time.Hour)) && len(out) < 60; day = day.Add(-24 * time.Hour) {
-		l := fmt.Sprintf("login/%d", day.Unix())
-		if n := m.Own().Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
+	today := now.UTC().Truncate(24 * time.Hour)
+	for day := today; day.After(today.Add(-70 * 24 * time.Hour)); day = day.Add(-24 * time.Hour) {
+		if day.Weekday() == time.Sunday {
 			continue
 		}
-		in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
-		end := in.Add(time.Duration(180+m.Own().Int(l+"/len", 9000)) * time.Second)
-		if end.After(now.Add(-time.Hour)) || in.Before(m.First) && end.After(m.First) || in.Before(m.Boot) && end.After(m.Boot) {
-			continue
+		var both []Login
+		for k := range 2 {
+			l := fmt.Sprintf("login/%d/%d", day.Unix(), k)
+			x, ok := atDesk(bastion, day, l, k, m.WinIP.String())
+			if !ok {
+				continue
+			}
+			x.User = s[bastion.Own().Int(l+"/who", 2)]
+			if m.Role != "bastion" {
+				from := bastion
+				if h, ok := onward(head, x, l, bastion, now); ok && (m.Role == "head" || m.Own().Int(l+"/from", 2) == 0) {
+					x, from = h, head
+				}
+				if m.Role != "head" {
+					x, ok = onward(m, x, l, from, now)
+				} else {
+					ok = from == head
+				}
+			}
+			if ok && there(m, x, now) {
+				both = append(both, x)
+			}
 		}
-		out = append(out, Login{s[m.Own().Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Own().Int(l+"/tty", 2)), froms[m.Own().Int(l+"/from", 2)], in, end})
+		slices.SortFunc(both, func(a, b Login) int { return b.In.Compare(a.In) })
+		out = append(out, both...)
 	}
 	if len(out) == 0 || out[0].In.Before(m.First) {
 		in := m.First.Add(9 * time.Minute)
-		out = append([]Login{{s[0], "pts/0", froms[0], in, in.Add(47 * time.Minute)}}, out...)
+		from := p[Bastion].IP
+		if m.Role == "bastion" {
+			from = m.WinIP
+		}
+		out = append([]Login{{s[0], "pts/0", from.String(), in, in.Add(47 * time.Minute)}}, out...)
 	}
 	return out
 }
 
-// Slips are the logins that failed since the last boot, newest first: people inside who mistype.
+// atDesk is the k-th login of a day on the bastion, if there is one.
+func atDesk(m *identity.Machine, day time.Time, l string, k int, from string) (Login, bool) {
+	if m.Own().Int(l, 5) < 1+k {
+		return Login{}, false
+	}
+	in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
+	return Login{TTY: fmt.Sprintf("pts/%d", k), From: from, In: in, Out: in.Add(time.Duration(180+m.Own().Int(l+"/len", 9000)) * time.Second)}, true
+}
+
+// onward is where somebody who has logged in on a machine went from there, if to m.
+func onward(m *identity.Machine, x Login, l string, from *identity.Machine, now time.Time) (Login, bool) {
+	if m.Own().Int(l, 5) < 2 || !there(from, x, now) {
+		return x, false
+	}
+	n := int(x.Out.Sub(x.In).Seconds())
+	x.In = x.In.Add(time.Duration(20+m.Own().Int(l+"/in", n/3)) * time.Second)
+	x.Out, x.From = x.Out.Add(-time.Duration(4+m.Own().Int(l+"/out", n/4))*time.Second), from.PrivateIP.String()
+	return x, true
+}
+
+// there reports whether a machine ran all through a login, which is over, and still knows of it.
+func there(m *identity.Machine, x Login, now time.Time) bool {
+	return !x.Out.After(now.Add(-time.Hour)) && x.In.After(m.First.Add(-20*24*time.Hour)) && !(x.In.Before(m.First) && x.Out.After(m.First)) && !(x.In.Before(m.Boot) && x.Out.After(m.Boot))
+}
+
+// Slips are the logins that failed since the last boot, newest first: people inside who mistype, and then get in.
 func Slips(m *identity.Machine, now time.Time) []Login {
-	s, p := Staff(m), Peers(m)
 	var out []Login
-	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First) && len(out) < 40; day = day.Add(-24 * time.Hour) {
-		l := fmt.Sprintf("slip/%d", day.Unix())
-		in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
-		if m.Own().Int(l, 4) == 0 && in.Before(now) {
-			out = append(out, Login{s[m.Own().Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Own().Int(l+"/from", 2)].IP.String(), in, in})
+	for _, x := range History(m, now) {
+		l := fmt.Sprintf("slip/%d", x.In.Unix())
+		if m.Own().Int(l, 4) == 0 && x.In.After(m.First) && len(out) < 40 {
+			x.In, x.TTY = x.In.Add(-time.Duration(5+m.Own().Int(l+"/before", 9))*time.Second), "ssh:notty"
+			x.Out = x.In
+			out = append(out, x)
 		}
 	}
 	return out

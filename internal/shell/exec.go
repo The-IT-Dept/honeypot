@@ -758,7 +758,7 @@ func (r *runner) process(args string) Process {
 	if r.sh.tty != nil {
 		tty, stat = r.sys.TTY, "S+"
 	}
-	size := int64(3000 + len(args)*137%9000)
+	size := int64(3000+len(args)*137%9000) &^ 3 // memory comes in pages
 	return Process{PPID: max(r.pid, 1), User: r.sys.User.Name, TTY: tty, Stat: stat, Start: r.sys.Now(), VSZ: size * 3, RSS: size,
 		Args: event.Cut(args, 4096), CUDA: event.Cut(r.getVar("CUDA_VISIBLE_DEVICES"), 400)}
 }

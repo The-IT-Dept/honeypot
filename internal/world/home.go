@@ -88,7 +88,7 @@ func (b *builder) homes() {
 	put(".ssh/authorized_keys", 0o600, m.Installed, pub+mine)
 	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s\n  User %s\n  StrictHostKeyChecking no\n\nHost "+m.Story.Host("bastion")+"\n  HostName %s\n  User %[2]s\n", m.Story.Nodes(5), s[0], p[5].IP))
 	var known strings.Builder
-	for _, h := range p[:6] {
+	for _, h := range p { // to which they go, by what they typed
 		known.WriteString(h.Name + "," + h.IP.String() + " " + HostKey(m, h.IP) + "\n")
 	}
 	put(".ssh/known_hosts", 0o600, m.Installed, known.String())
