@@ -548,10 +548,11 @@ func conns(p *shell.Proc) []conn {
 			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 9100), scrape(m), "node_exporter", u.PID, 9, false})
 		}
 	}
-	api := 0
-	for _, x := range p.Procs.List() {
-		if m.Role == "head" && world.Name(x) == "kube-apiserver" {
-			api = x.PID
+	if m.Role == "head" || m.Role == "monitor" {
+		for _, x := range p.Procs.List() {
+			if n := world.Name(x); n == "kube-apiserver" || n == "prometheus" {
+				pids[n] = x.PID
+			}
 		}
 	}
 	for i, h := range world.Hosts(m) {
@@ -570,7 +571,7 @@ func conns(p *shell.Proc) []conn {
 			}
 		case "head":
 			if world.Clustered(n) {
-				out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 6443), kubelet(n), "kube-apiserver", api, 60 + i, false})
+				out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 6443), kubelet(n), "kube-apiserver", pids["kube-apiserver"], 60 + i, false})
 			}
 		case "monitor":
 			out = append(out, conn{scrape(n), netip.AddrPortFrom(h.IP, 9100), "prometheus", pids["prometheus"], 20 + i, false})

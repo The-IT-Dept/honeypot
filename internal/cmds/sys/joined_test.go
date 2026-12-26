@@ -263,3 +263,19 @@ func TestTheSeamsHold(t *testing.T) {
 		t.Error("the proxy's log is out of order")
 	}
 }
+
+// Both ends of the site's own connections belong to a program, and an administrator reads what the group adm may.
+func TestWhoHoldsAndWhoReads(t *testing.T) {
+	b := newSeat(t)
+	p, who := world.Peers(b.d.Machine), world.Staff(b.d.Machine)[0]
+	on := func(h world.Host, cmd string) string {
+		return b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 root@" + h.Name + " '" + cmd + "' 2>&1")
+	}
+	for i, prog := range map[int]string{world.Monitor: "prometheus", world.Head: "kube-apiserver"} {
+		if s := on(p[i], "ss -tnp"); !strings.Contains(s, `users:(("`+prog+`",pid=`) {
+			t.Errorf("%s does not hold its connections:\n%s", prog, s)
+		}
+	}
+	b.lacks("su - "+who+" -c 'tail -n1 /var/log/auth.log' 2>&1", "denied")
+	b.has("su - "+world.Staff(b.d.Machine)[1]+" -c 'tail -n1 /var/log/auth.log' 2>&1", "denied")
+}

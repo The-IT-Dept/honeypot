@@ -22,6 +22,8 @@ func TestSOCKS(t *testing.T) {
 		b.wants("curl -sk "+x+" "+git, "GitLab OK")
 	}
 	b.wants("curl -s --socks5 127.0.0.1:1080 http://"+node+":4; echo $?", "52\n") // ssh says yes before it has asked
+	b.wants("curl -s -x socks5h://127.0.0.1:1080 http://nosuch.example/; echo $?", "52\n")
+	b.wants("curl -s --socks5 127.0.0.1:1080 http://nosuch.example/; echo $?", "97\n")
 	b.wants("curl -s --socks5 127.0.0.1:22 http://"+node+"/ -m 3; echo $?", "97\n")
 	b.wants("pkill -x ssh; sleep 1; curl -sk --socks5 127.0.0.1:1080 "+git+"; echo $?", "7\n")
 }

@@ -171,10 +171,9 @@ func (o *Overlay) restore(b []byte) {
 			}
 			o.boot = fromNanos(k.Boot)
 			for _, m := range k.Moved[:min(len(k.Moved), maxMoved)] {
-				if o.moved == nil {
-					o.moved = map[string]struct{}{}
+				if len(m) <= 4095 && o.room(0, entryCost+int64(len(m))) {
+					o.remember(m)
 				}
-				o.moved[m] = struct{}{}
 			}
 			continue
 		}

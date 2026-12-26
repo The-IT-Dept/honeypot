@@ -24,10 +24,18 @@ func (o *Overlay) news(p string) {
 	if o.quiet || len(o.watch) == 0 || len(o.moved) >= maxMoved || !slices.ContainsFunc(o.watch, func(d string) bool { return strings.HasPrefix(p, d) && len(p) > len(d) && p[len(d)] == '/' }) {
 		return
 	}
+	o.remember(p)
+}
+
+// remember counts what it keeps as memory of the source's: a file that is made and removed leaves its name here.
+func (o *Overlay) remember(p string) {
 	if o.moved == nil {
 		o.moved = map[string]struct{}{}
 	}
-	o.moved[p] = struct{}{}
+	if _, ok := o.moved[p]; !ok {
+		o.moved[p] = struct{}{}
+		o.charge(entryCost + int64(len(p)))
+	}
 }
 
 // Unmoved reports whether Moved has nothing to say.
@@ -41,6 +49,7 @@ func (o *Overlay) Moved() []string {
 	l := make([]string, 0, len(o.moved))
 	for p := range o.moved {
 		l = append(l, p)
+		o.charge(-entryCost - int64(len(p)))
 	}
 	o.moved = nil
 	sort.Strings(l)

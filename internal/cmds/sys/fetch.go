@@ -183,6 +183,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		if !r.again {
 			unnamed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()))
 		}
+		if r.socks != nil { // whose ssh has said yes before it looked for the name
+			return a, empty, 0
+		}
 		d := patience(p, r.host, r.connect)
 		pause(ctx, p, d)
 		return a, noName, d

@@ -59,7 +59,7 @@ func New(o Options) *Shell {
 	u := Account(o.Deps, src, o.User)
 	over := o.Deps.Homes.For(HomeKey(src))
 	o.Deps = o.Deps.Seen(src)
-	sys := &Sys{Deps: o.Deps, Sess: o.Sess, User: u, FS: over.As(u.UID, u.GID), Start: utc(), Now: utc,
+	sys := &Sys{Deps: o.Deps, Sess: o.Sess, User: u, FS: Files(over, u), Start: utc(), Now: utc,
 		cols: o.Cols, rows: o.Rows, bare: o.Bare != nil}
 	sys.FS.Now = utc
 	if o.TTY {
