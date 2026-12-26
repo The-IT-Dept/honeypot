@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -49,12 +50,36 @@ func TestCarried(t *testing.T) {
 			t.Errorf("%s: %q", raw, got)
 		}
 	}
+	for raw, want := range map[string]bool{
+		"http://192.0.2.50/modules/" + x.M.Versions.Kernel + "/x.ko": false, "http://192.0.2.50/linux-headers-" + x.M.Versions.Kernel + "_amd64.deb": false, "http://192.0.2.50/" + x.M.Versions.Kernel + "-" + host: true, // what fits the kernel
+		"http://192.0.2.50/" + host + "ville/x": false, "http://192.0.2.50/my" + host: false, "http://192.0.2.50/a-" + host + "_1": true, "http://192.0.2.50/?a=x" + x.M.PrivateIP.String() + "0": false, // a longer word
+		"http://192.0.2.50/?" + host + "=1": true, "http://192.0.2.50/?" + b(id) + "&a=1": true, "http://192.0.2.50/?ip=" + world.Peers(x.M)[1].IP.String(): true,
+	} {
+		if got := Carried(x.M, link(t, raw), nil); (got != "") != want {
+			t.Errorf("%s: %q", raw, got)
+		}
+	}
 	u := link(t, "http://192.0.2.50/")
 	if s := Carried(x.M, u, http.Header{"User-Agent": {"curl/8.5.0"}, "Accept": {"*/*"}, "Accept-Encoding": {"identity"}, "Connection": {"Keep-Alive"}, "Content-Type": {"application/x-www-form-urlencoded"}, "Cookie": {"a=b"}}); s != "" {
 		t.Errorf("an ordinary head: %q", s)
 	}
 	if s := Carried(x.M, u, http.Header{"User-Agent": {id}}); !strings.Contains(s, id) {
 		t.Errorf("in the head: %q", s)
+	}
+}
+
+// Whichever machine of the cluster somebody comes from first, what is known of all of them is the same.
+func TestCarriedFromANeighbour(t *testing.T) {
+	x := visit(t)
+	home := *x.M
+	home.Seed = identity.Seed("a cluster that nobody has seen")
+	first := world.NodeOf(&home, world.Peers(&home)[0].Name)
+	for _, m := range []*identity.Machine{first, &home} {
+		for _, host := range []string{first.Hostname, home.Hostname} {
+			if Carried(m, link(t, "http://192.0.2.50/?h="+host), nil) == "" || Carried(m, link(t, "http://192.0.2.50/"+host), nil) == "" && len(host) >= shortName {
+				t.Errorf("%s, asked on %s", host, m.Hostname)
+			}
+		}
 	}
 }
 

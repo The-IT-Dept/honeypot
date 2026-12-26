@@ -24,19 +24,30 @@ import (
 
 // about is what is known of a machine that no address may say.
 type about struct {
-	self  []string        // which machine it is, in small letters
-	users map[string]bool // what whoami says
+	self  []string        // which machine it is, or which of its neighbours that a visitor gets to, in small letters
+	runs  string          // the kernel: a path with that asks for what fits it
+	words map[string]bool // what whoami and hostname say, which count where they stand alone
 	names []string        // of its world, in small letters without signs: these are only looked for in an address with a query
 	bait  string          // the credentials, as they are and wrapped
 }
 
 // aboutOf reads it from the machine. The ledger of the machine keeps it.
 func aboutOf(m *identity.Machine) *about {
-	a := &about{users: map[string]bool{"www-data": true}}
-	for _, s := range []string{m.Hostname, m.WinHostname, m.Domain, m.WinDNSDomain, m.MachineID, m.Serial, m.MAC, m.Versions.Kernel} {
+	a := &about{words: map[string]bool{"www-data": true}, runs: strings.ToLower(m.Versions.Kernel)}
+	self := []string{m.Hostname, m.WinHostname, m.Domain, m.WinDNSDomain, m.MachineID, m.Serial, m.MAC, m.Versions.Kernel}
+	for _, x := range world.Peers(m) {
+		if a.self = append(a.self, x.IP.String()); world.NodeOf(m, x.Name) != nil {
+			self = append(self, x.Name)
+			a.words[strings.ToLower(x.Name)] = true
+		}
+	}
+	for _, s := range self {
 		if len(s) >= shortName {
 			a.self = append(a.self, strings.ToLower(s))
 		}
+	}
+	for _, s := range []string{m.Hostname, m.WinHostname} {
+		a.words[strings.ToLower(s)] = true
 	}
 	names := []string{m.Hostname, m.WinHostname, m.WinDomain, m.Domain, m.WinDNSDomain}
 	if s := m.Story; s != nil {
@@ -50,7 +61,7 @@ func aboutOf(m *identity.Machine) *about {
 	}
 	for _, x := range world.Accounts(m) {
 		if x.UID == 0 || x.UID >= 1000 && x.UID < 60000 {
-			a.users[strings.ToLower(x.Name)] = true
+			a.words[strings.ToLower(x.Name)] = true
 			if x.UID != 0 {
 				names = append(names, x.Name)
 			}
@@ -133,12 +144,34 @@ func (a *about) tells(s string, asWord bool) bool {
 	says := func(s string) bool {
 		s = strings.TrimSpace(s)
 		low := strings.ToLower(s)
-		return output.MatchString(s) || asWord && a.users[low] ||
-			slices.ContainsFunc(a.self, func(x string) bool { return strings.Contains(low, x) })
+		return output.MatchString(s) || asWord && a.words[low] ||
+			slices.ContainsFunc(a.self, func(x string) bool { return apart(low, x) })
 	}
 	return says(s) || strings.ContainsRune(strings.TrimSpace(s), '\n') || slices.ContainsFunc(unwrapped(s), func(b []byte) bool {
 		return says(string(b)) || readable(b) || slices.ContainsFunc(packed, func(p string) bool { return len(b) > 8 && strings.HasPrefix(string(b), p) })
 	})
+}
+
+// apart reports whether x stands in s other than as a piece of a longer word or number: a machine named maple is not meant
+// by /maplestory.
+func apart(s, x string) bool {
+	same := func(a, b byte) bool {
+		letter := func(c byte) bool { return c >= 'a' && c <= 'z' }
+		digit := func(c byte) bool { return c >= '0' && c <= '9' }
+		return letter(a) && letter(b) || digit(a) && digit(b)
+	}
+	for from := 0; ; {
+		i := strings.Index(s[from:], x)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(x)
+		if (i == 0 || !same(s[i-1], x[0])) && (end == len(s) || !same(x[len(x)-1], s[end])) {
+			return true
+		}
+		from = i + 1
+	}
 }
 
 // readable reports whether bytes are a text. Eight that are so by chance are one in three thousand.
@@ -185,12 +218,14 @@ func unwrapped(s string) (l [][]byte) {
 	return l
 }
 
-// values are those of a query, without the names.
-func values(query string) (l []string) {
+// values are those of a query, and the names of them.
+func values(query string) (l, names []string) {
 	for s := range strings.SplitSeq(query[:min(len(query), maxPiece)], "&") {
 		k, v, ok := strings.Cut(s, "=")
 		if !ok {
 			v = k
+		} else {
+			names = append(names, k)
 		}
 		if x, err := url.QueryUnescape(v); err == nil {
 			v = x
@@ -199,7 +234,7 @@ func values(query string) (l []string) {
 			break
 		}
 	}
-	return l
+	return l, names
 }
 
 // carried is what an address tells of the machine: the pieces of it that do, in the order in which they stand.
@@ -211,11 +246,21 @@ func carried(m *identity.Machine, u *url.URL) (l []string) {
 	}
 	path := strings.Split(strings.Trim(u.Path, "/"), "/")
 	for _, s := range path[:min(len(path), maxPieces)] {
-		if a.tells(s, seen) {
+		x := s
+		if !seen && a.runs != "" { // /modules/$(uname -r)/x.ko is how one asks for the module that fits
+			x = strings.ReplaceAll(s, a.runs, "")
+		}
+		if a.tells(x, seen) {
 			l = append(l, s)
 		}
 	}
-	for _, s := range values(u.RawQuery) {
+	given, names := values(u.RawQuery)
+	for _, s := range names {
+		if a.tells(s, false) {
+			l = append(l, s)
+		}
+	}
+	for _, s := range given {
 		if a.tells(s, true) {
 			l = append(l, s)
 		}
@@ -261,8 +306,9 @@ func Carried(m *identity.Machine, u *url.URL, head http.Header) string {
 }
 
 // Tells reports whether an address may not be asked for since it would tell whoever is there something: what a visitor
-// had put into it of the machine or, where it has a query, that it was asked at all if he sees that, any name of the pretend world, an address of ours or of the
-// visitor's, or a piece of a credential. zones are the names that this honeypot has in DNS.
+// had put into it of the machine or, where it has a query, that it was asked at all if he sees that, any name of the
+// pretend world, an address of ours or of the visitor's, or a piece of a credential. zones are the names that this honeypot
+// has in DNS.
 func Tells(m *identity.Machine, zones []string, src netip.Addr, u *url.URL) bool {
 	if len(carried(m, u)) > 0 {
 		return true

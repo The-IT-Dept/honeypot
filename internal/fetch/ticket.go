@@ -21,13 +21,16 @@ var (
 	acts = regexp.MustCompile(`(?i)/api/|/v[0-9]+/|/rest/|/rpc/|/cgi|/wp-|hook|callback|confirm|verif|activat|approv|reset|passw|login|logout|signin|signup|regist|subscri|vote|poll|payment|checkout|transfer|delet|remov|revoke|cancel|admin|manage|reboot|restart|shutdown|poweroff|trigger|deploy|webshell|exec`)
 	// tokens is the parameter: one letter, or a word for just that.
 	tokens = regexp.MustCompile(`^(?:[a-z]|id|key|tok|token|auth|sig|hash|rnd|rand|nonce)=([A-Za-z0-9_-]{16,64})$`)
-	uuid   = regexp.MustCompile(`^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+	// keys is how the keys of well-known services begin. Such a one is somebody's, and more likely stolen than not: what
+	// it opens is not to be opened by us.
+	keys = regexp.MustCompile(`^(?:AKIA|ASIA|AIza|ABSK|EAA|GOCSPX-|sk[-_]|[prw]k_|whsec_|gsk_|xai-|pplx-|csk-|tgp_|gh[oprsu]_|github_pat_|gl[a-z]{2,5}-|hf_|r8_|npm_|pypi-|dckr_pat_|do[opr]_v1_|xox[a-z]-|xapp-|shpat_|SG_|key-|ya29)`)
+	uuid = regexp.MustCompile(`^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
 )
 
 // ticket reports whether a path and its query are those of a program that is only given to who has a token.
 func ticket(path, query string) bool {
 	m := tokens.FindStringSubmatch(query)
-	return m != nil && program.MatchString(path) && !acts.MatchString(path) && random(m[1])
+	return m != nil && program.MatchString(path) && !acts.MatchString(path) && !keys.MatchString(m[1]) && random(m[1])
 }
 
 // random reports whether a value looks as if only chance had made it. Sixteen characters are what eight bytes are in

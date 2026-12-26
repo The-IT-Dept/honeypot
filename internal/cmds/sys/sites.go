@@ -217,7 +217,7 @@ func (s *site) answer(ctx context.Context, q *http.Request) page {
 	host, secure := s.host(q.Host), s.port == 443
 	date := "Date: " + s.p.Now().UTC().Format(http.TimeFormat)
 	if names.Site(host) == "" {
-		if s.p.Deps.Fetch != nil && s.asked && (q.Method == http.MethodGet || q.Method == http.MethodHead) {
+		if s.p.Deps.Fetch != nil && s.asked && q.ContentLength == 0 && (q.Method == http.MethodGet || q.Method == http.MethodHead) {
 			u := url.URL{Scheme: pick(secure || s.name != "", "https", "http"), Host: q.Host, Path: q.URL.Path, RawQuery: q.URL.RawQuery}
 			if _, fetch := bound(s.p, q.Method, &u, q.Header, nil); !fetch {
 			} else if a, _, _ := fromOutside(ctx, s.p, http.MethodGet, &u); a.code != 0 {

@@ -36,6 +36,7 @@ func TestTickets(t *testing.T) {
 		"the parameter does": {"cmd=" + token, "exec=" + token, "url=" + token, "file=" + token, "next=" + token, "cb=" + token, "code=" + token, "email=" + token, "K=" + token, "k1=" + token, "=" + token, token, "todo=" + token, "_method=" + token, "k[]=" + token},
 		"there is more":      {"k=" + token + "&a=1", "k=" + token + "&k=" + token, "k=" + token + ";id", "k=" + token + "?", "k=" + token + "#x", "k=" + token + "=", "", "k=", "k"},
 		"it is wrapped":      {"k=%5A" + token, "k=" + token + "%00", "k=" + token + "+x", "k=" + token + " x", "k=$(id)" + token, "k=`id`" + token, "k=../../" + token, "k=" + token + ".x", "k=" + token + "/x", "k=" + token + "\n", "k=" + token + "\r\nX: y", "k={{7*7}}" + token, "k=é" + token, "k='" + token, "k=<" + token},
+		"it is a key":        {"key=AKIA" + token, "key=AIza" + token, "token=ghp_" + token, "token=glpat-" + token, "k=sk-" + token, "k=hf_" + token, "t=xoxb-" + token, "auth=npm_" + token},
 		"it is too long":     {"k=" + strings.Repeat("Zk3vR9xQ", 8) + "a", "k=Zk3vR9xQ7mL2pT8"[:15]},
 	} {
 		for _, q := range l {
