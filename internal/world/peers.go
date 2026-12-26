@@ -226,6 +226,16 @@ func ofGPUs(name string) bool {
 		func(s string) bool { return strings.Contains(name, s) })
 }
 
+// unnamed takes out of a path what the people of the site have named, for ofGPUs: an administrator may be called dgxadmin
+// and an organisation Barracuda Peak, and what is theirs is on every machine.
+func unnamed(m *identity.Machine) *strings.Replacer {
+	l := []string{"/" + m.Story.Slug, "/"}
+	for _, u := range Staff(m) {
+		l = append(l, "/home/"+u, "/home/")
+	}
+	return strings.NewReplacer(l...)
+}
+
 // Export is a directory that the file server gives to others.
 type Export struct {
 	Path, Options string
@@ -384,8 +394,9 @@ func (b *builder) server() {
 	t, m, at := b.t, b.m, b.m.Installed
 	pl, s := placesOf(m), Staff(m)
 	var gone []string
+	theirs := unnamed(m)
 	t.Each(func(p string, _ *vfs.Node) {
-		if (ofGPUs(strings.ToLower(p)) || strings.HasPrefix(p, "/root/serve-")) && !strings.HasPrefix(p, "/proc/sys") && !strings.HasPrefix(p, "/usr/share/man") {
+		if (ofGPUs(strings.ToLower(theirs.Replace(p))) || strings.HasPrefix(p, "/root/serve-")) && !strings.HasPrefix(p, "/proc/sys") && !strings.HasPrefix(p, "/usr/share/man") {
 			gone = append(gone, p)
 		}
 	})

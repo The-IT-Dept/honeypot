@@ -3,6 +3,7 @@ package world
 import (
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,7 +170,7 @@ func (b *builder) etc() {
 		{"cdrom", "24", s[0]}, {"floppy", "25"}, {"tape", "26"}, {"sudo", "27", s[0]}, {"audio", "29"}, {"dip", "30", s[0]}, {"www-data", "33"}, {"backup", "34"}, {"operator", "37"}, {"list", "38"}, {"irc", "39"}, {"src", "40"}, {"shadow", "42"}, {"utmp", "43"}, {"video", "44"}, {"sasl", "45"}, {"plugdev", "46", s[0]}, {"staff", "50"}, {"games", "60"}, {"users", "100"}, {"nogroup", "65534"},
 		{"systemd-journal", "999"}, {"systemd-network", "998"}, {"crontab", "997"}, {"systemd-timesync", "996"}, {"input", "995"}, {"sgx", "994"}, {"kvm", "993"}, {"render", "992"}, {"systemd-resolve", "991"}, {"nvidia-dcgm", "990"}, {"slurm", "989"}, {"docker", "988", both + "," + s[2]}, {"node-exp", "987"}, {"messagebus", "101"}, {"syslog", "102"}, {"uuidd", "103"}, {"_ssh", "104"}, {"tcpdump", "105"}, {"lxd", "106", s[0]}, {"rdma", "107"}, {"landscape", "108"}, {"mosquitto", "110"}, {"nvidia-persistenced", "111"}, {"munge", "112"}, //nolint:misspell // the broker
 		{s[0], "1000"}, {s[1], "1001"}, {s[2], "1002"}} {
-		if m.Serves() && ofGPUs(g[0]) {
+		if m.Serves() && ofGPUs(g[0]) && !slices.Contains(s[:], g[0]) {
 			continue
 		}
 		fmt.Fprintf(&gr, "%s:x:%s:%s\n", g[0], g[1], g[2])
