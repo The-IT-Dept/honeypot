@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/record"
 )
 
@@ -402,4 +403,22 @@ func FuzzReadings(f *testing.F) {
 			t.Fatalf("%q hides a word", s)
 		}
 	})
+}
+
+// Some addresses look like base 64 of bytes that are no text, and so do files of the machine that are encrypted.
+func TestWhatIsNoTextIsNoWord(t *testing.T) {
+	now := time.Now()
+	for i := range 6 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			m := identity.New(identity.Seed([]string{"zz6", "zz22", "zz45", "zz1", "zz2", "zz3"}[i]), "b300", netip.MustParseAddr("203.0.113.10"), now)
+			ours := Ours(m, now)
+			if ours.In("http://drop.example/x.sh") {
+				t.Error("an address like any other is withheld")
+			}
+			if !ours.In("http://drop.example/"+m.Hostname) || !ours.In(m.Domain) {
+				t.Error("its names are not")
+			}
+		})
+	}
 }

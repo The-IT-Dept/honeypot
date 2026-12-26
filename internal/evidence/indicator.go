@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/fetch"
 	"github.com/the-it-dept/honeypot/internal/source"
@@ -199,7 +200,8 @@ func NewWords(ours, theirs, more []string) *Words {
 	done := map[string]bool{}
 	for i, s := range slices.Concat(more, ours) {
 		for w := range words(s) {
-			if !done[w] && (i < len(more) || !other[w]) {
+			// Bytes that are no text are all the same sign in small letters, which whatever else is no text then has too.
+			if !done[w] && (i < len(more) || !other[w]) && !strings.ContainsRune(w, utf8.RuneError) {
 				done[w] = true
 				k := [wordKey]byte([]byte(w[:wordKey]))
 				x.by[k] = append(x.by[k], w)
