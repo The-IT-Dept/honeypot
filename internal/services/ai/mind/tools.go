@@ -67,7 +67,11 @@ func (q *question) calls() []Call {
 		if !forced && args == nil {
 			return nil
 		}
-		out = append(out, Call{t.Name, args})
+		c := Call{t.Name, args}
+		if !tame(c) {
+			return nil
+		}
+		out = append(out, c)
 	}
 	return out
 }
@@ -231,7 +235,7 @@ func (q *question) command(text string) string {
 			return strings.TrimSpace(strings.ReplaceAll(c.run, "$1", path))
 		}
 	}
-	return q.one([]string{"ls -la", "pwd && ls -la", "ls"})
+	return q.one([]string{"ls -la", lookRound, "ls"})
 }
 
 func repeatablePath(s string) bool {

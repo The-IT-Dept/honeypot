@@ -127,6 +127,8 @@ The exposed `.git` can be cloned with git itself and has its secrets in the hist
 
 ## Models and the tools round them
 
+Clients may offer tools to the models. A call is carried out on the machine of whoever asks, so the models make few: a look at files, the date, a sum, the weather, a search. They call nothing that runs code, drives a browser, writes, sends or hands work on, nor anything with an address in it.
+
 | Service | Usual port | What it is |
 | --- | --- | --- |
 | `ollama` | 11434 | Ollama, with models that answer |
