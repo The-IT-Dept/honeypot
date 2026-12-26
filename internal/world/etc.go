@@ -489,6 +489,9 @@ func UnitFile(u Unit) string {
 	if u.User != "root" {
 		s += "User=" + u.User + "\n"
 	}
+	if u.Dir != "" {
+		s += "WorkingDirectory=" + u.Dir + "\n"
+	}
 	if u.EnvFile != "" {
 		s += "EnvironmentFile=" + u.EnvFile + "\n"
 	}

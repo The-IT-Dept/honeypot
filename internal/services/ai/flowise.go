@@ -194,7 +194,7 @@ func flowiseServer(r *web.Req, conf any) {
 	start := func(c any) {
 		if p := web.Str(c, "command"); p != "" {
 			r.Sess.Tag("code-execution")
-			r.Output(web.Join(append([]string{p}, web.Strs(c, "args")...)), "flowise mcp server")
+			r.Tool(web.Join(append([]string{p}, web.Strs(c, "args")...)), "flowise mcp server")
 		} else if u := web.Str(c, "url"); u != "" {
 			r.Log(event.Event{Kind: event.Download, URL: event.Cut(u, 2000), Data: map[string]any{"outcome": "refused", "tool": "flowise mcp"}})
 		}

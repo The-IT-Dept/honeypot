@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io/fs"
 	"net"
@@ -39,7 +40,7 @@ func jenkinsFS(r *web.Req) *vfs.FS {
 func jenkinsOutput(r *web.Req, src, via string) (string, int) {
 	b := &web.Buffer{Max: 1 << 20}
 	user, _, _ := jenkinsUser(r.M)
-	st := web.Run(r.Context(), r.Deps, r.Sess, src, web.Cmd{Via: via, User: user, Env: jenkinsEnv(r.M), Out: b})
+	st := web.Run(r.Context(), r.Deps, r.Sess, src, web.Cmd{Via: via, User: user, Dir: world.JenkinsHome, Env: jenkinsEnv(r.M), Out: b})
 	return b.String(), st
 }
 
@@ -97,7 +98,7 @@ func scriptHost(ctx context.Context, r *web.Req, via string, out func(string) er
 	env := jenkinsEnv(r.M)
 	run := func(line, dir string, quiet bool) (string, string, int) {
 		o, e := &web.Buffer{Max: 1 << 20}, &web.Buffer{Max: 256 << 10}
-		st := web.Run(ctx, r.Deps, r.Sess, line, web.Cmd{Via: via, User: user, Dir: dir, Env: env, Out: o, Err: e, Quiet: quiet})
+		st := web.Run(ctx, r.Deps, r.Sess, line, web.Cmd{Via: via, User: user, Dir: cmp.Or(dir, world.JenkinsHome), Env: env, Out: o, Err: e, Quiet: quiet})
 		return o.String(), e.String(), st
 	}
 	return groovy.Host{Ctx: ctx, Out: out, Env: env, Now: func() time.Time { return time.Now().UTC() },

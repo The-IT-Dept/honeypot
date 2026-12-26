@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/web/js"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // ran is what came of a piece of code that somebody sent to a product that runs code.
@@ -54,8 +55,12 @@ func runPythonOn(r *web.Req, k *core.Kernel, first, code, via, then string) ran 
 	}
 	var started atomic.Bool // a child of the program may tell of a command beside it
 	out := &web.Buffer{Max: 256 << 10}
+	within := false
+	if args := world.Serves(r.Deps, r.Sess); len(args) > 1 && args[0] == "/usr/bin/python3" { // which runs the code itself
+		k.Args, within = args, true
+	}
 	run := func(ctx context.Context, src, dir string, o, e io.Writer, quiet bool) int {
-		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet})
+		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet, Within: quiet && within})
 	}
 	c := &core.Cell{Src: whole, Name: "<string>", Shell: func(ctx context.Context, src, dir string, o, e io.Writer) int {
 		started.Store(true)

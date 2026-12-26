@@ -35,6 +35,26 @@ func TestWords(t *testing.T) {
 	}
 }
 
+func TestNeeds(t *testing.T) {
+	for pat, want := range map[string]string{
+		`(?s)sk-Ab-[a-z]{3,}|AKIA[A-Z]{16}`: "AKIA sk-Ab-",
+		`(?i)token=x`:                       "",
+		`(?:Key|key)=(?i:x)y`:               "Key= key=",
+		`\x{fffd}abc`:                       "",
+		`[Pp]ass`:                           "ass",
+	} {
+		re, err := syntax.Parse(pat, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := slices.Clone(Needs(re))
+		slices.Sort(w)
+		if got := strings.Join(w, " "); got != want {
+			t.Errorf("%s: %q, not %q", pat, got, want)
+		}
+	}
+}
+
 // TestQuickIsRight makes texts that match, for every expression that the web server looks for, and some that nearly do.
 func TestQuickIsRight(t *testing.T) {
 	var pats []string

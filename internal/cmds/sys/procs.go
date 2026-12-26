@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -1195,6 +1196,14 @@ func lsof(_ context.Context, p *shell.Proc) int {
 		}
 		rows = append(rows, []string{clip(world.Name(x), 9), id, clip(x.User, 8), fd, typ, dev, size, node, name})
 	}
+	addSocket := func(x shell.Process, s world.Socket) {
+		host := pick(s.Local.Addr().IsUnspecified(), "*", s.Local.Addr().String())
+		add(x, fmt.Sprintf("%du", s.FD), pick(s.Local.Addr().Is4(), "IPv4", "IPv6"), strconv.Itoa(s.Node()), "0t0", pick(s.UDP, "UDP", "TCP"), fmt.Sprintf("%s:%d%s", host, s.Local.Port(), pick(s.UDP, "", " (LISTEN)")))
+	}
+	heard := map[string]world.Socket{}
+	for _, s := range listening(p) {
+		heard[strconv.Itoa(s.Node())] = s
+	}
 	inet := func(filter string) {
 		udp, tcp := strings.Contains(strings.ToLower(filter), "udp"), strings.Contains(strings.ToLower(filter), "tcp")
 		_, port, hasPort := strings.Cut(filter, ":")
@@ -1203,8 +1212,7 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			if !keep(x) || !root(p) && x.User != p.User.Name || udp && !s.UDP || tcp && s.UDP || hasPort && !slices.Contains(strings.Split(port, ","), strconv.Itoa(int(s.Local.Port()))) {
 				continue
 			}
-			host := pick(s.Local.Addr().IsUnspecified(), "*", s.Local.Addr().String())
-			add(x, fmt.Sprintf("%du", s.FD), pick(s.Local.Addr().Is4(), "IPv4", "IPv6"), strconv.Itoa(30000+s.PID*3+s.FD), "0t0", pick(s.UDP, "UDP", "TCP"), fmt.Sprintf("%s:%d%s", host, s.Local.Port(), pick(s.UDP, "", " (LISTEN)")))
+			addSocket(x, s)
 		}
 		for _, c := range conns(p) {
 			x, ok := byPID[c.pid]
@@ -1213,7 +1221,7 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			}) {
 				continue
 			}
-			add(x, fmt.Sprintf("%du", c.fd), "IPv4", strconv.Itoa(30000+c.pid*3+c.fd), "0t0", "TCP", fmt.Sprintf("%s->%s (%s)", c.local, c.peer, pick(c.tries, "SYN_SENT", "ESTABLISHED")))
+			add(x, fmt.Sprintf("%du", c.fd), "IPv4", strconv.Itoa(world.SocketNode(c.pid, c.fd)), "0t0", "TCP", fmt.Sprintf("%s->%s (%s)", c.local, c.peer, pick(c.tries, "SYN_SENT", "ESTABLISHED")))
 		}
 	}
 	files := func(x shell.Process) {
@@ -1221,7 +1229,16 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			add(x, "cwd", "unknown", "", "", "", fmt.Sprintf("/proc/%d/cwd (readlink: Permission denied)", x.PID))
 			return
 		}
-		add(x, "cwd", "DIR", "9,0", "4096", "2", "/")
+		at := fmt.Sprintf("/proc/%d/", x.PID)
+		dir := "/"
+		if i, err := p.FS.Lstat(at + "cwd"); err == nil && i.Target != "" {
+			dir = i.Target
+		}
+		node := "2"
+		if i, err := p.FS.Stat(dir); err == nil && dir != "/" {
+			node = strconv.FormatUint(i.Ino, 10)
+		}
+		add(x, "cwd", "DIR", "9,0", "4096", node, dir)
 		add(x, "rtd", "DIR", "9,0", "4096", "2", "/")
 		exe := world.Exe(x.Args)
 		if exe == "" {
@@ -1229,11 +1246,38 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			return
 		}
 		add(x, "txt", "REG", "9,0", strconv.FormatInt(1<<20+int64(len(exe))*4099, 10), strconv.Itoa(2<<20+len(exe)*77), exe)
-		add(x, "0r", "CHR", "1,3", "0t0", "5", "/dev/null")
-		if strings.HasPrefix(x.Args, "VLLM") {
-			add(x, "18u", "CHR", "195,255", "0t0", "1187", "/dev/nvidiactl")
-			for i := range p.Deps.Machine.GPUs {
-				add(x, fmt.Sprintf("%du", 19+i), "CHR", fmt.Sprintf("195,%d", i), "0t0", strconv.Itoa(1188+i), fmt.Sprintf("/dev/nvidia%d", i))
+		l, _ := p.FS.ReadDir(at + "fd")
+		slices.SortFunc(l, func(a, b vfs.Info) int { return cmp.Or(len(a.Name)-len(b.Name), strings.Compare(a.Name, b.Name)) })
+		for _, i := range l {
+			fd, node := i.Name+"u", strings.TrimRight(i.Target[strings.LastIndexByte(i.Target, '[')+1:], "]")
+			switch {
+			case i.Target == "/dev/null":
+				add(x, i.Name+"r", "CHR", "1,3", "0t0", "5", i.Target)
+			case i.Target == "/dev/nvidiactl":
+				add(x, fd, "CHR", "195,255", "0t0", "1187", i.Target)
+			case strings.HasPrefix(i.Target, "/dev/nvidia"):
+				n, _ := strconv.Atoi(strings.TrimPrefix(i.Target, "/dev/nvidia"))
+				add(x, fd, "CHR", fmt.Sprintf("195,%d", n), "0t0", strconv.Itoa(1188+n), i.Target)
+			case strings.HasPrefix(i.Target, "/dev/"):
+				add(x, fd, "CHR", "136,0", "0t0", "3", i.Target)
+			case strings.HasPrefix(i.Target, "anon_inode:"):
+				add(x, fd, "a_inode", "0,15", "0", "1057", strings.TrimPrefix(i.Target, "anon_inode:"))
+			case strings.HasPrefix(i.Target, "pipe:"):
+				add(x, fd, "FIFO", "0,14", "0t0", node, "pipe")
+			case strings.HasPrefix(i.Target, "socket:"):
+				if s, ok := heard[node]; ok {
+					addSocket(x, s)
+				} else {
+					add(x, fd, "unix", "0xffff"+p.Deps.Machine.Seed.Hex("lsof/"+node, 12), "0t0", node, "type=STREAM (CONNECTED)")
+				}
+			default:
+				size, no, kind := "0", "0", "REG"
+				if at, err := p.FS.Stat(i.Target); err == nil {
+					if size, no = strconv.FormatInt(at.Len(), 10), strconv.FormatUint(at.Ino, 10); at.Mode.IsDir() {
+						kind, size = "DIR", "4096"
+					}
+				}
+				add(x, fd, kind, "9,0", size, no, i.Target)
 			}
 		}
 	}

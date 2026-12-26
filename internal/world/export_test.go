@@ -20,8 +20,8 @@ func Assistants(m *identity.Machine) map[string][]string {
 }
 
 // Files are the paths of the owner's wallets, from his home.
-func (w *Wallets) Files() (l []string) {
-	for _, f := range w.files {
+func (w *Wallets) Files(m *identity.Machine) (l []string) {
+	for _, f := range w.lay(m) {
 		l = append(l, f.path)
 	}
 	return l

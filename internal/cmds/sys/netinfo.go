@@ -629,10 +629,10 @@ func netstat(_ context.Context, p *shell.Proc) int {
 	if o.has("p") && !root(p) {
 		warn(p, "(Not all processes could be identified, non-owned process info\n will not be shown, you would have to be root to see it all.)")
 	}
-	row := func(proto, local, peer, state string, pid int, prog string) {
+	row := func(proto, local, peer, state string, pid, fd int, prog string) {
 		s := fmt.Sprintf("%-5s %6d %6d %-23s %-23s %-11s", proto, 0, 0, local, peer, state)
 		if o.has("e") {
-			s += fmt.Sprintf(" %-10d %-10d", 0, 30000+pid*3)
+			s += fmt.Sprintf(" %-10d %-10d", 0, world.SocketNode(pid, fd))
 		}
 		if o.has("p") {
 			s += fmt.Sprintf(" %-20s", pick(root(p) && pid > 0, fmt.Sprintf("%d/%.15s", pid, prog), "-"))
@@ -647,13 +647,13 @@ func netstat(_ context.Context, p *shell.Proc) int {
 			for _, s := range listening(p) {
 				if s.UDP == wantUDP {
 					v6 := !s.Local.Addr().Is4()
-					row(pick(s.UDP, "udp", "tcp")+pick(v6, "6", ""), pick(v6, ":::"+strconv.Itoa(int(s.Local.Port())), s.Local.String()), pick(v6, ":::*", "0.0.0.0:*"), pick(s.UDP, "", "LISTEN"), s.PID, s.Proc)
+					row(pick(s.UDP, "udp", "tcp")+pick(v6, "6", ""), pick(v6, ":::"+strconv.Itoa(int(s.Local.Port())), s.Local.String()), pick(v6, ":::*", "0.0.0.0:*"), pick(s.UDP, "", "LISTEN"), s.PID, s.FD, s.Proc)
 				}
 			}
 		}
 		if !wantUDP && !o.has("l") {
 			for _, c := range conns(p) {
-				row("tcp", c.local.String(), c.peer.String(), pick(c.tries, "SYN_SENT", "ESTABLISHED"), c.pid, c.proc)
+				row("tcp", c.local.String(), c.peer.String(), pick(c.tries, "SYN_SENT", "ESTABLISHED"), c.pid, c.fd, c.proc)
 			}
 		}
 	}

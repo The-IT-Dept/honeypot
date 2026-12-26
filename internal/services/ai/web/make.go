@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // Alnum are the letters and digits of a token.
@@ -43,7 +45,7 @@ func (r *Req) JWT(claims O) string {
 }
 
 func (r *Req) sign(s string) string {
-	h := hmac.New(sha256.New, []byte(r.M.Seed.Hex("jwt/"+r.Sess.Service, 64)))
+	h := hmac.New(sha256.New, []byte(world.TokenKey(r.M, r.Sess.Service)))
 	h.Write([]byte(s))
 	return s + "." + base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }

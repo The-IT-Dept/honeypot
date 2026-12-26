@@ -241,7 +241,7 @@ func Fill(m *identity.Machine, x Resource, ns, name string, in web.O, at time.Ti
 	if ns != "" {
 		meta = append(meta, "namespace", ns)
 	}
-	rev, generation := fmt.Sprint(Rev(m, at)), web.Int(in, 1, 1, 1<<30, "metadata", "generation")
+	rev, generation := fmt.Sprint(Rev(m, at)+int64(m.Seed.Int("kube/rev/"+x.Name+"/"+ns+"/"+name, 40))), web.Int(in, 1, 1, 1<<30, "metadata", "generation")
 	if t, err := time.Parse(time.RFC3339, web.Str(in, "metadata", "creationTimestamp")); err == nil { // it was changed since
 		at = t
 	}

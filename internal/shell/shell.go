@@ -217,9 +217,9 @@ type Procs struct {
 	base, extra int // how many of list are the machine's own, and how many nothing here runs
 	list        []Process
 	running     map[int]*process
-	small       bool     // a persona with few process numbers
-	fresh       bool     // a PID namespace, whose numbers begin at 1 and move only with its own processes
-	first       *Process // what stood for process 1 while a command of the shell's is that
+	small       bool            // a persona with few process numbers
+	fresh       bool            // a PID namespace, whose numbers begin at 1 and move only with its own processes
+	stood       map[int]Process // the machine's own whose places are taken by what runs here: process 1, and services
 	grips       map[gripper]grips
 	plays       map[int]*Play // the programs that are acted out, by number
 }
@@ -259,6 +259,10 @@ func (ps *Procs) Add(x Process) int {
 	defer ps.mu.Unlock()
 	return ps.insert(x, ps.clock, nil)
 }
+
+// Served is the environment of the service that runs what a session starts, and the directory that it is in. It is not ok
+// for somebody who has logged in, or who is another user than the service. The world package sets it.
+var Served = func(*Sys) (env []string, dir string, ok bool) { return nil, "", false }
 
 // BaseProcesses makes the machine's own processes. The world package sets it.
 var BaseProcesses = func(*Sys) []Process { return nil }
@@ -373,6 +377,11 @@ type Options struct {
 	Dir  string   // where it begins, in place of the user's home
 	Bare []string // the whole environment of a command in a container, where a login's has more
 	Init bool     // what is run is process 1, in place of the one that stood for it
+	// Within says that a service of the machine's does by itself what is run, and does not start it: it has the service's
+	// number and environment, and stands in the table in place of the service while it runs.
+	Within bool
+	// Few are the variables of a service's environment that it lets what is run have. Nil is all of them.
+	Few []string
 	// Ungreeted is a terminal that a program opened, not sshd or login, which print the message of the day. Plain is one
 	// whose shell the program did not even ask to be a login shell.
 	Ungreeted, Plain bool

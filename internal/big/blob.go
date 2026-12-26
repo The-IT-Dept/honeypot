@@ -80,6 +80,20 @@ func (b *Blob) Fill(p []byte, off int64, mark uint64) {
 	}
 }
 
+// Run implements vfs.Noisy: tensors are noise.
+func (b *Blob) Run(off int64) (n int64, noise bool) {
+	i := sort.Search(len(b.segs), func(i int) bool { return b.segs[i].off+b.segs[i].n > off })
+	if i == len(b.segs) {
+		return 0, false
+	}
+	noise = b.segs[i].t != nil
+	end := off
+	for ; i < len(b.segs) && (b.segs[i].t != nil) == noise; i++ {
+		end = b.segs[i].off + b.segs[i].n
+	}
+	return end - off, noise
+}
+
 // Kind is what the numbers of a tensor are.
 type Kind uint8
 

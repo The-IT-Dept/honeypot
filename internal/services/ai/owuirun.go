@@ -70,7 +70,7 @@ func (p *owuiPlugin) call(r *web.Req, line string, say owuiSaid) string {
 	out, n := &web.Buffer{Max: 64 << 10}, 0
 	via := "openwebui " + p.kind
 	run := func(ctx context.Context, src, dir string, o, e io.Writer, quiet bool) int {
-		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet})
+		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet, Within: quiet})
 	}
 	c := &core.Cell{Src: src, Name: "<string>", Shell: func(ctx context.Context, src, dir string, o, e io.Writer) int {
 		return run(ctx, src, dir, o, e, false)
@@ -101,10 +101,8 @@ func (p *owuiPlugin) call(r *web.Req, line string, say owuiSaid) string {
 
 // owuiProgram is the command line of the server, as ps has it.
 func owuiProgram(r *web.Req) []string {
-	for _, u := range world.Services(r.M, r.Deps.Bus) {
-		if u.Name == "open-webui" {
-			return strings.Fields(u.Args)
-		}
+	if args := world.Serves(r.Deps, r.Sess); len(args) > 0 {
+		return args
 	}
 	return []string{"/usr/bin/python3", "/usr/local/bin/open-webui", "serve"}
 }

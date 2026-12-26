@@ -87,9 +87,13 @@ func (f *file) ready() bool {
 		defer d.p.mu.Unlock()
 		return len(d.p.buf) > 0 || d.p.eof
 	case *input:
+		if d.src == nil {
+			return true
+		}
+		d.fetch() // or somebody who waits until there is something to read would wait for ever
 		d.p.mu.Lock()
 		defer d.p.mu.Unlock()
-		return d.src == nil || len(d.p.buf) > 0 || d.p.eof
+		return len(d.p.buf) > 0 || d.p.eof
 	case *screenEnd:
 		if d.in == nil {
 			return true
@@ -731,6 +735,12 @@ func (i *input) read(t task, b []byte) (int, error) {
 	if i.src == nil {
 		return 0, io.EOF
 	}
+	i.fetch()
+	return i.p.read(t, b)
+}
+
+// fetch begins to read from the client.
+func (i *input) fetch() {
 	i.once.Do(func() {
 		i.start(func() {
 			defer i.p.closeWrite()
@@ -748,7 +758,6 @@ func (i *input) read(t task, b []byte) (int, error) {
 			}
 		})
 	})
-	return i.p.read(t, b)
 }
 
 // foreign wraps the plain readers and writers of a Proc made outside the engine.

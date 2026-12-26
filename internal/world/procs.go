@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 )
 
@@ -73,6 +74,7 @@ type Unit struct {
 	Exec                   string // what the unit file starts, if ps shows something else
 	EnvFile                string // where its secrets are
 	Env                    []string
+	Dir                    string // where it is; empty for /
 	PID                    int
 	VSZ, RSS               int64
 	CPU                    float64
@@ -453,7 +455,7 @@ func Comm(args string) string {
 			return ""
 		}
 		c = strings.TrimSuffix(strings.TrimLeft(path.Base(f[0]), "-@"), ":")
-		if strings.HasPrefix(c, "python3") && len(f) > 1 && strings.HasPrefix(f[1], "/") {
+		if strings.HasPrefix(c, "python3") && len(f) > 1 && strings.HasPrefix(f[1], "/") && !strings.HasSuffix(f[1], ".py") { // the program itself was started, and names its interpreter
 			c = path.Base(f[1])
 		}
 		switch {
@@ -716,4 +718,26 @@ func daemonOf(s *shell.Sys) int {
 	return 0
 }
 
-func init() { shell.BaseProcesses, shell.Daemon = baseProcesses, daemonOf }
+// served implements shell.Served from what /proc has of the service.
+func served(s *shell.Sys) (env []string, dir string, ok bool) {
+	x, ok := servant(s.Deps, s.Sess)
+	if !ok || x.user != s.User.Name {
+		return nil, "", false
+	}
+	at := "/proc/" + strconv.Itoa(x.pid)
+	n, d := s.FS.Overlay().Original(at+"/environ"), s.FS.Overlay().Original(at+"/cwd")
+	if n == nil || d == nil {
+		return nil, "", false
+	}
+	return strings.Split(strings.TrimSuffix(string(n.Data), "\x00"), "\x00"), d.Target, true
+}
+
+// Serves is the command line of the service that a session came to, and nil for one that has logged in.
+func Serves(d svc.Deps, s *svc.Session) []string {
+	x, _ := servant(d, s)
+	return strings.Fields(x.args)
+}
+
+func init() {
+	shell.BaseProcesses, shell.Daemon, shell.Served = baseProcesses, daemonOf, served
+}

@@ -40,8 +40,7 @@ type Wallets struct {
 	Sat, Lamports, Piconero int64
 	Chain                   string // the directory of the node, on /raid
 
-	files []walletFile
-	dat   func() []byte
+	dat func() []byte
 }
 
 // EtherAccount is one account of the keystore. Balance is in wei, Dollars are the millionths of USDT and USDC in it, and
@@ -133,7 +132,6 @@ func newWallets(m *identity.Machine) *Wallets {
 	w.Exchange = exchangeOf(m)
 	labels := [][2]string{{w.Receive(0), w.Labels(m)[0]}, {w.Receive(1), w.Labels(m)[1]}}
 	w.dat = sync.OnceValue(func() []byte { return coin.WalletDat(w.Bitcoin, 320100, uint64(w.Born.Unix()), labels) }) //nolint:gosec // after 1970
-	w.lay(m)
 	return w
 }
 
@@ -192,10 +190,11 @@ func (w *Wallets) raw() string {
 	return b.String() + "]"
 }
 
-// lay says which files there are.
-func (w *Wallets) lay(m *identity.Machine) {
+// lay says which files there are. What some of them say depends on what this machine is seen to serve, which nobody has
+// said yet when the wallets are asked for first.
+func (w *Wallets) lay(m *identity.Machine) (l []walletFile) {
 	add := func(name string, mode fs.FileMode, data func() []byte) {
-		w.files = append(w.files, walletFile{name, mode, sync.OnceValue(data)})
+		l = append(l, walletFile{name, mode, sync.OnceValue(data)})
 	}
 	text := func(name string, mode fs.FileMode, s string) { add(name, mode, func() []byte { return []byte(s) }) }
 	for i := range w.Ether {
@@ -247,6 +246,7 @@ func (w *Wallets) lay(m *identity.Machine) {
 		}
 		text(dir+m.Pick("wallet/bot/main", "main.py", "run.py", "bot.py", "balance.py", "check.py"), 0o644, own(m, "‹# prints what is on the account|# balances|\"\"\"Balance check.\"\"\"|# read only for now|# TODO: move to ws|# quick test of the key›\nimport os\n\nimport ccxt\n\n‹ex|x|exchange|client› = ccxt."+w.Exchange.Name+"({\"apiKey\": os.environ[\""+up+"_API_KEY\"], \"secret\": os.environ[\""+up+"_API_SECRET\"]"+more+"})\n‹b|bal|total|funds› = ‹ex|x|exchange|client›.fetch_balance()[\"total\"]\nprint({k: v for k, v in ‹b|bal|total|funds›.items() if v})\n"))
 	}
+	return l
 }
 
 // WalletDat is the file of Bitcoin Core's wallet.
@@ -288,7 +288,7 @@ func (w *Wallets) BitcoinConf(m *identity.Machine, server bool) string {
 func (b *builder) wallets() {
 	m := b.m
 	w := WalletsOf(m)
-	for _, f := range w.files {
+	for _, f := range w.lay(m) {
 		p := w.Home + "/" + f.path
 		b.above(p, w.Home, func(d string) *vfs.Node {
 			return &vfs.Node{Mode: fs.ModeDir | pick(strings.HasPrefix(d, w.Home+"/."), fs.FileMode(0o700), 0o755), UID: 1001, GID: 1001, MTime: m.Installed}

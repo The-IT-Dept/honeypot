@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,7 @@ type Shell struct {
 	life   context.Context // of what it starts: see stay.go
 	die    context.CancelCauseFunc
 	hangUp func()        // ends sshd's process for it
+	within []string      // the environment of the service that does itself what is run
 	gone   chan struct{} // closed when the client has gone
 	lease  func()        // gives back a place in served
 }
@@ -98,9 +100,30 @@ func New(o Options) *Shell {
 			env[k] = v
 		}
 	}
+	home := u.Home
+	if o.Bare == nil && !o.TTY && o.Remote == "" {
+		if l, dir, ok := Served(sys); ok {
+			clear(env)
+			for _, kv := range l {
+				if k, v, _ := strings.Cut(kv, "="); o.Few == nil || slices.Contains(o.Few, k) {
+					env[k] = v
+				}
+			}
+			if home = dir; o.Within {
+				s.within = l
+			} else {
+				env["PWD"], env["SHLVL"] = dir, "0"
+			}
+		}
+	}
 	maps.Copy(env, o.Env)
 	s.login = s.newRunner(sys, env)
-	s.login.dir = or(o.Dir, u.Home)
+	for k, v := range map[string]string{"HOME": u.Home, "SHELL": u.Shell} { // which bash has also when nobody gave it any
+		if o.Bare == nil && env[k] == "" {
+			s.login.vars.vars[k] = str(v)
+		}
+	}
+	s.login.dir = or(o.Dir, home)
 	if i, err := sys.FS.Stat(s.login.dir); err != nil || !i.Mode.IsDir() {
 		s.login.dir = "/"
 	}
@@ -184,12 +207,14 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	if daemon == nil && r.ppid == 0 && !s.o.Window && s.o.Bare == nil && s.o.Processes == nil && !s.o.Init && Daemon != nil {
 		r.ppid = Daemon(s.sys)
 	}
-	pid := 0
+	x := Process{PPID: r.ppid, User: u, TTY: who, Stat: "Ss", Start: now, VSZ: 11148, RSS: 5376, Args: args}
 	if s.o.Init {
-		pid = 1
+		x.PID = 1
+	} else if s.within != nil {
+		x.PID, r.given = r.ppid, s.within
 	}
-	p, done := ps.live(ctx, s.sys, Process{PID: pid, PPID: r.ppid, User: u, TTY: who, Stat: "Ss", Start: now, VSZ: 11148, RSS: 5376, Args: args}, r.b, daemon, &group{})
-	p.outer, p.lasting = life, s.tty != nil
+	p, done := ps.live(ctx, s.sys, x, r.b, daemon, &group{})
+	p.outer, p.lasting, p.serves = life, s.tty != nil, s.within != nil && p.pid == r.ppid
 	for _, x := range []*process{above, daemon} {
 		if x != nil {
 			x.mu.Lock()

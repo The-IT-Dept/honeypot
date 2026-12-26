@@ -111,6 +111,23 @@ func TestOpenssl(t *testing.T) {
 	}
 }
 
+// Without a terminal, the password is a line of standard input.
+func TestOpensslReadsPassword(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	b.want(`cd /tmp; echo hello | openssl enc -aes-256-cbc -pbkdf2 -pass pass:one -out e; echo one | openssl enc -d -aes-256-cbc -pbkdf2 -in e`, "enter AES-256-CBC decryption password:\nhello\n")
+	b.want(`cd /tmp; printf 'two\ntwo\nbody' | openssl enc -aes-256-cbc -pbkdf2 -out f 2>&1; openssl enc -d -aes-256-cbc -pbkdf2 -in f -k two; echo; openssl enc -d -aes-256-cbc -pbkdf2 -in f </dev/null 2>&1 | head -2`,
+		"enter AES-256-CBC encryption password:\nVerifying - enter AES-256-CBC encryption password:\nbody\nenter AES-256-CBC decryption password:\nbad password read\n")
+	for in, want := range map[string]string{
+		`two\n`:        "\nVerifying - enter AES-256-CBC encryption password:\nbad password read\n",
+		`two\nthree\n`: "\nVerifying - enter AES-256-CBC encryption password:\nVerify failure\nbad password read\n",
+		`two`:          "\nbad password read\n",
+		`\n\n`:         "\nVerifying - enter AES-256-CBC encryption password:\n",
+	} {
+		b.want(`printf '`+in+`' | openssl enc -aes-256-cbc -pbkdf2 -in /etc/hostname -out /tmp/g 2>&1 | grep -v :UI_process:`, "enter AES-256-CBC encryption password:"+want)
+	}
+}
+
 // These are what the Mirai family and its relations send, and what they look for in the answer.
 func TestBusybox(t *testing.T) {
 	b := newBox(t)

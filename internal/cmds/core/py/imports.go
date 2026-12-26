@@ -448,6 +448,16 @@ func (t *Thread) exec1(name string, src *source, origin, file string, where []st
 	return m
 }
 
+// putByPip reports whether a directory is what pip leaves of a package, which it puts elsewhere with --target.
+func (t *Thread) putByPip(dir string) bool {
+	i, err := t.in.os.FS().Stat(t.cat(dir, "/__init__.py"))
+	if err != nil || !i.Mode.IsRegular() || i.Size > 80 {
+		return false
+	}
+	b, err := t.readFile(t.cat(dir, "/__init__.py"))
+	return err == nil && strings.HasPrefix(string(b), "__version__ = \"") && strings.Count(string(b), "\n") == 1
+}
+
 // fromFiles looks for a module among the files of the machine.
 func (t *Thread) fromFiles(name, dir, leaf string) Value {
 	os := t.in.os
@@ -460,7 +470,7 @@ func (t *Thread) fromFiles(name, dir, leaf string) Value {
 	if isDir(p) || isFile(t.cat(p, ".py")) { // one that this package has the real source of, or its own
 		rel := t.replaced(name, ".", "/", -1)
 		for _, base := range []string{t.cat("dist/", rel), t.cat("own/dist/", rel)} {
-			if !strings.Contains(p, "-packages/") { // the visitor's own, of the same name
+			if !strings.Contains(p, "-packages/") && !t.putByPip(p) { // the visitor's own, of the same name
 				break
 			}
 			if lib.Has(t.cat(base, "/__init__.py")) && isDir(p) {

@@ -152,10 +152,52 @@ func procNetSock(m *identity.Machine, udp, v6 bool) []byte {
 		}
 		a := s.Local.Addr().AsSlice()
 		st := pick(udp, "07", "0A")
-		fmt.Fprintf(&b, "%4d: %s:%04X %s:0000 %s 00000000:00000000 00:00000000 00000000     0        0 %d 1 0000000000000000 100 0 0 10 0\n", n, hexAddr(a), s.Local.Port(), strings.Repeat("0", len(a)*2), st, 31000+s.PID*3+s.FD)
+		fmt.Fprintf(&b, "%4d: %s:%04X %s:0000 %s 00000000:00000000 00:00000000 00000000     0        0 %d 1 0000000000000000 100 0 0 10 0\n", n, hexAddr(a), s.Local.Port(), strings.Repeat("0", len(a)*2), st, s.Node())
 		n++
 	}
 	return b.Bytes()
+}
+
+// Node is the number of a socket's inode.
+func (s Socket) Node() int { return SocketNode(s.PID, s.FD) }
+
+// SocketNode is Node for what a process has open under a number.
+func SocketNode(pid, fd int) int { return 31000 + pid*3 + fd }
+
+// opened is what a process has open: the sockets that it listens on, and what programs of its kind have besides.
+func opened(m *identity.Machine, p shell.Process, journal int, l []Socket) map[int]string {
+	null, log := "/dev/null", "socket:["+strconv.Itoa(journal)+"]"
+	fds, last := map[int]string{0: null, 1: log, 2: log}, 4
+	if p.PID == 1 {
+		fds = map[int]string{0: null, 1: null, 2: null, 3: "/dev/kmsg", 5: "anon_inode:[signalfd]", 6: "anon_inode:inotify", 7: "/sys/fs/cgroup", 8: "anon_inode:[timerfd]", 9: "/usr/lib/modules", 10: "/proc/swaps"}
+		for i, s := range l {
+			if s.Systemd {
+				fds[30+i] = "socket:[" + strconv.Itoa(s.Node()) + "]"
+			}
+		}
+		last = 10
+	}
+	for _, s := range l {
+		if s.PID == p.PID {
+			fds[s.FD], last = "socket:["+strconv.Itoa(s.Node())+"]", max(last, s.FD)
+		}
+	}
+	more := []string{"anon_inode:[eventpoll]", "anon_inode:[eventfd]"}
+	for i := 3; i <= last; i++ {
+		if fds[i] != "" {
+			continue
+		}
+		if fds[i] = "socket:[" + strconv.Itoa(journal+i) + "]"; len(more) > 0 {
+			fds[i], more = more[0], more[1:]
+		}
+	}
+	if strings.HasPrefix(p.Args, "VLLM") {
+		fds[18] = "/dev/nvidiactl"
+		for i := range m.GPUs {
+			fds[19+i] = "/dev/nvidia" + strconv.Itoa(i)
+		}
+	}
+	return fds
 }
 
 // ProcStatus is /proc/<pid>/status.
@@ -164,7 +206,8 @@ type View struct {
 	UID       int
 	Dir, Unit string // its working directory and control group
 	Env       []string
-	Caps      string // the set it has in a container; empty for the usual ones
+	Caps      string         // the set it has in a container; empty for the usual ones
+	FDs       map[int]string // what it has open; nil for no more than the null device and a pipe
 }
 
 // gid is the group of whoever a process belongs to.
@@ -262,11 +305,11 @@ func (b *builder) proc(now time.Time) {
 	}
 
 	// A directory for each process.
-	env := map[string][]string{}
+	env, dirs := map[string][]string{}, map[string]string{}
 	for _, u := range Services(m, nil) {
-		env[u.Name] = u.Env
+		env[u.Name], dirs[u.Name] = u.Env, u.Dir
 	}
-	accounts, containers := Accounts(m)[1:], Containers(m)
+	accounts, containers, ears := Accounts(m)[1:], Containers(m), Sockets(m, nil)
 	above := map[int]int{} // the parent of a process, or whoever above it is a service
 	for _, p := range procs {
 		if above[p.PID] = p.PPID; b.unit[p.PPID] == "" && above[p.PPID] != 0 {
@@ -274,14 +317,23 @@ func (b *builder) proc(now time.Time) {
 		}
 	}
 	for _, p := range procs {
-		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), Unit: "system.slice/" + b.unit[p.PID] + ".service",
+		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", cmp.Or(dirs[b.unit[p.PID]], "/")), Unit: "system.slice/" + b.unit[p.PID] + ".service",
 			Env: []string{"LANG=en_US.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}
-		v.Env = append(v.Env, env[b.unit[p.PID]]...)
+		journal := 19000 + m.Seed.Int("journal/"+cmp.Or(b.unit[p.PID], strconv.Itoa(p.PPID)), 11000)
 		for _, a := range accounts {
 			if a.Name == p.User {
 				v.UID = a.UID
+				if b.unit[p.PID] != "" {
+					v.Env = append(v.Env, "HOME="+a.Home, "LOGNAME="+a.Name, "USER="+a.Name, "SHELL="+a.Shell)
+				}
 			}
 		}
+		if u := b.unit[p.PID]; u != "" { // in the order of systemd
+			v.Env = append(v.Env, "INVOCATION_ID="+m.Seed.Hex("invocation/"+u+"/"+strconv.FormatInt(p.Start.Unix(), 10), 32), "JOURNAL_STREAM=9:"+strconv.Itoa(journal), "SYSTEMD_EXEC_PID="+strconv.Itoa(p.PID),
+				"MEMORY_PRESSURE_WATCH="+cgroupDir+"/"+v.Unit+"/memory.pressure", "MEMORY_PRESSURE_WRITE=c29tZSAyMDAwMDAgMjAwMDAwMAA=")
+			v.Env = append(v.Env, env[u]...)
+		}
+		v.FDs = opened(m, p, journal, ears)
 		if p.PID == 1 {
 			v.Unit, v.Env = "init.scope", []string{"HOME=/", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + m.Versions.Kernel}
 		} else if b.unit[p.PID] == "" {
@@ -350,7 +402,16 @@ func AddProcess(t *vfs.Tree, m *identity.Machine, p shell.Process, v View) {
 	if exe == "" {
 		t.File(d+"/cmdline", 0o444, p.Start, "")
 		t.File(d+"/environ", 0o400, p.Start, "")
+		t.Add(d+"/fd", &vfs.Node{Mode: fs.ModeDir | 0o500, MTime: p.Start})
 		return
+	}
+	if v.FDs == nil {
+		out := "pipe:[" + strconv.Itoa(31000+p.PID*3) + "]"
+		v.FDs = map[int]string{0: "/dev/null", 1: out, 2: out}
+	}
+	t.Add(d+"/fd", &vfs.Node{Mode: fs.ModeDir | 0o500, UID: v.UID, GID: gid, MTime: p.Start})
+	for n, to := range v.FDs {
+		t.Add(d+"/fd/"+strconv.Itoa(n), &vfs.Node{Mode: fs.ModeSymlink | 0o700, UID: v.UID, GID: gid, MTime: p.Start, Target: to})
 	}
 	t.File(d+"/cmdline", 0o444, p.Start, strings.ReplaceAll(p.Args, " ", "\x00")+"\x00")
 	t.Link(d+"/exe", exe, p.Start)

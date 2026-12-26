@@ -1,0 +1,3 @@
+'use strict';
+const c = new (require('events'))();
+module.exports = Object.assign(c, { isMaster: true, isPrimary: true, isWorker: false, workers: {}, settings: {}, setupPrimary() {}, setupMaster() {}, SCHED_NONE: 1, SCHED_RR: 2, schedulingPolicy: 2, fork(env) { const w = new (require('events'))(); w.id = Object.keys(c.workers).length + 1; w.process = require('child_process').spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', env: { ...process.env, ...env, NODE_UNIQUE_ID: String(w.id) } }); w.process.on('exit', (code, sig) => { delete c.workers[w.id]; w.emit('exit', code, sig); c.emit('exit', w, code, sig); }); c.workers[w.id] = w; return w; } });

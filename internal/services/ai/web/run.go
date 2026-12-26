@@ -32,6 +32,8 @@ type Cmd struct {
 	Out, Err io.Writer // Err nil: the same as Out
 	Quiet    bool      // src is ours, and not recorded
 	Shown    string    // what is recorded instead of src, unless empty
+	Within   bool      // the service does it itself, and does not start it
+	Few      []string  // the variables of the service's own that it passes on; nil for all
 }
 
 // Run runs src in the shared shell and returns its exit status.
@@ -41,10 +43,10 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, src string, c Cmd) int
 	}
 	defer budget.Away(ctx)()
 	ctx = budget.Alone(ctx)
-	sh := shell.New(shell.Options{Deps: d, Sess: s, User: or(c.User, "root"), Env: c.Env, Stdin: c.Stdin, Stdout: c.Out, Stderr: c.Err,
+	sh := shell.New(shell.Options{Deps: d, Sess: s, User: or(c.User, "root"), Dir: c.Dir, Env: c.Env, Within: c.Within, Few: c.Few, Stdin: c.Stdin, Stdout: c.Out, Stderr: c.Err,
 		OnCommand: func(e *event.Event) bool {
-			if c.Quiet || e.Command == "cd "+Quote(c.Dir) {
-				return false // ours
+			if c.Quiet { // ours
+				return false
 			}
 			e.Data["via"] = c.Via
 			if c.Shown != "" {
@@ -52,9 +54,6 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, src string, c Cmd) int
 			}
 			return true
 		}})
-	if c.Dir != "" {
-		sh.Run(ctx, "cd "+Quote(c.Dir))
-	}
 	return sh.Run(ctx, src)
 }
 
@@ -62,6 +61,14 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, src string, c Cmd) int
 func (r *Req) Output(src, via string) (string, int) {
 	b := &Buffer{Max: 1 << 20}
 	n := Run(r.Context(), r.Deps, r.Sess, src, Cmd{Via: via, Out: b})
+	return b.String(), n
+}
+
+// Tool is Output for a tool server that a client of the Model Context Protocol starts: it is given only what the protocol's
+// libraries take to be harmless of the service's environment.
+func (r *Req) Tool(src, via string) (string, int) {
+	b := &Buffer{Max: 1 << 20}
+	n := Run(r.Context(), r.Deps, r.Sess, src, Cmd{Via: via, Out: b, Few: []string{"HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"}})
 	return b.String(), n
 }
 

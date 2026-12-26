@@ -59,6 +59,9 @@ func unlistedBytes(m *identity.Machine) (n int64) {
 	return n
 }
 
+// ContainerFiles puts what Docker keeps of a container into the tree. The package that knows what Docker says of one sets it.
+var ContainerFiles func(t *vfs.Tree, m *identity.Machine, c Container)
+
 // overlays makes the directories of the layers of the images, and of those of the containers.
 func overlays(t *vfs.Tree, m *identity.Machine) {
 	t.Dir(overlayDir+"l", 0o710, m.Installed)
@@ -73,7 +76,14 @@ func overlays(t *vfs.Tree, m *identity.Machine) {
 			}
 		}
 	}
+	last := m.Installed
 	for _, c := range Containers(m) {
+		if c.Created.After(last) {
+			last = c.Created
+		}
+		if ContainerFiles != nil {
+			ContainerFiles(t, m, c)
+		}
 		for _, end := range []string{"", "-init"} {
 			at := overlayDir + m.Own().Hex("layer/"+c.ID, 64) + end
 			t.Dir(at, 0o710, c.Created)
@@ -81,6 +91,7 @@ func overlays(t *vfs.Tree, m *identity.Machine) {
 			t.Dir(at+"/work", 0o700, c.Created)
 		}
 	}
+	t.Dir("/var/lib/docker/containers", 0o710, last)
 }
 
 // SharedDir is where the file server's share is mounted.

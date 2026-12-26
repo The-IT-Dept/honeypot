@@ -818,7 +818,7 @@ func snap(ctx context.Context, p *shell.Proc) int {
 var goodName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,80}[A-Za-z0-9])?$`)
 
 // wheels are the newest versions of what people want, of December 2026; anything else gets one from the seed.
-var wheels = map[string]string{"accelerate": "1.16.0", "aiohttp": "3.14.5", "anthropic": "2.25.0", "beautifulsoup4": "4.15.0", "bitsandbytes": "0.51.0", "boto3": "1.45.8", "colorama": "0.4.6", "cryptography": "51.0.1", "cupy-cuda13x": "14.3.0", "datasets": "5.2.0", "diffusers": "0.43.0", "fastapi": "0.168.4", "flask": "3.1.3", "gpustat": "1.1.1", "httpx": "0.29.0", "huggingface-hub": "2.8.0", "jupyter": "1.1.1", "jupyterlab": "4.7.0", "numpy": "2.5.5", "nvitop": "1.7.2", "ollama": "0.6.5", "openai": "3.76.1", "opencv-python": "5.1.0.95", "pandas": "3.1.2", "paramiko": "5.1.0", "pillow": "13.0.0", "pip": "26.3.1", "psutil": "7.2.2", "pwntools": "4.15.1", "pycryptodome": "4.8.0", "requests": "2.34.2", "scapy": "2.8.0", "setuptools": "84.2.1", "tensorflow": "2.22.1", "torch": "2.16.0", "tqdm": "4.70.2", "transformers": "5.27.1", "uv": "0.14.0", "uvicorn": "0.58.0", "websockets": "17.4", "wheel": "0.48.0"}
+var wheels = map[string]string{"accelerate": "1.16.0", "aiohttp": "3.14.5", "anthropic": "2.25.0", "beautifulsoup4": "4.15.0", "bitsandbytes": "0.51.0", "boto3": "1.45.8", "colorama": "0.4.6", "cryptography": "51.0.1", "cupy-cuda13x": "14.3.0", "datasets": "5.2.0", "diffusers": "0.43.0", "fastapi": "0.168.4", "flask": "3.1.3", "gpustat": "1.1.1", "httpx": "0.29.0", "huggingface-hub": "2.8.0", "jupyter": "1.1.1", "jupyterlab": "4.7.0", "numpy": "2.5.5", "nvitop": "1.7.2", "ollama": "0.6.5", "openai": "3.76.1", "opencv-python": "5.1.0.95", "pandas": "3.1.2", "paramiko": "5.1.0", "pillow": "13.0.0", "pip": "26.3.1", "psutil": "7.2.2", "pysqlite3-binary": "0.5.4", "pwntools": "4.15.1", "pycryptodome": "4.8.0", "requests": "2.34.2", "scapy": "2.8.0", "setuptools": "84.2.1", "tensorflow": "2.22.1", "torch": "2.16.0", "tqdm": "4.70.2", "transformers": "5.27.1", "uv": "0.14.0", "uvicorn": "0.58.0", "websockets": "17.4", "wheel": "0.48.0"}
 
 // basePip is what pip list shows on a new machine.
 var basePip = [][2]string{{"blinker", "1.7.0"}, {"certifi", "2023.11.17"}, {"chardet", "5.2.0"}, {"cryptography", "41.0.7"}, {"idna", "3.6"}, {"Jinja2", "3.1.2"}, {"nvidia-ml-py", "13.580.82"}, {"packaging", "24.0"}, {"pip", "24.0"}, {"psutil", "5.9.8"}, {"PyYAML", "6.0.1"}, {"requests", "2.31.0"}, {"setuptools", "68.1.2"}, {"six", "1.16.0"}, {"urllib3", "2.0.7"}, {"wheel", "0.42.0"}}
@@ -837,7 +837,7 @@ func wheelVersion(p *shell.Proc, n string) string {
 const pipDir = world.WheelDir
 
 // wheelModules are the names under which Python finds what pip knows by another name.
-var wheelModules = map[string]string{"cupy-cuda11x": "cupy", "cupy-cuda12x": "cupy", "cupy-cuda13x": "cupy", "gputil": "GPUtil", "onnxruntime-gpu": "onnxruntime", "opencv-python": "cv2", "opencv-python-headless": "cv2", "pillow": "PIL", "scikit-learn": "sklearn", "beautifulsoup4": "bs4", "pyyaml": "yaml", "pycryptodome": "Crypto", "python-dotenv": "dotenv", "tensorflow-cpu": "tensorflow", "nvidia-ml-py": "pynvml"}
+var wheelModules = map[string]string{"cupy-cuda11x": "cupy", "cupy-cuda12x": "cupy", "cupy-cuda13x": "cupy", "gputil": "GPUtil", "onnxruntime-gpu": "onnxruntime", "opencv-python": "cv2", "opencv-python-headless": "cv2", "pillow": "PIL", "scikit-learn": "sklearn", "beautifulsoup4": "bs4", "pyyaml": "yaml", "pycryptodome": "Crypto", "python-dotenv": "dotenv", "tensorflow-cpu": "tensorflow", "nvidia-ml-py": "pynvml", "pysqlite3-binary": "pysqlite3"}
 
 func moduleOf(n string) string {
 	n = strings.ReplaceAll(strings.ToLower(n), "_", "-")
@@ -1012,7 +1012,7 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				warn(p, "ERROR: Invalid requirement: '%s'", clip(spec, 300))
 				return 1
 			}
-			if v := version(n); v != "" && !o.has("U", "force-reinstall") && (want == "" || want == v) {
+			if v := version(n); v != "" && !o.has("t") && !o.has("U", "force-reinstall") && (want == "" || want == v) {
 				if !o.has("q") {
 					say(p, "Requirement already satisfied: %s in %s%s (%s)\n", spec, pick(exists(p, pipDir+"/"+moduleOf(n)), pipDir, "/usr/lib/python3/dist-packages"), from[n], v)
 				}
@@ -1061,12 +1061,19 @@ func pip(ctx context.Context, p *shell.Proc) int {
 		if len(fresh) == 0 || verb == "download" {
 			return 0
 		}
-		var a, b []string
+		var a, b, there []string
 		f := rootFS(p)
 		if !root(p) {
 			f = ownFS(p)
 		}
-		dir := pick(root(p), pipDir, p.User.Home+"/.local/lib/python3.12/site-packages")
+		dir, target := pick(root(p), pipDir, p.User.Home+"/.local/lib/python3.12/site-packages"), o.has("t")
+		if target { // what is installed already does not count there
+			dir, f = p.Path(o.get("t", "")), p.FS
+			if err := f.MkdirAll(dir, 0o755); err != nil {
+				warn(p, "ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied: '%s'\nCheck the permissions.\n", clip(dir, 1000))
+				return 1
+			}
+		}
 		for _, x := range fresh { // boto3 is nothing without the other
 			if strings.EqualFold(x[0], "boto3") && !exists(p, dir+"/botocore") {
 				fresh = append([][2]string{{"botocore", x[1]}}, fresh...)
@@ -1074,21 +1081,34 @@ func pip(ctx context.Context, p *shell.Proc) int {
 		}
 		for _, x := range fresh {
 			a, b = append(a, x[0]), append(b, x[0]+"-"+x[1])
-			added = slices.DeleteFunc(added, func(y [2]string) bool { return strings.EqualFold(y[0], x[0]) })
+			if !target {
+				added = slices.DeleteFunc(added, func(y [2]string) bool { return strings.EqualFold(y[0], x[0]) })
+			}
 			if len(added) < 200 {
-				added = append(added, x)
+				if !target {
+					added = append(added, x)
+				}
 				mod, info := dir+"/"+moduleOf(x[0]), dir+"/"+strings.ReplaceAll(strings.ToLower(x[0]), "-", "_")+"-"+x[1]+".dist-info"
+				if target && !o.has("U") && exists(p, mod) {
+					there = append(there, mod, info)
+					continue
+				}
 				_, _ = f.MkdirAll(mod, 0o755), f.MkdirAll(info, 0o755)
-				_ = f.WriteFile(mod+"/__init__.py", []byte("__version__ = \""+x[1]+"\"\n"), 0o644)
+				if moduleOf(x[0]) == "pysqlite3" { // the same as in Python itself, with a newer library
+					_ = f.WriteFile(mod+"/__init__.py", []byte("from pysqlite3.dbapi2 import *\n"), 0o644)
+					_ = f.WriteFile(mod+"/dbapi2.py", []byte("from sqlite3.dbapi2 import *\n"), 0o644)
+				} else {
+					_ = f.WriteFile(mod+"/__init__.py", []byte("__version__ = \""+x[1]+"\"\n"), 0o644)
+				}
 				_ = f.WriteFile(info+"/METADATA", []byte("Metadata-Version: 2.4\nName: "+x[0]+"\nVersion: "+x[1]+"\n"), 0o644)
 				_ = f.WriteFile(info+"/INSTALLER", []byte("pip\n"), 0o644)
 			}
-			if prog := scripts[strings.ToLower(x[0])]; prog != "" && root(p) && !p.Has(prog) {
+			if prog := scripts[strings.ToLower(x[0])]; prog != "" && root(p) && !target && !p.Has(prog) {
 				putBinary(p, "/usr/local/bin", prog)
 			}
 		}
 		store(p, "pip", added)
-		if !root(p) {
+		if !root(p) && !target {
 			put(p, "Defaulting to user installation because normal site-packages is not writeable\n")
 		}
 		if !pause(ctx, p, 700*time.Millisecond) {
@@ -1096,6 +1116,9 @@ func pip(ctx context.Context, p *shell.Proc) int {
 		}
 		if !o.has("q") {
 			say(p, "Installing collected packages: %s\nSuccessfully installed %s\n", strings.Join(a, ", "), strings.Join(b, " "))
+		}
+		for _, x := range there {
+			warn(p, "WARNING: Target directory %s already exists. Specify --upgrade to force replacement.", clip(x, 1000))
 		}
 		if root(p) && !o.has("root-user-action") {
 			warn(p, "WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv")

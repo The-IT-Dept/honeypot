@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -449,7 +450,8 @@ func (r *Regexp) Match(b []byte) bool {
 	if r.back != nil {
 		return r.back.find(b, 0, new(int)) != nil
 	}
-	return r.re.Match(b[:r.reach(len(b))])
+	b = b[:r.reach(len(b))]
+	return (r.need == nil || slices.ContainsFunc(r.need, func(w []byte) bool { return bytes.Contains(b, w) })) && r.re.Match(b)
 }
 
 // MatchString is Match for a string.

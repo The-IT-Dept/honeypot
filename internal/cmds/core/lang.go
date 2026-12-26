@@ -91,11 +91,6 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 	if !given {
 		name := file
 		if name == "" {
-			if p.IsTTY(0) {
-				if l.name == "node" {
-					_, _ = io.WriteString(p.Stdout, "Welcome to Node.js "+nodeVersion()+".\nType \".help\" for more information.\n> ")
-				}
-			}
 			name = "-"
 		}
 		b, err := slurpFile(ctx, p, name)
@@ -161,9 +156,6 @@ func (l interp) stuck(p *shell.Proc, o *out, line string) int {
 const quoted = `("(?:[^"\\$@]|\\.)*"|'(?:[^'\\]|\\.)*')`
 
 var (
-	nodeLang = interp{name: "node", eval: "ep", skip: "r", lines: true, noun: "node:internal/modules/cjs/loader:1137\n  throw err;\n  ^\n\nError: Cannot find module '%s' (%s)",
-		say: regexp.MustCompile(`^console\.log\(\s*` + quoted + `\s*\)$`), run: regexp.MustCompile(`^require\(['"]child_process['"]\)\.exec(?:Sync)?\(\s*` + quoted + `.*\)$`),
-		fails: "\n\n#\n# Fatal process out of memory: Failed to reserve virtual memory for CodeRange\n#\n", code: 133}
 	phpLang = interp{name: "php", eval: "r", skip: "dc", noun: "Could not open input file: %s%.0s",
 		say: regexp.MustCompile(`^(?:echo|print)\s*\(?\s*` + quoted + `\s*\)?$`), run: regexp.MustCompile(`^(?:system|passthru|exec|shell_exec)\(\s*` + quoted + `\s*\)$`),
 		fails: "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted (tried to allocate 134217736 bytes) in Command line code on line 1\n", code: 255}
@@ -182,16 +174,6 @@ func first(p *shell.Proc, opts ...string) bool {
 		}
 	}
 	return false
-}
-
-func nodeVersion() string { v, _ := world.NodeVersion(); return v }
-
-func node(ctx context.Context, p *shell.Proc) int {
-	if first(p, "-v", "--version") {
-		_, _ = io.WriteString(p.Stdout, nodeVersion()+"\n")
-		return 0
-	}
-	return nodeLang.main(ctx, p)
 }
 
 func php(ctx context.Context, p *shell.Proc) int {

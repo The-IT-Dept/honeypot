@@ -2234,7 +2234,9 @@ class Connection:
                     clash, do = {id: ', '.join(f'{t.name}.{t.cols[i].name}' for i in u)}, None
                     break
         if clash and do not in ('REPLACE', 'IGNORE'):
-            raise _fail('UNIQUE constraint failed: ' + next(iter(clash.values())), 2067, 'SQLITE_CONSTRAINT_UNIQUE', IntegrityError)
+            what = next(iter(clash.values()))
+            main = what == ', '.join(f'{t.name}.{t.cols[i].name}' for i in t.key) or t.alias is not None and what == f'{t.name}.{t.cols[t.alias].name}'
+            raise _fail('UNIQUE constraint failed: ' + what, 1555 if main else 2067, 'SQLITE_CONSTRAINT_PRIMARYKEY' if main else 'SQLITE_CONSTRAINT_UNIQUE', IntegrityError)
         return clash
 
     def _put(self, t, row, values, do):

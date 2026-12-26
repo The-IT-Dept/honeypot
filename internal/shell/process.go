@@ -180,6 +180,7 @@ type process struct {
 	unit      string   // of systemd's that it belongs to
 	sys       *Sys     // of the login that started it
 	lasting   bool     // it is a shell that somebody types at
+	serves    bool     // it stands in a service's place, and has open what that has
 	pipes     map[*file]bool
 }
 
@@ -523,14 +524,19 @@ func forks(m *identity.Machine, now time.Time) int {
 // insert gives x its PID: the next free one, unless something runs it and the logs have named that already. The caller
 // holds mu.
 func (ps *Procs) insert(x Process, clock int, live *process) int {
-	if x.PID != 1 && (live == nil || x.PID == 0 || ps.used(x.PID)) {
-		x.PID = ps.number(clock)
-	}
-	if i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == 1 }); x.PID == 1 && i >= 0 && ps.running[1] == nil {
-		first := ps.list[i]
-		ps.first, ps.list = &first, slices.Delete(ps.list, i, i+1)
+	i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == x.PID })
+	switch {
+	case i >= 0 && ps.running[x.PID] == nil && (x.PID == 1 || live != nil && x.PID == x.PPID): // it takes the place of the machine's own
+		own := ps.list[i]
+		if x.PID != 1 { // and is it, which was there before
+			x = own
+		}
+		if ps.stood == nil {
+			ps.stood = map[int]Process{}
+		}
+		ps.stood[own.PID], ps.list = own, slices.Delete(ps.list, i, i+1)
 		ps.base--
-	} else if x.PID == 1 {
+	case i >= 0 || x.PID == 0 || x.PID == 1 || live == nil:
 		x.PID = ps.number(clock)
 	}
 	if live == nil {
@@ -571,12 +577,18 @@ func (ps *Procs) done(pid int) {
 			return
 		}
 	}
-	ps.drop(pid)
-	if pid == 1 && ps.first != nil {
-		ps.list = slices.Insert(ps.list, 0, *ps.first)
+	own, ok := ps.stood[pid]
+	if ok { // what it started is still the service's
+		if i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == pid }); i >= 0 {
+			ps.list = slices.Delete(ps.list, i, i+1)
+		}
+		delete(ps.running, pid)
+		delete(ps.stood, pid)
+		ps.list = slices.Insert(ps.list, 0, own)
 		ps.base++
-		ps.first = nil
+		return
 	}
+	ps.drop(pid)
 }
 
 // drop takes a process out of the table. The caller holds mu. Its children go to init.
@@ -618,6 +630,9 @@ func (ps *Procs) drop(pid int) (live *process, ok bool) {
 func (ps *Procs) Kill(pid int) bool {
 	ps.mu.Lock()
 	live, ok := ps.drop(pid)
+	if pid != 1 { // done is not to bring back what stood there before
+		delete(ps.stood, pid)
+	}
 	ps.mu.Unlock()
 	if live != nil {
 		live.signal(sigKILL)
@@ -673,10 +688,19 @@ func (ps *Procs) find(pid int) (x Process, live *process, ok bool) {
 	return x, nil, false
 }
 
-// Runs reports whether a process is a program that runs here, and not only an entry in the table.
+// Runs reports whether a process is a program that runs here, and not only an entry in the table or what stands in a
+// service's place, which dies as the service.
 func (ps *Procs) Runs(pid int) bool {
 	_, live, _ := ps.find(pid)
-	return live != nil
+	return live != nil && !ps.stands(pid)
+}
+
+// stands reports whether what runs as pid is there in place of a service of the machine's.
+func (ps *Procs) stands(pid int) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	_, ok := ps.stood[pid]
+	return ok && pid != 1
 }
 
 // change edits a process's entry.
@@ -751,6 +775,9 @@ func (s *Sys) Signal(pid, sig int) string {
 		return ""
 	}
 	x, live, ok := s.Procs.find(pid)
+	if live != nil && s.Procs.stands(pid) && !live.catches(sig) {
+		live = nil // it goes, or stays, with the service
+	}
 	switch {
 	case !ok:
 		return "No such process"

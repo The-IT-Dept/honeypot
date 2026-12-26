@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
@@ -48,9 +49,10 @@ type grepper struct {
 	wide       int  // of numbers with -T: as many digits as the file's size has
 	nul        bool // -Z: a NUL after file names
 	label      string
-	end        string // of a line
-	sep        string // between groups
-	at         int64  // where the line starts
+	end        string  // of a line
+	sep        string  // between groups
+	at         int64   // where the line starts
+	sifted     *sifted // the file, if it is one
 }
 
 func grep(ctx context.Context, p *shell.Proc) int {
@@ -252,6 +254,63 @@ func grep(ctx context.Context, p *shell.Proc) int {
 	return 1
 }
 
+// sifted is a big file of which most are numbers, or a program. If the first megabyte of those has nothing of what
+// is looked for, no more of them is made: the rest is passed over in the time that a disk takes to read it. What is
+// between them is read.
+type sifted struct {
+	*diskFile
+	delim byte
+	seen  int64 // of the numbers
+	all   bool  // there was a match, so there may be more
+	jump  []passed
+}
+
+// passed is a stretch of n bytes from at on that was passed over.
+type passed struct{ at, n int64 }
+
+// siftedAt is how much a disk reads and grep goes through in a second. A variable so that tests need not wait.
+var siftedAt = 4e9
+
+func (s *sifted) Read(b []byte) (int, error) {
+	const sample = 1 << 20
+	if !s.all {
+		n, noise := s.f.Run(s.at)
+		if !noise {
+			return s.diskFile.Read(b[:min(int64(len(b)), max(n, 1))])
+		}
+		if s.seen < sample {
+			n, err := s.diskFile.Read(b[:min(int64(len(b)), n)])
+			s.seen += int64(n)
+			return n, err
+		}
+		if !rested(s.ctx, s.p, time.Duration(float64(n)/siftedAt*float64(time.Second))) {
+			return 0, io.EOF
+		}
+		s.jump = append(s.jump, passed{s.at, n - 1})
+		s.at += n
+		b[0] = s.delim // the end of the last line of them
+		return 1, nil
+	}
+	return s.diskFile.Read(b)
+}
+
+func (s *sifted) stop() {
+	if s != nil {
+		s.all = true
+	}
+}
+
+// after is where a line begins that would begin at next if nothing had been passed over. Of the lines in between there
+// is one for every 256 bytes.
+func (s *sifted) after(next int64, line *int64) (at, end int64) {
+	for s != nil && len(s.jump) > 0 && s.jump[0].at <= next {
+		next += s.jump[0].n
+		*line += s.jump[0].n / 256
+		s.jump = s.jump[1:]
+	}
+	return next, next
+}
+
 func anyMatch(globs []string, name string) bool {
 	for _, g := range globs {
 		if fnmatch(g, name, false) {
@@ -372,7 +431,11 @@ func (g *grepper) file(ctx context.Context, name, file string) {
 		}
 		return
 	}
-	g.wide = 0
+	g.wide, g.sifted = 0, nil
+	if d, _ := bigFile(r); d != nil && d.left() > 2<<20 && !g.invert {
+		g.sifted = &sifted{diskFile: d, delim: g.end[0]}
+		r = g.sifted
+	}
 	if f, ok := r.(interface{ Size() int64 }); ok {
 		g.wide = len(strconv.FormatInt(f.Size(), 10))
 	}
@@ -420,7 +483,8 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 	after := 0
 	for b, _, ok := l.next(); ok; b, _, ok = l.next() {
 		n++
-		at, next = next, next+int64(len(b))+1
+		at, next = g.sifted.after(next, &n)
+		next += int64(len(b)) + 1
 		g.at = at
 		if g.most == 0 {
 			break
@@ -457,6 +521,7 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 		}
 		hits++
 		g.matched = true
+		g.sifted.stop()
 		stop := false
 		switch {
 		case g.quiet, g.list != 0, g.count:

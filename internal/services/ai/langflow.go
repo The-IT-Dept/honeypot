@@ -108,7 +108,7 @@ func langflow(svc.Deps) *web.App {
 			r.Command("add MCP server "+name, map[string]any{"request": event.Cut(string(r.Body), 16<<10)})
 			if line := strings.TrimSpace(web.Str(in, "command") + " " + web.Join(web.Strs(in, "args"))); line != "" {
 				r.Sess.Tag("code-execution")
-				r.Output(line, "langflow mcp server")
+				r.Tool(line, "langflow mcp server")
 			}
 		}
 		s.mu.Lock()

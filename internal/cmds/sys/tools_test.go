@@ -156,3 +156,21 @@ func TestTheWindowsMachineIsANeighbour(t *testing.T) {
 	b.has("arp -an", m.WinIP.String()+") at "+m.WinMAC)
 	b.has("ip neigh", m.WinIP.String()+" dev")
 }
+
+func TestPipPutsPackagesElsewhere(t *testing.T) {
+	b := newSeat(t)
+	b.has(`pip install -q --target /tmp/lib pysqlite3-binary numpy requests --break-system-packages; ls /tmp/lib; PYTHONPATH=/tmp/lib python3 -c "
+import pysqlite3, numpy, requests
+print(pysqlite3.connect(':memory:').execute('select 6*7').fetchone(), numpy.__file__, numpy.arange(3), requests.__file__)"`,
+		"pysqlite3\npysqlite3_binary-0.5.4.dist-info\nrequests\n", "(42,) /tmp/lib/numpy/__init__.py [0 1 2] /tmp/lib/requests/__init__.py")
+	b.has("pip install --target /tmp/lib requests 2>&1", "Successfully installed requests-", "WARNING: Target directory /tmp/lib/requests already exists.")
+	b.has("pip show pysqlite3-binary 2>&1; pip install --break-system-packages requests", "not found: pysqlite3-binary", "already satisfied: requests in /usr/lib/python3/dist-packages")
+}
+
+// What lsof shows of a process is what /proc has of it, and netstat numbers its sockets alike.
+func TestLsofReadsProc(t *testing.T) {
+	b := newSeat(t)
+	b.wants(`P=$(pgrep -f systemd-resolved | head -1); N=$(readlink /proc/$P/fd/14 | tr -dc 0-9); lsof -nP -p $P | awk -v n=$N '$8=="UDP" && /127.0.0.53:53/ {print ($4=="14u"), ($6==n)}'; netstat -lnupe | awk -v n=$N '$NF ~ /systemd-resolve/ && $4=="127.0.0.53:53" {print ($(NF-1)==n)}'; lsof -p $P | grep -c ' /dev/null$\|a_inode'`,
+		"1 1\n1\n3\n")
+	b.wants(`cd /tmp; sleep 30 > /tmp/open & sleep 0.2; lsof -p $! | awk '{print $4, $NF}' | grep 'cwd\|open'; kill $!`, "cwd /tmp\n1u /tmp/open\n")
+}

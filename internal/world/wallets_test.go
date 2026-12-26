@@ -41,7 +41,7 @@ func TestWallets(t *testing.T) {
 		}
 		wanted := []string{string(b)}
 		notes := 0
-		for _, f := range w.Files() {
+		for _, f := range w.Files(m) {
 			s := read(w.Home + "/" + f)
 			if seen[s] && len(s) > 0 && !strings.Contains(f, "CURRENT") && !strings.Contains(f, "MANIFEST") {
 				t.Errorf("%s: another install has the same %s", seed, f)

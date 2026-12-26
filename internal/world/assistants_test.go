@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -20,6 +21,15 @@ func TestAssistantsLeaveKeysThatAreKnown(t *testing.T) {
 		for home, l := range world.Assistants(m) {
 			for _, x := range l {
 				names[x]++
+				if x == "claude" { // who asked one thing after the other
+					last := ""
+					for _, at := range regexp.MustCompile(`"timestamp":(\d+)`).FindAllStringSubmatch(read(t, f, path.Join(home, ".claude/history.jsonl")), -1) {
+						if at[1] <= last {
+							t.Errorf("%s: %s comes after %s", home, at[1], last)
+						}
+						last = at[1]
+					}
+				}
 				for p, key := range map[string]string{"claude .claude/.credentials.json": "accessToken", "claude .claude.json": "", "codex .codex/auth.json": "OPENAI_API_KEY", "cursor .cursor/mcp.json": "", "copilot .config/github-copilot/apps.json": "oauth_token", "opencode .local/share/opencode/auth.json": "key", "openclaw .openclaw/openclaw.json": ""} {
 					name, file, _ := strings.Cut(p, " ")
 					if name != x {

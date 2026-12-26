@@ -378,9 +378,8 @@ func dockerLogs(ctx context.Context, p *shell.Proc, args []string) int {
 	}
 	own := slices.ContainsFunc(world.Containers(m), func(x world.Container) bool { return x.ID == c.ID })
 	switch {
-	case own && c.Name == "dcgm-exporter":
-		t := c.Created.UTC().Format(time.RFC3339)
-		say(p, "time=%q level=info msg=\"Starting dcgm-exporter\"\ntime=%[1]q level=info msg=\"DCGM successfully initialized!\"\ntime=%[1]q level=info msg=\"Collecting DCP Metrics\"\ntime=%[1]q level=info msg=\"Pipeline starting\"\ntime=%[1]q level=info msg=\"Starting webserver\"\n", t)
+	case own && box.OwnLog(c) != "":
+		put(p, box.OwnLog(c))
 		return 0
 	case box.Serves(c):
 	case own:

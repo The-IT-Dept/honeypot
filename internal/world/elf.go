@@ -246,10 +246,11 @@ func (b *builder) binaries() {
 		link(l.n+".1", l.n+"."+v)
 	}
 	link("libcuda.so", "libcuda.so.1")
-	for n, s := range map[string]int64{"libc.so.6": 2125328, "libm.so.6": 952616, "libstdc++.so.6.0.33": 2592224, "libssl.so.3": 696512, "libcrypto.so.3": 5305304, "libpthread.so.0": 14408, "libdl.so.2": 14408, "libdcgm.so.4.6.1": 9120448, "libibverbs.so.1.14.50.0": 134720, "libmlx5.so.1.25.50.0": 528120, "libselinux.so.1": 174472, "libpam.so.0.85.1": 67888} {
+	for n, s := range map[string]int64{"libc.so.6": 2125328, "libm.so.6": 952616, "libstdc++.so.6.0.33": 2592224, "libssl.so.3": 696512, "libcrypto.so.3": 5305304, "libpthread.so.0": 14408, "libdl.so.2": 14408, "libdcgm.so.4.6.1": 9120448, "libibverbs.so.1.14.50.0": 134720, "libmlx5.so.1.25.50.0": 528120, "libselinux.so.1": 174472, "libpam.so.0.85.1": 67888, "libsqlite3.so.0.8.6": 1409048} {
 		so(n, s)
 	}
 	link("libstdc++.so.6", "libstdc++.so.6.0.33")
+	link("libsqlite3.so.0", "libsqlite3.so.0.8.6")
 	link("libdcgm.so.4", "libdcgm.so.4.6.1")
 	link("libibverbs.so.1", "libibverbs.so.1.14.50.0")
 	t.Add("/usr/lib64/ld-linux-x86-64.so.2", &vfs.Node{Mode: 0o755, MTime: b.m.Installed, Size: 236616, Data: ELF(b.m.Seed, "ld.so", 236616)})

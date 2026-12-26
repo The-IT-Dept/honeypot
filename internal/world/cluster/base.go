@@ -2,9 +2,12 @@ package cluster
 
 import (
 	"cmp"
+	"crypto/hmac"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -57,6 +60,38 @@ func Nodes(m *identity.Machine) []world.Host {
 	return l
 }
 
+// settled is how long after the cluster itself something was made that came with it, or with a namespace: kubeadm needs
+// some seconds for its own, and what people add comes when they add it.
+func settled(m *identity.Machine, res, ns, name string) time.Duration {
+	own, space := world.ServingOf(m), ns
+	if res == "namespaces" {
+		space = name
+	}
+	at, in := time.Duration(0), 9 // seconds
+	switch {
+	case space == own.Namespace && res == "secrets":
+		at, in = time.Hour-10*time.Minute, 500
+	case space == own.Namespace:
+		at, in = time.Hour, 2
+		if res == "namespaces" || name == "default" || name == "kube-root-ca.crt" {
+			at -= 11 * time.Minute
+		}
+	case space == "gpu-operator":
+		at, in = 20*time.Minute, 3
+	case space == "kube-flannel" || name == "flannel":
+		at, in = 95*time.Second, 2
+	case space == "ingress-nginx" || space == "argo":
+		at, in = 30*time.Hour-2*time.Second, 1
+	case space == "metrics-server" || name == "metrics-server" || strings.HasPrefix(name, "metrics-server-") || strings.HasSuffix(name, "."+Measured):
+		at, in = 26*time.Minute, 2
+	case space != "" && space != "default" && !strings.HasPrefix(space, "kube-"): // what somebody asked for one day
+		at, in = time.Duration(31+m.Seed.Int("kube/asked/"+space, 700))*time.Hour+time.Duration(m.Seed.Int("kube/asked/at/"+space, 3000))*time.Second, 1
+	case res == "namespaces":
+		in = 1
+	}
+	return at + time.Duration(m.Seed.Int("kube/settled/"+res+"/"+ns+"/"+name, in+1))*time.Second
+}
+
 // Base lists the objects of a kind that every visitor finds. Names and ages are those kubectl shows on the machine.
 func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 	made := born(m)
@@ -64,6 +99,9 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		return world.PodHash(m, s, n)
 	}
 	add := func(ns, name string, at time.Time, in web.O) {
+		if at.Equal(made) && x.Name != "nodes" { // a node is there since it joined, and the first began it
+			at = made.Add(settled(m, x.Name, ns, name))
+		}
 		l = append(l, Obj{x.Name, ns, name, Fill(m, x, ns, name, in, at)})
 	}
 	nodes := Nodes(m)
@@ -113,7 +151,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			"etcd": {"resources", web.O{"requests", web.O{"cpu", "100m", "memory", "100Mi"}}}, "kube-apiserver": {"resources", web.O{"requests", web.O{"cpu", "250m"}}}, "kube-controller-manager": {"resources", web.O{"requests", web.O{"cpu", "200m"}}},
 			"kube-scheduler": {"resources", web.O{"requests", web.O{"cpu", "100m"}}}, "coredns": {"args", web.A{"-conf", "/etc/coredns/Corefile"}, "resources", web.O{"limits", web.O{"memory", "170Mi"}, "requests", web.O{"cpu", "100m", "memory", "70Mi"}}},
 			"kube-flannel": {"securityContext", web.O{"privileged", false, "capabilities", web.O{"add", web.A{"NET_ADMIN", "NET_RAW"}}}, "resources", web.O{"requests", web.O{"cpu", "100m", "memory", "50Mi"}}}, "kube-proxy": {"securityContext", web.O{"privileged", true}}, "nvidia-device-plugin": {"securityContext", web.O{"privileged", true}},
-			own.App: {"env", web.A{web.O{"name", "HF_TOKEN", "valueFrom", secretKey(own.HubSecret, "token")}, web.O{"name", "AWS_SECRET_ACCESS_KEY", "valueFrom", secretKey(own.StoreSecret, "secret-key")}}, "resources", web.O{"limits", web.O{"nvidia.com/gpu", "1"}, "requests", web.O{"nvidia.com/gpu", "1"}}},
+			own.App: {"env", web.A{web.O{"name", "HF_TOKEN", "valueFrom", secretKey(own.HubSecret, "token")}, web.O{"name", "AWS_ACCESS_KEY_ID", "valueFrom", secretKey(own.StoreSecret, "access-key")}, web.O{"name", "AWS_SECRET_ACCESS_KEY", "valueFrom", secretKey(own.StoreSecret, "secret-key")}}, "resources", web.O{"limits", web.O{"nvidia.com/gpu", "1"}, "requests", web.O{"nvidia.com/gpu", "1"}}},
 		}
 		for _, h := range nodes {
 			for _, p := range world.Pods(world.NodeOf(m, h.Name)) {
@@ -187,7 +225,8 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		k.Obj = k.Obj.Set("status", web.O{"conditions", web.A{web.O{"type", "Available", "status", "True", "lastTransitionTime", made.Add(40 * time.Second).UTC().Format(time.RFC3339), "reason", "Passed", "message", "all checks passed"}}})
 	case "secrets":
 		id, secret, _ := strings.Cut(bait.KubeToken, ".")
-		for _, s := range [][]string{{own.Namespace, own.HubSecret, "Opaque", "token", bait.HF}, {own.Namespace, own.StoreSecret, "Opaque", "access-key", bait.S3ID, "secret-key", bait.S3Secret}, {own.Namespace, own.Registry, "Opaque", "username", own.Puller, "password", bait.Registry}, {"kube-system", "bootstrap-token-" + id, "bootstrap.kubernetes.io/token", "token-id", id, "token-secret", secret}} {
+		for _, s := range [][]string{{own.Namespace, own.HubSecret, "Opaque", "token", bait.HF}, {own.Namespace, own.StoreSecret, "Opaque", "access-key", bait.S3ID, "secret-key", bait.S3Secret}, {own.Namespace, own.Registry, "kubernetes.io/dockerconfigjson", ".dockerconfigjson", web.Compact.JSON(web.O{"auths", web.O{"registry." + m.Domain + ":5000", web.O{"username", world.Puller, "password", bait.Registry, "auth", base64.StdEncoding.EncodeToString([]byte(world.Puller + ":" + bait.Registry))}}})},
+			{"kube-system", "bootstrap-token-" + id, "bootstrap.kubernetes.io/token", "auth-extra-groups", "system:bootstrappers:kubeadm:default-node-token", "description", "The default bootstrap token generated by 'kubeadm init'.", "token-id", id, "token-secret", secret, "usage-bootstrap-authentication", "true", "usage-bootstrap-signing", "true"}} {
 			data := web.O{}
 			for i := 3; i < len(s); i += 2 {
 				data = append(data, s[i], base64.StdEncoding.EncodeToString([]byte(s[i+1])))
@@ -207,7 +246,9 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			add(ns, "kube-root-ca.crt", made, web.O{"metadata", web.O{"annotations", web.O{"kubernetes.io/description", "Contains a CA bundle that can be used to verify the kube-apiserver when using internal endpoints such as the internal service IP or kubernetes.default.svc. No other usage is guaranteed across distributions of Kubernetes clusters."}}, "data", web.O{"ca.crt", ca}})
 		}
 		server := "https://" + head.IP.String() + ":6443"
-		add("kube-public", "cluster-info", made, web.O{"data", web.O{"kubeconfig", "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: " + base64.StdEncoding.EncodeToString([]byte(ca)) + "\n    server: " + server + "\n  name: \"\"\ncontexts: null\ncurrent-context: \"\"\nkind: Config\nusers: null\n"}})
+		info := "apiVersion: v1\nclusters:\n- cluster:\n    certificate-authority-data: " + base64.StdEncoding.EncodeToString([]byte(ca)) + "\n    server: " + server + "\n  name: \"\"\ncontexts: null\ncurrent-context: \"\"\nkind: Config\nusers: null\n"
+		id, secret, _ := strings.Cut(bait.KubeToken, ".")
+		add("kube-public", "cluster-info", made, web.O{"data", web.O{"jws-kubeconfig-" + id, signed(info, id, secret), "kubeconfig", info}})
 		add("ingress-nginx", "ingress-nginx-controller", made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf("ingress-nginx", "", "ingress-nginx-controller")}})
 		add("kube-system", "coredns", made, web.O{"data", web.O{"Corefile", ".:53 {\n    errors\n    health {\n       lameduck 5s\n    }\n    ready\n    kubernetes cluster.local in-addr.arpa ip6.arpa {\n       pods insecure\n       fallthrough in-addr.arpa ip6.arpa\n       ttl 30\n    }\n    prometheus :9153\n    forward . /etc/resolv.conf {\n       max_concurrent 1000\n    }\n    cache 30 {\n       disable success cluster.local\n       disable denial cluster.local\n    }\n    loop\n    reload\n    loadbalance\n}\n"}})
 		add("kube-system", "kube-apiserver-legacy-service-account-token-tracking", made, web.O{"data", web.O{"since", made.UTC().Format("2006-01-02")}})
@@ -265,14 +306,14 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 				"spec", web.O{"replicas", 1, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", addonSpec(a)}}})
 		}
 	case "leases":
-		lease := func(ns, name, holder string, d time.Duration) {
-			add(ns, name, made, web.O{"spec", web.O{"holderIdentity", holder, "leaseDurationSeconds", pick(ns == "kube-system", 15, 40), "renewTime", now.Add(-d).UTC().Format("2006-01-02T15:04:05.000000Z")}})
+		lease := func(ns, name, holder string, at time.Time, d time.Duration) {
+			add(ns, name, at, web.O{"spec", web.O{"holderIdentity", holder, "leaseDurationSeconds", pick(ns == "kube-system", 15, 40), "renewTime", now.Add(-d).UTC().Format("2006-01-02T15:04:05.000000Z")}})
 		}
 		for i, h := range nodes {
-			lease("kube-node-lease", h.Name, h.Name, time.Duration(1+i*7%9)*time.Second)
+			lease("kube-node-lease", h.Name, h.Name, world.Joined(world.Neighbour(m, h.IP)), time.Duration(1+i*7%9)*time.Second)
 		}
 		for _, n := range []string{"kube-controller-manager", "kube-scheduler"} {
-			lease("kube-system", n, head.Name+"_"+m.Seed.UUID("kube/lease/"+n), time.Second)
+			lease("kube-system", n, head.Name+"_"+m.Seed.UUID("kube/lease/"+n), made, time.Second)
 		}
 	case "componentstatuses":
 		for _, n := range []string{"controller-manager", "etcd-0", "scheduler"} {
@@ -284,6 +325,15 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		}
 	}
 	return l
+}
+
+// signed is the signature of the bootstrap signer for a text: a JWS that leaves out what it is for.
+func signed(text, id, secret string) string {
+	e := base64.RawURLEncoding
+	head := e.EncodeToString([]byte(`{"alg":"HS256","kid":"` + id + `"}`))
+	h := hmac.New(sha256.New, []byte(secret))
+	_, _ = io.WriteString(h, head+"."+e.EncodeToString([]byte(text)))
+	return head + ".." + e.EncodeToString(h.Sum(nil))
 }
 
 // secretKey is a variable's value from a secret.

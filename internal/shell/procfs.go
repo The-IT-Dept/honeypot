@@ -267,6 +267,9 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	case "", "task":
 		return node(fs.ModeDir|0o555, "")
 	case "fd":
+		if live != nil && live.serves {
+			return nil, false
+		}
 		if more == "" {
 			return node(fs.ModeDir|0o500, "")
 		}

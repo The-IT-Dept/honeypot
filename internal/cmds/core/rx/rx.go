@@ -43,6 +43,7 @@ type Regexp struct {
 
 	re   *regexp.Regexp
 	size int          // instructions in re
+	need [][]byte     // every match of re has one of these; none if nothing is known
 	back *backtracker // used instead of re when it is not nil
 }
 
@@ -180,6 +181,7 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 		}
 		return r, nil
 	}
+	need := rxsize.Needs(tree)
 	prog, err := syntax.Compile(tree.Simplify())
 	if err != nil || len(prog.Inst) > maxProgram {
 		return nil, errTooBig
@@ -192,6 +194,14 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 		re.Longest()
 	}
 	r.re, r.size = re, len(prog.Inst)
+	if len(need) <= 8 {
+		for _, w := range need {
+			if r.need = append(r.need, []byte(w)); len(w) < 2 {
+				r.need = nil // which is in nearly every line
+				break
+			}
+		}
+	}
 	return r, nil
 }
 

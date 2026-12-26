@@ -77,7 +77,7 @@ func Objects(m *identity.Machine, now time.Time) map[string][]Stored {
 	day := now.Truncate(24 * time.Hour).Add(2*time.Hour + 14*time.Minute)
 	out := map[string][]Stored{
 		"backups": {text("env/mlflow.env", at(90), "DATABASE_URL=postgresql://mlflow:"+b.DBPassword+"@"+m.Story.Host("head")+":5432/mlflow\nAWS_ACCESS_KEY_ID="+b.AWSID+"\nAWS_SECRET_ACCESS_KEY="+b.AWSSecret+"\n"),
-			text("env/registry.env", at(91), "REGISTRY_USER=deploy\nREGISTRY_PASSWORD="+b.Registry+"\n")},
+			text("env/registry.env", at(91), "REGISTRY_USER="+Puller+"\nREGISTRY_PASSWORD="+b.Registry+"\n")},
 		"datasets": {text("README.md", at(40), "# "+m.Pick("datasets/title", "datasets", "data", "corpora", "shards", m.Story.Slug+" data")+"\n\n"+m.Pick("datasets/what", "Tokenised shards", "Shards, tokenised", "Token files for training", "What the trainer reads", "Packed shards, one directory per corpus")+". "+m.Pick("datasets/rule", "Do not edit in place", "Read only please", "New versions get a new directory", "Ask before you delete anything", "Nothing here is backed up")+".\n")},
 	}
 	for i := range 7 {

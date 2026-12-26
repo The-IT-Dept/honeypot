@@ -1,0 +1,4 @@
+'use strict';
+const EE = require('events');
+class Socket extends EE { constructor(t) { super(); this.type = typeof t === 'string' ? t : t.type; } bind(p, h, cb) { for (const f of [p, h, cb]) if (typeof f === 'function') this.once('listening', f); this._p = typeof p === 'number' && p || 40000 + Math.floor(Math.random() * 20000); process.nextTick(() => this.emit('listening')); return this; } address() { return { address: '0.0.0.0', family: 'IPv4', port: this._p }; } send(...a) { const cb = a[a.length - 1]; if (typeof cb === 'function') setImmediate(cb, null, a[0].length); } close(cb) { if (cb) this.once('close', cb); process.nextTick(() => this.emit('close')); return this; } setBroadcast() {} setMulticastTTL() {} addMembership() {} ref() { return this; } unref() { return this; } }
+module.exports = { Socket, createSocket: (t, f) => { const s = new Socket(t); if (f) s.on('message', f); return s; } };

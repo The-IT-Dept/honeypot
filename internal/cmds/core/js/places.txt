@@ -1,0 +1,408 @@
+node:internal/errors:540	      throw error;\n      ^
+node:internal/validators:162	    throw new ERR_INVALID_ARG_TYPE(name, 'string', value);\n    ^
+node:internal/validators:255	      throw new ERR_INVALID_ARG_TYPE(name, 'Object', value);\n      ^
+node:internal/crypto/hash:101	  this[kHandle] = new _Hash(algorithm, xofLen, algorithmId, getHashCache());\n                  ^
+node:internal/crypto/hash:69	  this[kHandle] = new _Hash(algorithm, xofLen);\n                  ^
+node:internal/crypto/hash:140	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:internal/crypto/hash:107	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:internal/crypto/hash:135	    throw new ERR_CRYPTO_HASH_FINALIZED();\n    ^
+node:internal/crypto/hash:102	    throw new ERR_CRYPTO_HASH_FINALIZED();\n    ^
+node:internal/crypto/hash:153	    throw new ERR_CRYPTO_HASH_FINALIZED();\n    ^
+node:internal/crypto/hash:120	    throw new ERR_CRYPTO_HASH_FINALIZED();\n    ^
+node:internal/crypto/keys:684	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:internal/crypto/keys:596	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:internal/crypto/hash:168	  this[kHandle].init(hmac, key);\n                ^
+node:internal/crypto/hash:136	  this[kHandle].init(hmac, key);\n                ^
+node:internal/crypto/cipher:121	    this[kHandle].initiv(cipher, credential, iv, authTagLength);\n                  ^
+node:internal/crypto/cipher:122	    this[kHandle].initiv(cipher, credential, iv, authTagLength);\n                  ^
+node:internal/crypto/cipher:184	  const ret = this[kHandle].final();\n                            ^
+node:internal/crypto/cipher:199	  const ret = this[kHandle].final();\n                            ^
+node:internal/crypto/cipher:211	  if (!this[kHandle].setAuthTag(tagbuf))\n                     ^
+node:internal/crypto/cipher:226	  if (!this[kHandle].setAuthTag(tagbuf))\n                     ^
+node:internal/crypto/cipher:204	    throw new ERR_CRYPTO_INVALID_STATE('getAuthTag');\n    ^
+node:internal/crypto/cipher:219	    throw new ERR_CRYPTO_INVALID_STATE('getAuthTag');\n    ^
+node:internal/crypto/random:87	    throw new ERR_OUT_OF_RANGE('size',\n    ^
+node:internal/validators:177	    throw new ERR_INVALID_ARG_TYPE(name, 'number', value);\n    ^
+node:internal/crypto/random:230	    throw new ERR_INVALID_ARG_TYPE('max', 'a safe integer', max);\n    ^
+node:internal/crypto/random:233	    throw new ERR_OUT_OF_RANGE(\n    ^
+node:internal/crypto/util:129	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:internal/crypto/scrypt:69	  const job = new ScryptJob(\n              ^
+node:internal/crypto/scrypt:73	  const job = new ScryptJob(\n              ^
+node:internal/crypto/pbkdf2:66	  const job = new PBKDF2Job(\n              ^
+node:internal/crypto/pbkdf2:69	  const job = new PBKDF2Job(\n              ^
+node:internal/validators:440	    throw new ERR_INVALID_ARG_TYPE(name, 'Function', value);\n    ^
+node:internal/crypto/hkdf:132	  const job = new HKDFJob(kCryptoJobSync, hash, key, salt, info, length);\n              ^
+node:internal/crypto/hkdf:131	  const job = new HKDFJob(kCryptoJobSync, hash, key, salt, info, length);\n              ^
+node:internal/crypto/keys:720	    handle.init(kKeyTypePrivate, data, format, type, passphrase);\n           ^
+node:internal/crypto/keys:632	    handle.init(kKeyTypePrivate, data, format, type, passphrase);\n           ^
+node:internal/crypto/keys:707	    handle.init(kKeyTypePublic, data, format, type, passphrase);\n           ^
+node:internal/crypto/keys:619	    handle.init(kKeyTypePublic, data, format, type, passphrase);\n           ^
+node:internal/crypto/sig:58	  this[kHandle].init(algorithm);\n                ^
+node:internal/crypto/sig:59	  this[kHandle].init(algorithm);\n                ^
+node:internal/crypto/sig:196	  this[kHandle].init(algorithm);\n                ^
+node:internal/crypto/sig:200	  this[kHandle].init(algorithm);\n                ^
+node:internal/crypto/keygen:340	  throw new ERR_INVALID_ARG_VALUE('type', type, 'must be a supported key type');\n  ^
+node:internal/crypto/keygen:348	  throw new ERR_INVALID_ARG_VALUE('type', type, 'must be a supported key type');\n  ^
+node:internal/crypto/diffiehellman:223	  this[kHandle] = new _ECDH(curve);\n                  ^
+node:internal/crypto/diffiehellman:237	  this[kHandle] = new _ECDH(curve);\n                  ^
+node:util:371	    throw new ERR_INVALID_ARG_TYPE('superCtor.prototype',\n    ^
+node:util:249	    throw new ERR_INVALID_ARG_TYPE('superCtor.prototype',\n    ^
+node:internal/util/parse_args/parse_args:107	      throw new ERR_PARSE_ARGS_UNKNOWN_OPTION(\n      ^
+node:internal/util/parse_args/parse_args:98	    throw new ERR_PARSE_ARGS_UNKNOWN_OPTION(\n    ^
+node:internal/util/parse_args/parse_args:387	        throw new ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL(token.value);\n        ^
+node:internal/util/parse_args/parse_args:366	        throw new ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL(token.value);\n        ^
+node:net:1253	    throw new ERR_MISSING_ARGS(['options', 'port', 'path']);\n    ^
+node:net:1201	    throw new ERR_MISSING_ARGS(['options', 'port', 'path']);\n    ^
+node:internal/validators:409	    throw new ERR_SOCKET_BAD_PORT(name, port, allowZero);\n    ^
+node:net:2155	    throw new ERR_INVALID_ARG_VALUE('options', options,\n    ^
+node:net:2000	    throw new ERR_INVALID_ARG_VALUE('options', options,\n    ^
+node:internal/url:827	      href = bindingUrl.parse(input, base, true);\n                        ^
+node:internal/url:676	      throw new ERR_INVALID_URL(input);\n      ^
+node:_http_client:243	    throw new ERR_INVALID_PROTOCOL(protocol, expectedProtocol);\n    ^
+node:_http_client:188	    throw new ERR_INVALID_PROTOCOL(protocol, expectedProtocol);\n    ^
+node:_http_client:238	      throw new ERR_UNESCAPED_CHARACTERS('Request path');\n      ^
+node:_http_client:183	      throw new ERR_UNESCAPED_CHARACTERS('Request path');\n      ^
+node:_http_outgoing:618	    throw new ERR_INVALID_HTTP_TOKEN(label || 'Header name', name);\n    ^
+node:internal/fs/utils:697	    throw new ERR_INVALID_ARG_TYPE(propName, ['string', 'Buffer', 'URL'], path);\n    ^
+node:fs:740	  return binding.read(fd, buffer, offset, length, position);\n                 ^
+node:internal/fs/utils:351	    throw err;\n    ^
+node:fs:441	    return binding.readFileUtf8(path, stringToFlags(options.flag));\n                   ^
+node:fs:561	  return binding.open(\n                 ^
+node:fs:2425	    return binding.writeFileUtf8(\n                   ^
+node:internal/fs/utils:908	  throw new ERR_INVALID_ARG_TYPE(\n  ^
+node:fs:1583	  const result = binding.readdir(\n                         ^
+node:fs:1739	  const stats = binding.stat(\n                        ^
+node:fs:1715	  const stats = binding.lstat(\n                        ^
+node:fs:518	  binding.close(fd);\n          ^
+node:internal/validators:117	      throw new ERR_INVALID_ARG_TYPE(name, 'number', value);\n      ^
+node:internal/fs/utils:350	    throw err;\n    ^
+node:fs:1952	  binding.unlink(getValidatedPath(path));\n          ^
+node:internal/fs/rimraf:241	      throw originalErr || err;\n      ^
+node:internal/fs/rimraf:240	      throw originalErr || err;\n      ^
+node:fs:1363	  const result = binding.mkdir(\n                         ^
+node:fs:1201	  binding.rmdir(path);\n          ^
+node:fs:1020	  binding.rename(\n          ^
+node:fs:3085	  binding.copyFile(\n          ^
+node:fs:243	  binding.access(getValidatedPath(path), mode);\n          ^
+node:fs:2786	      const stats = binding.lstat(base, true, undefined, true /* throwIfNoEntry */);\n                            ^
+node:fs:1784	  return binding.readlink(getValidatedPath(path), options.encoding);\n                 ^
+node:fs:2062	  binding.chmod(path, mode);\n          ^
+node:fs:2168	  binding.chown(path, uid, gid);\n          ^
+node:fs:1889	  binding.symlink(\n          ^
+node:fs:1927	  binding.link(\n          ^
+node:fs:2203	  binding.utimes(\n          ^
+node:fs:3049	  return binding.mkdtemp(prefix, options.encoding);\n                 ^
+node:internal/fs/dir:360	  const handle = dirBinding.opendirSync(path);\n                            ^
+node:internal/fs/watchers:262	    throw error;\n    ^
+node:internal/fs/watchers:255	    throw error;\n    ^
+node:internal/url:1612	    throw new ERR_INVALID_URL_SCHEME('file');\n    ^
+node:internal/url:1479	    throw new ERR_INVALID_URL_SCHEME('file');\n    ^
+node:zlib:439	      throw self[kError];\n      ^
+node:zlib:467	      throw self[kError];\n      ^
+node:zlib:172	      throw new ERR_INVALID_ARG_TYPE(\n      ^
+node:zlib:171	      throw new ERR_INVALID_ARG_TYPE(\n      ^
+node:child_process:991	    throw err;\n    ^
+node:child_process:965	    throw err;\n    ^
+node:child_process:955	    throw err;\n    ^
+node:child_process:929	    throw err;\n    ^
+node:child_process:571	    throw new ERR_INVALID_ARG_VALUE('file', file, 'cannot be empty');\n    ^
+node:child_process:552	    throw new ERR_INVALID_ARG_VALUE('file', file, 'cannot be empty');\n    ^
+node:events:510	    throw err; // Unhandled 'error' event\n    ^
+node:events:508	    throw err; // Unhandled 'error' event\n    ^
+node:events:412	    throw new ERR_OUT_OF_RANGE('n', 'a non-negative number', n);\n    ^
+node:buffer:325	  throw new ERR_INVALID_ARG_TYPE(\n  ^
+node:buffer:396	    throw new ERR_INVALID_ARG_VALUE.RangeError('size', size);\n    ^
+node:internal/validators:289	    throw new ERR_INVALID_ARG_TYPE(name, 'Array', value);\n    ^
+node:buffer:777	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:buffer:779	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:buffer:558	    throw new ERR_INVALID_ARG_TYPE('buf1', ['Buffer', 'Uint8Array'], buf1);\n    ^
+node:buffer:560	    throw new ERR_INVALID_ARG_TYPE('buf1', ['Buffer', 'Uint8Array'], buf1);\n    ^
+node:internal/buffer:86	    throw new ERR_BUFFER_OUT_OF_BOUNDS();\n    ^
+node:internal/buffer:88	  throw new ERR_OUT_OF_RANGE(type || 'offset',\n  ^
+node:internal/buffer:740	    throw new ERR_OUT_OF_RANGE('value', `>= ${min} and <= ${max}`, value);\n    ^
+node:internal/buffer:74	    throw new ERR_OUT_OF_RANGE('value', range, value);\n    ^
+node:buffer:862	    throw new ERR_UNKNOWN_ENCODING(encoding);\n    ^
+node:buffer:855	    throw new ERR_UNKNOWN_ENCODING(encoding);\n    ^
+node:internal/buffer:1061	    return utf8WriteStatic(this, string, offset, length);\n           ^
+node:buffer:1099	    return this.utf8Write(string, 0, this.length);\n                ^
+node:buffer:869	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:buffer:862	    throw new ERR_INVALID_ARG_TYPE(\n    ^
+node:buffer:1014	  throw new ERR_INVALID_ARG_TYPE(\n  ^
+node:buffer:1000	  throw new ERR_INVALID_ARG_TYPE(\n  ^
+node:vm:160	    throw new ERR_INVALID_ARG_TYPE('contextifiedObject', 'vm.Context',\n    ^
+node:vm:145	    throw new ERR_INVALID_ARG_TYPE('contextifiedObject', 'vm.Context',\n    ^
+node:internal/bootstrap/switches/does_own_process_state:128	  rawMethods.chdir(directory);\n             ^
+node:internal/bootstrap/switches/does_own_process_state:112	  rawMethods.chdir(directory);\n             ^
+node:internal/process/per_thread:263	      throw new ERR_INVALID_ARG_TYPE('pid', 'number', pid);\n      ^
+node:internal/process/per_thread:214	      throw new ERR_INVALID_ARG_TYPE('pid', 'number', pid);\n      ^
+node:internal/process/per_thread:281	      throw new ErrnoException(err, 'kill');\n      ^
+node:internal/process/per_thread:232	      throw errnoException(err, 'kill');\n      ^
+node:internal/process/per_thread:276	        throw new ERR_UNKNOWN_SIGNAL(sig);\n        ^
+node:internal/process/per_thread:227	        throw new ERR_UNKNOWN_SIGNAL(sig);\n        ^
+node:internal/validators:73	      throw new ERR_INVALID_ARG_VALUE(name, value, modeDesc);\n      ^
+node:internal/bootstrap/switches/does_own_process_state:88	        throw new ERR_UNKNOWN_CREDENTIAL(type, id);\n        ^
+node:internal/bootstrap/switches/does_own_process_state:83	        throw new ERR_UNKNOWN_CREDENTIAL(type, id);\n        ^
+node:internal/process/warning:167	    throw new ERR_INVALID_ARG_TYPE('warning', ['Error', 'string'], warning);\n    ^
+node:internal/process/warning:153	    throw new ERR_INVALID_ARG_TYPE('warning', ['Error', 'string'], warning);\n    ^
+node:internal/worker/js_transferable:126	  const serializedData = nativeStructuredClone(value, idlOptions);\n                         ^
+node:internal/structured_clone:23	  channel.port1.postMessage(value, options?.transfer);\n                ^
+node:buffer:1302	      throw lazyDOMException('Invalid character', 'InvalidCharacterError');\n      ^
+node:buffer:1335	      throw lazyDOMException('Invalid character', 'InvalidCharacterError');\n      ^
+node:buffer:1295	    throw new ERR_MISSING_ARGS('input');\n    ^
+node:buffer:1306	    throw new ERR_MISSING_ARGS('input');\n    ^
+node:buffer:1288	    throw lazyDOMException('Invalid character', 'InvalidCharacterError');\n    ^
+node:buffer:1273	      throw lazyDOMException('Invalid character', 'InvalidCharacterError');\n      ^
+node:internal/encoding:409	        throw new ERR_ENCODING_NOT_SUPPORTED(encoding);\n        ^
+node:internal/encoding:397	        throw new ERR_ENCODING_NOT_SUPPORTED(encoding);\n        ^
+node:internal/encoding:447	        return decodeUTF8(input, this[kIgnoreBOM], this[kFatal]);\n               ^
+node:internal/encoding:433	        return decodeUTF8(input, this[kIgnoreBOM], this[kFatal]);\n               ^
+node:internal/url:815	      throw new ERR_MISSING_ARGS('url');\n      ^
+node:internal/url:662	      throw new ERR_MISSING_ARGS('url');\n      ^
+node:internal/blob:148	      throw new ERR_INVALID_ARG_TYPE('sources', 'a sequence', sources);\n      ^
+node:internal/blob:145	      throw new ERR_INVALID_ARG_TYPE('sources', 'a sequence', sources);\n      ^
+node:internal/deps/undici/undici:9212	      throw webidl.errors.conversionFailed({\n      ^
+node:internal/deps/undici/undici:2271	      throw webidl.errors.conversionFailed({\n      ^
+node:internal/deps/undici/undici:9778	            throw new TypeError("Failed to parse URL from " + input, { cause: err });\n            ^
+node:internal/deps/undici/undici:5272	            throw new TypeError("Failed to parse URL from " + input, { cause: err });\n            ^
+node:internal/deps/undici/undici:9536	        throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.');\n        ^
+node:internal/deps/undici/undici:5063	        throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.');\n        ^
+node:internal/validators:139	    throw new ERR_INVALID_ARG_TYPE(name, 'number', value);\n    ^
+node:internal/abort_controller:216	      throw this[kReason];\n      ^
+node:internal/abort_controller:161	      throw this[kReason];\n      ^
+node:internal/modules/cjs/loader:1458	    throw new ERR_INVALID_ARG_VALUE('id', id,\n    ^
+node:internal/modules/cjs/loader:1220	    throw new ERR_INVALID_ARG_VALUE('id', id,\n    ^
+node:assert:238	    throw new ERR_MISSING_ARGS('actual', 'expected');\n    ^
+node:assert:424	    throw new ERR_MISSING_ARGS('actual', 'expected');\n    ^
+node:internal/streams/from:36	    throw new ERR_INVALID_ARG_TYPE('iterable', ['Iterable'], iterable);\n    ^
+node:events:497	      throw er; // Unhandled 'error' event\n      ^
+node:events:495	      throw er; // Unhandled 'error' event\n      ^
+node:internal/streams/writable:461	    throw new ERR_STREAM_NULL_VALUES();\n    ^
+node:internal/streams/writable:302	    throw new ERR_STREAM_NULL_VALUES();\n    ^
+node:internal/streams/writable:482	      throw new ERR_INVALID_ARG_TYPE(\n      ^
+node:internal/streams/writable:315	      throw new ERR_INVALID_ARG_TYPE(\n      ^
+node:internal/readline/interface:287	  input.on('error', onerror);\n        ^
+node:internal/validators:123	      throw new ERR_OUT_OF_RANGE(name, `>= ${min} && <= ${max}`, value);\n      ^
+node:string_decoder:69	      throw new ERR_UNKNOWN_ENCODING(enc);\n      ^
+node:string_decoder:66	      throw new ERR_UNKNOWN_ENCODING(enc);\n      ^
+node:internal/worker:179	        throw new ERR_INVALID_ARG_TYPE(\n        ^
+node:internal/worker:169	        throw new ERR_INVALID_ARG_TYPE(\n        ^
+node:internal/modules/cjs/loader:1019	        throw new ERR_UNKNOWN_BUILTIN_MODULE(specifier);\n        ^
+node:internal/modules/cjs/loader:968	      throw new ERR_UNKNOWN_BUILTIN_MODULE(request);\n      ^
+
+path/join	ERR_INVALID_ARG_TYPE	Object.join (node:path:1354:7)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.join (node:path:1171:7)	0	1
+path/dirname	ERR_INVALID_ARG_TYPE	Object.dirname (node:path:1457:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.dirname (node:path:1275:5)	0	1
+path/basename	ERR_INVALID_ARG_TYPE	Object.basename (node:path:1490:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.basename (node:path:1308:5)	0	1
+path/resolve	ERR_INVALID_ARG_TYPE	Object.resolve (node:path:1272:7)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.resolve (node:path:1097:7)	0	1
+path/extname	ERR_INVALID_ARG_TYPE	Object.extname (node:path:1567:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.extname (node:path:1385:5)	0	1
+path/isAbsolute	ERR_INVALID_ARG_TYPE	Object.isAbsolute (node:path:1338:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.isAbsolute (node:path:1156:5)	0	1
+path/normalize	ERR_INVALID_ARG_TYPE	Object.normalize (node:path:1309:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.normalize (node:path:1127:5)	0	1
+path/relative	ERR_INVALID_ARG_TYPE	Object.relative (node:path:1372:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.relative (node:path:1190:5)	0	1
+path/parse	ERR_INVALID_ARG_TYPE	Object.parse (node:path:1631:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.parse (node:path:1449:5)	0	1
+path/format	ERR_INVALID_ARG_TYPE	_format (node:path:173:3)	_format (node:path:142:3)	0	2
+crypto/createHash		new Hash (node:internal/crypto/hash:101:19);Object.createHash (node:crypto:139:10)	new Hash (node:internal/crypto/hash:69:19);Object.createHash (node:crypto:133:10)	3	4
+crypto/createHash	ERR_INVALID_ARG_TYPE	new Hash (node:internal/crypto/hash:93:5);Object.createHash (node:crypto:139:10)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);new Hash (node:internal/crypto/hash:64:5);Object.createHash (node:crypto:133:10)	0	1
+crypto/update	ERR_INVALID_ARG_TYPE	Hash.update (node:internal/crypto/hash:140:11)	new NodeError (node:internal/errors:405:5);Hash.update (node:internal/crypto/hash:107:11)	5	6
+crypto/update	ERR_CRYPTO_HASH_FINALIZED	Hash.update (node:internal/crypto/hash:135:11)	new NodeError (node:internal/errors:405:5);Hash.update (node:internal/crypto/hash:102:11)	7	8
+crypto/digest	ERR_CRYPTO_HASH_FINALIZED	Hash.digest (node:internal/crypto/hash:153:11)	new NodeError (node:internal/errors:405:5);Hash.digest (node:internal/crypto/hash:120:11)	9	10
+crypto/createHmac	ERR_INVALID_ARG_TYPE	prepareSecretKey (node:internal/crypto/keys:684:11);new Hmac (node:internal/crypto/hash:166:9);Object.createHmac (node:crypto:163:10)	new NodeError (node:internal/errors:405:5);prepareSecretKey (node:internal/crypto/keys:596:11);new Hmac (node:internal/crypto/hash:134:9);Object.createHmac (node:crypto:165:10)	11	12
+crypto/createHmac	ERR_CRYPTO_INVALID_DIGEST	new Hmac (node:internal/crypto/hash:168:17);Object.createHmac (node:crypto:163:10)	new Hmac (node:internal/crypto/hash:136:17);Object.createHmac (node:crypto:165:10)	13	14
+crypto/createCipheriv	ERR_CRYPTO_UNKNOWN_CIPHER	Cipheriv.createCipherBase (node:internal/crypto/cipher:121:19);Cipheriv.createCipherWithIV (node:internal/crypto/cipher:133:3);new Cipheriv (node:internal/crypto/cipher:234:3);Object.createCipheriv (node:crypto:143:10)	Cipheriv.createCipherBase (node:internal/crypto/cipher:122:19);Cipheriv.createCipherWithIV (node:internal/crypto/cipher:141:3);new Cipheriv (node:internal/crypto/cipher:249:3);Object.createCipheriv (node:crypto:141:10)	15	16
+crypto/createCipheriv	ERR_CRYPTO_INVALID_IV	Cipheriv.createCipherBase (node:internal/crypto/cipher:121:19);Cipheriv.createCipherWithIV (node:internal/crypto/cipher:133:3);new Cipheriv (node:internal/crypto/cipher:234:3);Object.createCipheriv (node:crypto:143:10)	Cipheriv.createCipherBase (node:internal/crypto/cipher:122:19);Cipheriv.createCipherWithIV (node:internal/crypto/cipher:141:3);new Cipheriv (node:internal/crypto/cipher:249:3);Object.createCipheriv (node:crypto:141:10)	15	16
+crypto/createCipheriv	ERR_INVALID_ARG_TYPE	prepareSecretKey (node:internal/crypto/keys:684:11);Cipheriv.createCipherWithIV (node:internal/crypto/cipher:131:9);new Cipheriv (node:internal/crypto/cipher:234:3);Object.createCipheriv (node:crypto:143:10)	new NodeError (node:internal/errors:405:5);prepareSecretKey (node:internal/crypto/keys:596:11);Cipheriv.createCipherWithIV (node:internal/crypto/cipher:139:9);new Cipheriv (node:internal/crypto/cipher:249:3);Object.createCipheriv (node:crypto:141:10)	11	12
+crypto/createDecipheriv	ERR_CRYPTO_UNKNOWN_CIPHER	Decipheriv.createCipherBase (node:internal/crypto/cipher:121:19);Decipheriv.createCipherWithIV (node:internal/crypto/cipher:133:3);new Decipheriv (node:internal/crypto/cipher:278:3);Object.createDecipheriv (node:crypto:147:10)	Decipheriv.createCipherBase (node:internal/crypto/cipher:122:19);Decipheriv.createCipherWithIV (node:internal/crypto/cipher:141:3);new Decipheriv (node:internal/crypto/cipher:295:3);Object.createDecipheriv (node:crypto:149:10)	15	16
+crypto/createDecipheriv	ERR_CRYPTO_INVALID_IV	Decipheriv.createCipherBase (node:internal/crypto/cipher:121:19);Decipheriv.createCipherWithIV (node:internal/crypto/cipher:133:3);new Decipheriv (node:internal/crypto/cipher:278:3);Object.createDecipheriv (node:crypto:147:10)	Decipheriv.createCipherBase (node:internal/crypto/cipher:122:19);Decipheriv.createCipherWithIV (node:internal/crypto/cipher:141:3);new Decipheriv (node:internal/crypto/cipher:295:3);Object.createDecipheriv (node:crypto:149:10)	15	16
+crypto/createDecipheriv	ERR_INVALID_ARG_TYPE	prepareSecretKey (node:internal/crypto/keys:684:11);Decipheriv.createCipherWithIV (node:internal/crypto/cipher:131:9);new Decipheriv (node:internal/crypto/cipher:278:3);Object.createDecipheriv (node:crypto:147:10)	new NodeError (node:internal/errors:405:5);prepareSecretKey (node:internal/crypto/keys:596:11);Decipheriv.createCipherWithIV (node:internal/crypto/cipher:139:9);new Decipheriv (node:internal/crypto/cipher:295:3);Object.createDecipheriv (node:crypto:149:10)	11	12
+crypto/final	ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH	Decipheriv.final (node:internal/crypto/cipher:184:29)	Decipheriv.final (node:internal/crypto/cipher:199:29)	17	18
+crypto/final	ERR_OSSL_BAD_DECRYPT	Decipheriv.final (node:internal/crypto/cipher:184:29)	Decipheriv.final (node:internal/crypto/cipher:199:29)	17	18
+crypto/final		Decipheriv.final (node:internal/crypto/cipher:184:29)	Decipheriv.final (node:internal/crypto/cipher:199:29)	17	18
+crypto/setAuthTag	ERR_CRYPTO_INVALID_AUTH_TAG	Decipheriv.setAuthTag (node:internal/crypto/cipher:211:22)	Decipheriv.setAuthTag (node:internal/crypto/cipher:226:22)	19	20
+crypto/getAuthTag	ERR_CRYPTO_INVALID_STATE	Cipheriv.getAuthTag (node:internal/crypto/cipher:204:11)	new NodeError (node:internal/errors:405:5);Cipheriv.getAuthTag (node:internal/crypto/cipher:219:11)	21	22
+crypto/randomBytes	ERR_OUT_OF_RANGE	assertSize (node:internal/crypto/random:87:11);Object.randomBytes (node:internal/crypto/random:99:10)	new NodeError (node:internal/errors:405:5);assertSize (node:internal/crypto/random:87:11);Object.randomBytes (node:internal/crypto/random:99:10)	23	23
+crypto/randomBytes	ERR_INVALID_ARG_TYPE	assertSize (node:internal/crypto/random:83:3);Object.randomBytes (node:internal/crypto/random:99:10)	new NodeError (node:internal/errors:405:5);validateNumber (node:internal/validators:177:11);assertSize (node:internal/crypto/random:83:3);Object.randomBytes (node:internal/crypto/random:99:10)	0	24
+crypto/randomInt	ERR_INVALID_ARG_TYPE	Object.randomInt (node:internal/crypto/random:230:11)	new NodeError (node:internal/errors:405:5);Object.randomInt (node:internal/crypto/random:230:11)	25	25
+crypto/randomInt	ERR_OUT_OF_RANGE	Object.randomInt (node:internal/crypto/random:233:11)	new NodeError (node:internal/errors:405:5);Object.randomInt (node:internal/crypto/random:233:11)	26	26
+crypto/scryptSync	ERR_INVALID_ARG_TYPE	check (node:internal/crypto/scrypt:84:10);Object.scryptSync (node:internal/crypto/scrypt:66:13)	check (node:internal/crypto/scrypt:90:10);Object.scryptSync (node:internal/crypto/scrypt:70:13)	0	27
+crypto/scryptSync	ERR_CRYPTO_INVALID_SCRYPT_PARAMS	Object.scryptSync (node:internal/crypto/scrypt:69:15)	Object.scryptSync (node:internal/crypto/scrypt:73:15)	28	29
+crypto/pbkdf2Sync	ERR_INVALID_ARG_TYPE	check (node:internal/crypto/pbkdf2:82:3);Object.pbkdf2Sync (node:internal/crypto/pbkdf2:64:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);check (node:internal/crypto/pbkdf2:87:3);Object.pbkdf2Sync (node:internal/crypto/pbkdf2:67:5)	0	1
+crypto/pbkdf2Sync	ERR_CRYPTO_INVALID_DIGEST	Object.pbkdf2Sync (node:internal/crypto/pbkdf2:66:15)	Object.pbkdf2Sync (node:internal/crypto/pbkdf2:69:15)	30	31
+crypto/pbkdf2	ERR_INVALID_ARG_TYPE	Object.pbkdf2 (node:internal/crypto/pbkdf2:42:3)	Object.pbkdf2 (node:internal/crypto/pbkdf2:42:3)	0	32
+crypto/hkdfSync	ERR_CRYPTO_INVALID_DIGEST	Object.hkdfSync (node:internal/crypto/hkdf:132:15)	Object.hkdfSync (node:internal/crypto/hkdf:131:15)	33	34
+crypto/createPrivateKey	ERR_OSSL_UNSUPPORTED	Object.createPrivateKey (node:internal/crypto/keys:720:12)	Object.createPrivateKey (node:internal/crypto/keys:632:12)	35	36
+crypto/createPublicKey	ERR_OSSL_UNSUPPORTED	Object.createPublicKey (node:internal/crypto/keys:707:12)	Object.createPublicKey (node:internal/crypto/keys:619:12)	37	38
+crypto/createSecretKey	ERR_INVALID_ARG_TYPE	prepareSecretKey (node:internal/crypto/keys:684:11);Object.createSecretKey (node:internal/crypto/keys:693:9)	new NodeError (node:internal/errors:405:5);prepareSecretKey (node:internal/crypto/keys:596:11);Object.createSecretKey (node:internal/crypto/keys:605:9)	11	12
+crypto/createSign	ERR_CRYPTO_INVALID_DIGEST	new Sign (node:internal/crypto/sig:58:17);Object.createSign (node:crypto:167:10)	new Sign (node:internal/crypto/sig:59:17);Object.createSign (node:crypto:169:10)	39	40
+crypto/createVerify	ERR_CRYPTO_INVALID_DIGEST	new Verify (node:internal/crypto/sig:196:17);Object.createVerify (node:crypto:171:10)	new Verify (node:internal/crypto/sig:200:17);Object.createVerify (node:crypto:173:10)	41	42
+crypto/generateKeyPairSync	ERR_INVALID_ARG_VALUE	createJob (node:internal/crypto/keygen:340:9);Object.generateKeyPairSync (node:internal/crypto/keygen:102:22)	new NodeError (node:internal/errors:405:5);createJob (node:internal/crypto/keygen:348:9);Object.generateKeyPairSync (node:internal/crypto/keygen:108:22)	43	44
+crypto/createECDH	ERR_CRYPTO_INVALID_CURVE	new ECDH (node:internal/crypto/diffiehellman:223:19);Object.createECDH (node:crypto:159:10)	new ECDH (node:internal/crypto/diffiehellman:237:19);Object.createECDH (node:crypto:161:10)	45	46
+util/promisify	ERR_INVALID_ARG_TYPE	Object.promisify (node:internal/util:443:3)	Object.promisify (node:internal/util:409:3)	0	32
+util/inherits	ERR_INVALID_ARG_TYPE	Object.inherits (node:util:371:11)	new NodeError (node:internal/errors:405:5);Object.inherits (node:util:249:11)	47	48
+util/callbackify	ERR_INVALID_ARG_TYPE	Object.callbackify (node:util:424:3)	Object.callbackify (node:util:301:3)	0	32
+util/parseArgs	ERR_PARSE_ARGS_UNKNOWN_OPTION	checkOptionUsage (node:internal/util/parse_args/parse_args:107:13);node:internal/util/parse_args/parse_args:381:9;Array.forEach (<anonymous>);Object.parseArgs (node:internal/util/parse_args/parse_args:378:3)	new NodeError (node:internal/errors:405:5);checkOptionUsage (node:internal/util/parse_args/parse_args:98:11);node:internal/util/parse_args/parse_args:360:9;Array.forEach (<anonymous>);Object.parseArgs (node:internal/util/parse_args/parse_args:357:3)	49	50
+util/parseArgs	ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL	node:internal/util/parse_args/parse_args:387:15;Array.forEach (<anonymous>);Object.parseArgs (node:internal/util/parse_args/parse_args:378:3)	new NodeError (node:internal/errors:405:5);node:internal/util/parse_args/parse_args:366:15;Array.forEach (<anonymous>);Object.parseArgs (node:internal/util/parse_args/parse_args:357:3)	51	52
+net/connect	ERR_MISSING_ARGS	Socket.connect (node:net:1253:11);Object.connect (node:net:245:17)	new NodeError (node:internal/errors:405:5);Socket.connect (node:net:1201:11);Object.connect (node:net:249:17)	53	54
+net/connect	ERR_SOCKET_BAD_PORT	lookupAndConnect (node:net:1330:5);Socket.connect (node:net:1285:5);Object.connect (node:net:245:17)	new NodeError (node:internal/errors:405:5);validatePort (node:internal/validators:409:11);lookupAndConnect (node:net:1280:5);Socket.connect (node:net:1237:5);Object.connect (node:net:249:17)	0	55
+net/listen	ERR_SOCKET_BAD_PORT	Server.listen (node:net:2091:5)	new NodeError (node:internal/errors:405:5);validatePort (node:internal/validators:409:11);Server.listen (node:net:1945:5)	0	55
+net/listen	ERR_INVALID_ARG_VALUE	Server.listen (node:net:2155:11)	new NodeError (node:internal/errors:405:5);Server.listen (node:net:2000:11)	56	57
+http/request	ERR_INVALID_URL	new URL (node:internal/url:827:25);new ClientRequest (node:_http_client:195:30);Object.request (node:http:102:10)	new NodeError (node:internal/errors:405:5);new URL (node:internal/url:676:13);new ClientRequest (node:_http_client:140:30);Object.request (node:http:100:10)	58	59
+http/request	ERR_INVALID_PROTOCOL	new ClientRequest (node:_http_client:243:11);Object.request (node:http:102:10)	new NodeError (node:internal/errors:405:5);new ClientRequest (node:_http_client:188:11);Object.request (node:http:100:10)	60	61
+http/request	ERR_UNESCAPED_CHARACTERS	new ClientRequest (node:_http_client:238:13);Object.request (node:http:102:10)	new NodeError (node:internal/errors:405:5);new ClientRequest (node:_http_client:183:13);Object.request (node:http:100:10)	62	63
+http/get	ERR_INVALID_URL	new URL (node:internal/url:827:25);new ClientRequest (node:_http_client:195:30);request (node:http:102:10);Object.get (node:http:113:15)	new NodeError (node:internal/errors:405:5);new URL (node:internal/url:676:13);new ClientRequest (node:_http_client:140:30);request (node:http:100:10);Object.get (node:http:111:15)	58	59
+http/get	ERR_INVALID_PROTOCOL	new ClientRequest (node:_http_client:243:11);request (node:http:102:10);Object.get (node:http:113:15)	new NodeError (node:internal/errors:405:5);new ClientRequest (node:_http_client:188:11);request (node:http:100:10);Object.get (node:http:111:15)	60	61
+https/request	ERR_INVALID_PROTOCOL	new ClientRequest (node:_http_client:243:11);Object.request (node:https:629:10)	new NodeError (node:internal/errors:405:5);new ClientRequest (node:_http_client:188:11);Object.request (node:https:366:10)	60	61
+https/get	ERR_INVALID_PROTOCOL	new ClientRequest (node:_http_client:243:11);request (node:https:629:10);Object.get (node:https:665:15)	new NodeError (node:internal/errors:405:5);new ClientRequest (node:_http_client:188:11);request (node:https:366:10);Object.get (node:https:400:15)	60	61
+http/setHeader	ERR_INVALID_HTTP_TOKEN	ClientRequest.setHeader (node:_http_outgoing:702:3)	ClientRequest.setHeader (node:_http_outgoing:650:3)	0	64
+fs/readFileSync	ERR_INVALID_ARG_TYPE	Object.openSync (node:fs:562:5);Object.readFileSync (node:fs:445:35)	Object.openSync (node:fs:588:10);Object.readFileSync (node:fs:464:35)	0	65
+fs/readFileSync utf8	ERR_INVALID_ARG_TYPE	Object.readFileSync (node:fs:439:14)	Object.openSync (node:fs:588:10);Object.readFileSync (node:fs:464:35)	0	65
+fs/readFileSync	EISDIR	Object.readSync (node:fs:740:18);tryReadSync (node:fs:417:20);Object.readFileSync (node:fs:471:19)	Object.readSync (node:fs:744:3);tryReadSync (node:fs:444:20);Object.readFileSync (node:fs:490:19)	66	67
+fs/readFileSync utf8	EISDIR	Object.readFileSync (node:fs:441:20)	Object.readSync (node:fs:744:3);tryReadSync (node:fs:444:20);Object.readFileSync (node:fs:490:19)	68	67
+fs/readFileSync	ENOENT	Object.openSync (node:fs:561:18);Object.readFileSync (node:fs:445:35)	Object.openSync (node:fs:596:3);Object.readFileSync (node:fs:464:35)	69	67
+fs/readFileSync utf8	ENOENT	Object.readFileSync (node:fs:441:20)	Object.openSync (node:fs:596:3);Object.readFileSync (node:fs:464:35)	68	67
+fs/writeFileSync	ENOENT	Object.writeFileSync (node:fs:2425:20)	Object.openSync (node:fs:596:3);Object.writeFileSync (node:fs:2322:35)	70	67
+fs/writeFileSync	ERR_INVALID_ARG_TYPE	Object.writeFileSync (node:fs:2434:5)	Object.writeFileSync (node:fs:2312:5)	0	71
+fs/readdirSync	ENOENT	Object.readdirSync (node:fs:1583:26)	Object.readdirSync (node:fs:1525:3)	72	67
+fs/readdirSync	ERR_INVALID_ARG_TYPE	Object.readdirSync (node:fs:1574:10)	Object.readdirSync (node:fs:1512:10)	0	65
+fs/statSync	ENOENT	Object.statSync (node:fs:1739:25)	Object.statSync (node:fs:1688:3)	73	67
+fs/statSync	ERR_INVALID_ARG_TYPE	Object.statSync (node:fs:1740:5)	Object.statSync (node:fs:1681:10)	0	65
+fs/lstatSync	ENOENT	Object.lstatSync (node:fs:1715:25)	Object.lstatSync (node:fs:1666:3)	74	67
+fs/lstatSync	ERR_INVALID_ARG_TYPE	Object.lstatSync (node:fs:1710:10)	Object.lstatSync (node:fs:1659:10)	0	65
+fs/openSync	ENOENT	Object.openSync (node:fs:561:18)	Object.openSync (node:fs:596:3)	69	67
+fs/openSync	ERR_INVALID_ARG_TYPE	Object.openSync (node:fs:562:5)	Object.openSync (node:fs:588:10)	0	65
+fs/closeSync	ERR_INVALID_ARG_TYPE	Object.closeSync (node:fs:518:11)	Object.closeSync (node:fs:538:8)	75	76
+fs/closeSync	EBADF	Object.closeSync (node:fs:518:11)	Object.closeSync (node:fs:542:3)	75	67
+fs/readSync	ERR_INVALID_ARG_TYPE	Object.readSync (node:fs:698:8)	Object.readSync (node:fs:702:8)	0	76
+fs/writeSync	EBADF	Object.writeSync (node:fs:923:3)	Object.writeSync (node:fs:929:3)	77	67
+fs/unlinkSync	ENOENT	Object.unlinkSync (node:fs:1952:11)	Object.unlinkSync (node:fs:1881:3)	78	67
+fs/unlinkSync	ERR_INVALID_ARG_TYPE	Object.unlinkSync (node:fs:1952:18)	Object.unlinkSync (node:fs:1878:10)	0	65
+fs/rmSync	ENOENT	Object.rmSync (node:fs:1249:5)	Object.lstatSync (node:fs:1666:3);__node_internal_ (node:internal/fs/utils:828:8);Object.rmSync (node:fs:1268:13)	0	67
+fs/rmSync	ERR_INVALID_ARG_TYPE	Object.rmSync (node:fs:1248:5)	Object.rmSync (node:fs:1267:10)	0	65
+fs/rmSync	EPERM	unlinkSync (node:fs:1952:11);_unlinkSync (node:internal/fs/rimraf:215:14);rimrafSync (node:internal/fs/rimraf:196:7);Object.rmSync (node:fs:1247:10)	unlinkSync (node:fs:1881:3);_unlinkSync (node:internal/fs/rimraf:214:14);rimrafSync (node:internal/fs/rimraf:195:7);Object.rmSync (node:fs:1271:10)	79	80
+fs/mkdirSync	ENOENT	Object.mkdirSync (node:fs:1363:26)	Object.mkdirSync (node:fs:1391:3)	81	67
+fs/mkdirSync	ERR_INVALID_ARG_TYPE	Object.mkdirSync (node:fs:1364:5)	Object.mkdirSync (node:fs:1384:10)	0	65
+fs/rmdirSync	ENOENT	Object.rmdirSync (node:fs:1201:11)	Object.rmdirSync (node:fs:1222:10)	82	67
+fs/renameSync	ENOENT	Object.renameSync (node:fs:1020:11)	Object.renameSync (node:fs:1035:3)	83	67
+fs/copyFileSync	ENOENT	Object.copyFileSync (node:fs:3085:11)	Object.copyFileSync (node:fs:2982:3)	84	67
+fs/accessSync	ENOENT	Object.accessSync (node:fs:243:11)	Object.accessSync (node:fs:254:3)	85	67
+fs/accessSync	ERR_INVALID_ARG_TYPE	Object.accessSync (node:fs:243:18)	Object.accessSync (node:fs:249:10)	0	65
+fs/realpathSync	ENOENT	Object.realpathSync (node:fs:2786:29)	Object.realpathSync (node:fs:2655:7)	86	67
+fs/readlinkSync	ENOENT	Object.readlinkSync (node:fs:1784:18)	Object.readlinkSync (node:fs:1734:3)	87	67
+fs/appendFileSync	ENOENT	Object.writeFileSync (node:fs:2425:20);Object.appendFileSync (node:fs:2507:6)	Object.openSync (node:fs:596:3);Object.writeFileSync (node:fs:2322:35);Object.appendFileSync (node:fs:2384:6)	70	67
+fs/chmodSync	ENOENT	Object.chmodSync (node:fs:2062:11)	Object.chmodSync (node:fs:1989:3)	88	67
+fs/chownSync	ENOENT	Object.chownSync (node:fs:2168:11)	Object.chownSync (node:fs:2096:3)	89	67
+fs/symlinkSync	ENOENT	Object.symlinkSync (node:fs:1889:11)	Object.symlinkSync (node:fs:1814:3)	90	67
+fs/linkSync	ENOENT	Object.linkSync (node:fs:1927:11)	Object.linkSync (node:fs:1854:3)	91	67
+fs/truncateSync	ENOENT	Object.openSync (node:fs:561:18);Object.truncateSync (node:fs:1076:17)	Object.openSync (node:fs:596:3);Object.truncateSync (node:fs:1088:17)	69	67
+fs/utimesSync	ENOENT	Object.utimesSync (node:fs:2203:11)	Object.utimesSync (node:fs:2134:3)	92	67
+fs/createReadStream	ERR_INVALID_ARG_TYPE	new ReadStream (node:internal/fs/streams:186:5);Object.createReadStream (node:fs:3159:10)	new ReadStream (node:internal/fs/streams:173:5);Object.createReadStream (node:fs:3051:10)	0	65
+fs/createWriteStream	ERR_INVALID_ARG_TYPE	new WriteStream (node:internal/fs/streams:343:5);Object.createWriteStream (node:fs:3182:10)	new WriteStream (node:internal/fs/streams:328:5);Object.createWriteStream (node:fs:3071:10)	0	65
+fs/readFile	ERR_INVALID_ARG_TYPE	Object.readFile (node:fs:364:3)	maybeCallback (node:fs:181:3);Object.readFile (node:fs:384:14)	0	32
+fs/writeFile	ERR_INVALID_ARG_TYPE	Object.writeFile (node:fs:2355:3)	maybeCallback (node:fs:181:3);Object.writeFile (node:fs:2264:14)	0	32
+fs/readdir	ERR_INVALID_ARG_TYPE	makeCallback (node:fs:185:3);Object.readdir (node:fs:1527:14)	makeCallback (node:fs:190:3);Object.readdir (node:fs:1472:14)	0	32
+fs/stat	ERR_INVALID_ARG_TYPE	makeStatsCallback (node:fs:194:3);Object.stat (node:fs:1659:14)	makeStatsCallback (node:fs:199:3);Object.stat (node:fs:1592:14)	0	32
+fs/mkdir	ERR_INVALID_ARG_TYPE	makeCallback (node:fs:185:3);Object.mkdir (node:fs:1327:14)	makeCallback (node:fs:190:3);Object.mkdir (node:fs:1353:14)	0	32
+fs/unlink	ERR_INVALID_ARG_TYPE	makeCallback (node:fs:185:3);Object.unlink (node:fs:1940:14)	makeCallback (node:fs:190:3);Object.unlink (node:fs:1865:14)	0	32
+fs/access	ERR_INVALID_ARG_TYPE	makeCallback (node:fs:185:3);Object.access (node:fs:228:14)	makeCallback (node:fs:190:3);Object.access (node:fs:234:14)	0	32
+fs/mkdtempSync	ENOENT	Object.mkdtempSync (node:fs:3049:18)	Object.mkdtempSync (node:fs:2932:3)	93	67
+fs/opendirSync	ENOENT	Object.opendirSync (node:internal/fs/dir:360:29)	Object.opendirSync (node:internal/fs/dir:335:3)	94	67
+fs/watch	ENOENT	FSWatcher.<computed> (node:internal/fs/watchers:254:19);Object.watch (node:fs:2549:36)	FSWatcher.<computed> (node:internal/fs/watchers:247:19);Object.watch (node:fs:2418:34)	95	96
+url/parse	ERR_INVALID_ARG_TYPE	Url.parse (node:url:177:3);Object.urlParse [as parse] (node:url:148:13)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Url.parse (node:url:171:3);Object.urlParse [as parse] (node:url:142:13)	0	1
+url/fileURLToPath	ERR_INVALID_URL_SCHEME	Object.fileURLToPath (node:internal/url:1612:11)	new NodeError (node:internal/errors:405:5);Object.fileURLToPath (node:internal/url:1479:11)	97	98
+url/pathToFileURL	ERR_INVALID_ARG_TYPE	Object.pathToFileURL (node:url:1024:3)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.pathToFileURL (node:url:1016:3)	0	1
+zlib/gunzipSync	Z_DATA_ERROR	genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);Zlib.zlibOnError [as onerror] (node:zlib:190:17);processChunkSync (node:zlib:429:12);zlibBufferSync (node:zlib:179:12);Object.syncBufferWrapper [as gunzipSync] (node:zlib:789:14)	Zlib.zlibOnError [as onerror] (node:zlib:189:17);processChunkSync (node:zlib:457:12);zlibBufferSync (node:zlib:178:12);Object.syncBufferWrapper [as gunzipSync] (node:zlib:809:14)	99	100
+zlib/gunzipSync	ERR_INVALID_ARG_TYPE	zlibBufferSync (node:zlib:172:13);Object.syncBufferWrapper [as gunzipSync] (node:zlib:789:14)	new NodeError (node:internal/errors:405:5);zlibBufferSync (node:zlib:171:13);Object.syncBufferWrapper [as gunzipSync] (node:zlib:809:14)	101	102
+zlib/gunzipSync	Z_BUF_ERROR	genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);Zlib.zlibOnError [as onerror] (node:zlib:190:17);processChunkSync (node:zlib:429:12);zlibBufferSync (node:zlib:179:12);Object.syncBufferWrapper [as gunzipSync] (node:zlib:789:14)	Zlib.zlibOnError [as onerror] (node:zlib:189:17);processChunkSync (node:zlib:457:12);zlibBufferSync (node:zlib:178:12);Object.syncBufferWrapper [as gunzipSync] (node:zlib:809:14)	99	100
+zlib/inflateSync	Z_DATA_ERROR	genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);Zlib.zlibOnError [as onerror] (node:zlib:190:17);processChunkSync (node:zlib:429:12);zlibBufferSync (node:zlib:179:12);Object.syncBufferWrapper [as inflateSync] (node:zlib:789:14)	Zlib.zlibOnError [as onerror] (node:zlib:189:17);processChunkSync (node:zlib:457:12);zlibBufferSync (node:zlib:178:12);Object.syncBufferWrapper [as inflateSync] (node:zlib:809:14)	99	100
+zlib/inflateRawSync	Z_BUF_ERROR	genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);Zlib.zlibOnError [as onerror] (node:zlib:190:17);processChunkSync (node:zlib:429:12);zlibBufferSync (node:zlib:179:12);Object.syncBufferWrapper [as inflateRawSync] (node:zlib:789:14)	Zlib.zlibOnError [as onerror] (node:zlib:189:17);processChunkSync (node:zlib:457:12);zlibBufferSync (node:zlib:178:12);Object.syncBufferWrapper [as inflateRawSync] (node:zlib:809:14)	99	100
+zlib/unzipSync	Z_DATA_ERROR	genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);Zlib.zlibOnError [as onerror] (node:zlib:190:17);processChunkSync (node:zlib:429:12);zlibBufferSync (node:zlib:179:12);Object.syncBufferWrapper [as unzipSync] (node:zlib:789:14)	Zlib.zlibOnError [as onerror] (node:zlib:189:17);processChunkSync (node:zlib:457:12);zlibBufferSync (node:zlib:178:12);Object.syncBufferWrapper [as unzipSync] (node:zlib:809:14)	99	100
+zlib/brotliDecompressSync	Z_BUF_ERROR	genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);BrotliDecoder.zlibOnError [as onerror] (node:zlib:190:17);processChunkSync (node:zlib:429:12);zlibBufferSync (node:zlib:179:12);Object.syncBufferWrapper [as brotliDecompressSync] (node:zlib:789:14)	BrotliDecoder.zlibOnError [as onerror] (node:zlib:189:17);processChunkSync (node:zlib:457:12);zlibBufferSync (node:zlib:178:12);Object.syncBufferWrapper [as brotliDecompressSync] (node:zlib:809:14)	99	100
+zlib/gzipSync	ERR_INVALID_ARG_TYPE	zlibBufferSync (node:zlib:172:13);Object.syncBufferWrapper [as gzipSync] (node:zlib:789:14)	new NodeError (node:internal/errors:405:5);zlibBufferSync (node:zlib:171:13);Object.syncBufferWrapper [as gzipSync] (node:zlib:809:14)	101	102
+zlib/deflateSync	ERR_INVALID_ARG_TYPE	zlibBufferSync (node:zlib:172:13);Object.syncBufferWrapper [as deflateSync] (node:zlib:789:14)	new NodeError (node:internal/errors:405:5);zlibBufferSync (node:zlib:171:13);Object.syncBufferWrapper [as deflateSync] (node:zlib:809:14)	101	102
+child_process/execSync		genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);checkExecSyncError (node:child_process:916:11);Object.execSync (node:child_process:988:15)	checkExecSyncError (node:child_process:890:11);Object.execSync (node:child_process:962:15)	103	104
+child_process/execSync	ERR_INVALID_ARG_TYPE	normalizeExecArgs (node:child_process:192:3);Object.execSync (node:child_process:980:16)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);normalizeExecArgs (node:child_process:190:3);Object.execSync (node:child_process:954:16)	0	1
+child_process/execFileSync		genericNodeError (node:internal/errors:983:15);wrappedFn (node:internal/errors:537:14);checkExecSyncError (node:child_process:916:11);Object.execFileSync (node:child_process:952:15)	checkExecSyncError (node:child_process:890:11);Object.execFileSync (node:child_process:926:15)	105	106
+child_process/execFileSync	ENOENT	Object.spawnSync (node:internal/child_process:1120:20);spawnSync (node:child_process:902:24);Object.execFileSync (node:child_process:945:15)	Object.spawnSync (node:internal/child_process:1117:20);spawnSync (node:child_process:876:24);Object.execFileSync (node:child_process:919:15)	-	-
+child_process/execFileSync	ERR_INVALID_ARG_TYPE	normalizeSpawnArguments (node:child_process:567:3);spawnSync (node:child_process:861:8);Object.execFileSync (node:child_process:945:15)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);normalizeSpawnArguments (node:child_process:548:3);spawnSync (node:child_process:835:8);Object.execFileSync (node:child_process:919:15)	0	1
+child_process/spawn	ERR_INVALID_ARG_TYPE	normalizeSpawnArguments (node:child_process:567:3);Object.spawn (node:child_process:780:13)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);normalizeSpawnArguments (node:child_process:548:3);Object.spawn (node:child_process:754:13)	0	1
+child_process/spawn	ERR_INVALID_ARG_VALUE	normalizeSpawnArguments (node:child_process:571:11);Object.spawn (node:child_process:780:13)	new NodeError (node:internal/errors:405:5);normalizeSpawnArguments (node:child_process:552:11);Object.spawn (node:child_process:754:13)	107	108
+child_process/exec	ERR_INVALID_ARG_TYPE	normalizeExecArgs (node:child_process:192:3);Object.exec (node:child_process:235:16)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);normalizeExecArgs (node:child_process:190:3);Object.exec (node:child_process:233:16)	0	1
+child_process/execFile	ERR_INVALID_ARG_TYPE	normalizeSpawnArguments (node:child_process:567:3);spawn (node:child_process:780:13);Object.execFile (node:child_process:349:17)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);normalizeSpawnArguments (node:child_process:548:3);spawn (node:child_process:754:13);Object.execFile (node:child_process:351:17)	0	1
+child_process/spawnSync	ERR_INVALID_ARG_TYPE	normalizeSpawnArguments (node:child_process:567:3);Object.spawnSync (node:child_process:861:8)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);normalizeSpawnArguments (node:child_process:548:3);Object.spawnSync (node:child_process:835:8)	0	1
+child_process/fork	ERR_INVALID_ARG_TYPE	Object.fork (node:child_process:126:16)	Object.fork (node:child_process:124:16)	0	65
+events/on	ERR_INVALID_ARG_TYPE	checkListener (node:events:276:3);_addListener (node:events:552:3);EventEmitter.addListener (node:events:611:10)	checkListener (node:events:270:3);_addListener (node:events:550:3);EventEmitter.addListener (node:events:609:10)	0	32
+events/addListener	ERR_INVALID_ARG_TYPE	checkListener (node:events:276:3);_addListener (node:events:552:3);EventEmitter.addListener (node:events:611:10)	checkListener (node:events:270:3);_addListener (node:events:550:3);EventEmitter.addListener (node:events:609:10)	0	32
+events/once	ERR_INVALID_ARG_TYPE	checkListener (node:events:276:3);EventEmitter.once (node:events:653:3)	checkListener (node:events:270:3);EventEmitter.once (node:events:651:3)	0	32
+events/emit	ERR_UNHANDLED_ERROR	EventEmitter.emit (node:events:508:17)	new NodeError (node:internal/errors:405:5);EventEmitter.emit (node:events:506:17)	109	110
+events/removeListener	ERR_INVALID_ARG_TYPE	checkListener (node:events:276:3);EventEmitter.removeListener (node:events:682:7)	checkListener (node:events:270:3);EventEmitter.removeListener (node:events:680:7)	0	32
+events/setMaxListeners	ERR_OUT_OF_RANGE	EventEmitter.setMaxListeners (node:events:415:3)	new NodeError (node:internal/errors:405:5);EventEmitter.setMaxListeners (node:events:412:11)	0	111
+dns/lookup	ERR_INVALID_ARG_TYPE	Object.lookup (node:dns:151:5)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Object.lookup (node:dns:148:5)	0	1
+dns/resolve4	ERR_INVALID_ARG_TYPE	ResolverBase.queryA (node:internal/dns/callback_resolver:63:5)	ResolverBase.queryA (node:internal/dns/callback_resolver:63:5)	0	32
+dns/resolve	ERR_INVALID_ARG_TYPE	ResolverBase.queryA (node:internal/dns/callback_resolver:62:5);ResolverBase.resolve (node:internal/dns/callback_resolver:107:12)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);ResolverBase.queryA (node:internal/dns/callback_resolver:62:5);ResolverBase.resolve (node:internal/dns/callback_resolver:107:12)	0	1
+Function.from	ERR_INVALID_ARG_TYPE	Function.from (node:buffer:325:9)	new NodeError (node:internal/errors:405:5);Function.from (node:buffer:325:9)	112	112
+Function.alloc	ERR_INVALID_ARG_TYPE	Function.alloc (node:buffer:395:3)	Function.alloc (node:buffer:405:3)	0	24
+Function.alloc	ERR_OUT_OF_RANGE	Function.alloc (node:buffer:395:3)	Function.alloc (node:buffer:405:3)	0	113
+Function.allocUnsafe	ERR_INVALID_ARG_TYPE	Function.allocUnsafe (node:buffer:408:3)	Function.allocUnsafe (node:buffer:418:3)	0	24
+Function.concat	ERR_INVALID_ARG_TYPE	Function.concat (node:buffer:579:3)	Function.concat (node:buffer:581:3)	0	114
+Function.byteLength	ERR_INVALID_ARG_TYPE	Function.byteLength (node:buffer:777:11)	new NodeError (node:internal/errors:405:5);Function.byteLength (node:buffer:779:11)	115	116
+Function.compare	ERR_INVALID_ARG_TYPE	Function.compare (node:buffer:558:11)	new NodeError (node:internal/errors:405:5);Function.compare (node:buffer:560:11)	117	118
+Buffer.readUInt32LE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readUInt32LE (node:internal/buffer:222:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readUInt32LE (node:internal/buffer:222:5)	119	119
+Buffer.readUInt32BE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readUInt32BE (node:internal/buffer:311:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readUInt32BE (node:internal/buffer:311:5)	119	119
+Buffer.readInt32LE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readInt32LE (node:internal/buffer:392:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readInt32LE (node:internal/buffer:392:5)	119	119
+Buffer.readInt32BE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readInt32BE (node:internal/buffer:484:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readInt32BE (node:internal/buffer:484:5)	119	119
+Buffer.readUInt16LE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readUInt16LE (node:internal/buffer:245:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readUInt16LE (node:internal/buffer:245:5)	119	119
+Buffer.readUInt16BE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readUInt16BE (node:internal/buffer:334:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readUInt16BE (node:internal/buffer:334:5)	119	119
+Buffer.readUInt8	ERR_OUT_OF_RANGE	boundsError (node:internal/buffer:88:9);Buffer.readUInt8 (node:internal/buffer:254:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:88:9);Buffer.readUInt8 (node:internal/buffer:254:5)	120	120
+Buffer.readUInt8	ERR_INVALID_ARG_TYPE	Buffer.readUInt8 (node:internal/buffer:251:3)	new NodeError (node:internal/errors:405:5);validateNumber (node:internal/validators:177:11);Buffer.readUInt8 (node:internal/buffer:251:3)	0	24
+Buffer.readBigUInt64LE	ERR_BUFFER_OUT_OF_BOUNDS	boundsError (node:internal/buffer:86:11);Buffer.readBigUInt64LE (node:internal/buffer:99:5)	new NodeError (node:internal/errors:405:5);boundsError (node:internal/buffer:86:11);Buffer.readBigUInt64LE (node:internal/buffer:99:5)	119	119
+Buffer.writeUInt8	ERR_OUT_OF_RANGE	writeU_Int8 (node:internal/buffer:740:11);Buffer.writeUInt8 (node:internal/buffer:750:10)	new NodeError (node:internal/errors:405:5);writeU_Int8 (node:internal/buffer:740:11);Buffer.writeUInt8 (node:internal/buffer:750:10)	121	121
+Buffer.writeUInt32LE	ERR_OUT_OF_RANGE	checkInt (node:internal/buffer:74:11);writeU_Int32LE (node:internal/buffer:694:3);Buffer.writeUInt32LE (node:internal/buffer:707:10)	new NodeError (node:internal/errors:405:5);checkInt (node:internal/buffer:74:11);writeU_Int32LE (node:internal/buffer:694:3);Buffer.writeUInt32LE (node:internal/buffer:707:10)	122	122
+Buffer.writeUInt32BE	ERR_OUT_OF_RANGE	checkInt (node:internal/buffer:74:11);writeU_Int32BE (node:internal/buffer:804:3);Buffer.writeUInt32BE (node:internal/buffer:817:10)	new NodeError (node:internal/errors:405:5);checkInt (node:internal/buffer:74:11);writeU_Int32BE (node:internal/buffer:804:3);Buffer.writeUInt32BE (node:internal/buffer:817:10)	122	122
+Buffer.toString	ERR_UNKNOWN_ENCODING	Buffer.toString (node:buffer:862:11)	new NodeError (node:internal/errors:405:5);Buffer.toString (node:buffer:855:11)	123	124
+Buffer.write	ERR_INVALID_ARG_TYPE	Buffer.utf8Write (node:internal/buffer:1061:12);Buffer.write (node:buffer:1113:17)	Buffer.write (node:buffer:1099:17)	125	126
+Buffer.equals	ERR_INVALID_ARG_TYPE	Buffer.equals (node:buffer:869:11)	new NodeError (node:internal/errors:405:5);Buffer.equals (node:buffer:862:11)	127	128
+Buffer.indexOf	ERR_INVALID_ARG_TYPE	bidirectionalIndexOf (node:buffer:1014:9);Buffer.indexOf (node:buffer:1020:10)	new NodeError (node:internal/errors:405:5);bidirectionalIndexOf (node:buffer:1000:9);Buffer.indexOf (node:buffer:1006:10)	129	130
+vm/runInContext	ERR_INVALID_ARG_TYPE	validateContext (node:vm:160:11);Object.runInContext (node:vm:291:3)	new NodeError (node:internal/errors:405:5);validateContext (node:vm:145:11);Object.runInContext (node:vm:272:3)	131	132
+process.chdir	ENOENT	process.wrappedChdir [as chdir] (node:internal/bootstrap/switches/does_own_process_state:128:14)	process.wrappedChdir [as chdir] (node:internal/bootstrap/switches/does_own_process_state:112:14)	133	134
+process.chdir	ERR_INVALID_ARG_TYPE	process.wrappedChdir [as chdir] (node:internal/bootstrap/switches/does_own_process_state:127:3)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);process.wrappedChdir [as chdir] (node:internal/bootstrap/switches/does_own_process_state:111:3)	0	1
+process.kill	ERR_INVALID_ARG_TYPE	process.kill (node:internal/process/per_thread:263:13)	new NodeError (node:internal/errors:405:5);process.kill (node:internal/process/per_thread:214:13)	135	136
+process.kill	ESRCH	process.kill (node:internal/process/per_thread:281:13)	process.kill (node:internal/process/per_thread:232:13)	137	138
+process.kill	ERR_UNKNOWN_SIGNAL	process.kill (node:internal/process/per_thread:276:15)	new NodeError (node:internal/errors:405:5);process.kill (node:internal/process/per_thread:227:15)	139	140
+process.hrtime	ERR_INVALID_ARG_TYPE	process.hrtime (node:internal/process/per_thread:86:5)	process.hrtime (node:internal/process/per_thread:80:5)	0	114
+process.umask	ERR_INVALID_ARG_VALUE		new NodeError (node:internal/errors:405:5);parseFileMode (node:internal/validators:73:13);process.wrappedUmask [as umask] (node:internal/bootstrap/switches/does_own_process_state:119:12)	-	141
+process.setuid	ERR_UNKNOWN_CREDENTIAL	process.setuid (node:internal/bootstrap/switches/does_own_process_state:88:15)	new NodeError (node:internal/errors:405:5);process.setuid (node:internal/bootstrap/switches/does_own_process_state:83:15)	142	143
+process.emitWarning	ERR_INVALID_ARG_TYPE	process.emitWarning (node:internal/process/warning:167:11)	new NodeError (node:internal/errors:405:5);process.emitWarning (node:internal/process/warning:153:11)	144	145
+process.nextTick	ERR_INVALID_ARG_TYPE	process.nextTick (node:internal/process/task_queues:114:3)	process.nextTick (node:internal/process/task_queues:104:3)	0	32
+process.cpuUsage	ERR_INVALID_ARG_TYPE	process.cpuUsage (node:internal/process/per_thread:135:9)	process.cpuUsage (node:internal/process/per_thread:126:9)	0	2
+setTimeout	ERR_INVALID_ARG_TYPE	setTimeout (node:timers:137:3)	setTimeout (node:timers:142:3)	0	32
+setInterval	ERR_INVALID_ARG_TYPE	setInterval (node:timers:181:3)	setInterval (node:timers:212:3)	0	32
+setImmediate	ERR_INVALID_ARG_TYPE	setImmediate (node:timers:229:3)	setImmediate (node:timers:285:3)	0	32
+queueMicrotask	ERR_INVALID_ARG_TYPE	queueMicrotask (node:internal/process/task_queues:161:3)	queueMicrotask (node:internal/process/task_queues:150:3)	0	32
+structuredClone		new DOMException (node:internal/per_context/domexception:76:18);structuredClone (node:internal/worker/js_transferable:126:26)	new DOMException (node:internal/per_context/domexception:53:5);structuredClone (node:internal/structured_clone:23:17)	146	147
+atob		atob (node:buffer:1302:13)	new DOMException (node:internal/per_context/domexception:53:5);__node_internal_ (node:internal/util:670:10);atob (node:buffer:1335:13)	148	149
+atob	ERR_MISSING_ARGS	atob (node:buffer:1295:11)	new NodeError (node:internal/errors:405:5);atob (node:buffer:1306:11)	150	151
+btoa		btoa (node:buffer:1288:11)	new DOMException (node:internal/per_context/domexception:53:5);__node_internal_ (node:internal/util:670:10);btoa (node:buffer:1273:13)	152	153
+TextDecoder	ERR_ENCODING_NOT_SUPPORTED	new TextDecoder (node:internal/encoding:409:15)	new NodeError (node:internal/errors:405:5);new TextDecoder (node:internal/encoding:397:15)	154	155
+TextDecoder.decode	ERR_ENCODING_INVALID_ENCODED_DATA	TextDecoder.decode (node:internal/encoding:447:16)	TextDecoder.decode (node:internal/encoding:433:16)	156	157
+URL	ERR_INVALID_URL	new URL (node:internal/url:827:25)	new NodeError (node:internal/errors:405:5);new URL (node:internal/url:676:13)	58	59
+URL	ERR_MISSING_ARGS	new URL (node:internal/url:815:13)	new NodeError (node:internal/errors:405:5);new URL (node:internal/url:662:13)	158	159
+Blob	ERR_INVALID_ARG_TYPE	new Blob (node:internal/blob:148:13)	new NodeError (node:internal/errors:405:5);new Blob (node:internal/blob:145:13)	160	161
+Headers		webidl.errors.exception (node:internal/deps/undici/undici:3726:14);webidl.errors.conversionFailed (node:internal/deps/undici/undici:3731:28);webidl.converters.HeadersInit (node:internal/deps/undici/undici:9212:27);new Headers (node:internal/deps/undici/undici:9038:36)	webidl.errors.exception (node:internal/deps/undici/undici:1567:14);webidl.errors.conversionFailed (node:internal/deps/undici/undici:1572:28);webidl.converters.HeadersInit (node:internal/deps/undici/undici:2271:27);new Headers (node:internal/deps/undici/undici:2066:36)	162	163
+Request		new Request (node:internal/deps/undici/undici:9778:19)	new Request (node:internal/deps/undici/undici:5272:19)	164	165
+Response		initializeResponse (node:internal/deps/undici/undici:9536:15);new Response (node:internal/deps/undici/undici:9325:9)	initializeResponse (node:internal/deps/undici/undici:5063:15);new Response (node:internal/deps/undici/undici:4875:9)	166	167
+AbortSignal.timeout	ERR_INVALID_ARG_TYPE	AbortSignal.timeout (node:internal/abort_controller:240:5)	AbortSignal.timeout (node:internal/abort_controller:185:5)	0	168
+AbortSignal.throwIfAborted		new DOMException (node:internal/per_context/domexception:76:18);AbortSignal.abort (node:internal/abort_controller:231:14)	new DOMException (node:internal/per_context/domexception:53:5);AbortSignal.abort (node:internal/abort_controller:176:14)	169	170
+require	ERR_INVALID_ARG_TYPE	Module.require (node:internal/modules/cjs/loader:1456:3);require (node:internal/modules/helpers:147:16)	new NodeError (node:internal/errors:405:5);validateString (node:internal/validators:162:11);Module.require (node:internal/modules/cjs/loader:1218:3);require (node:internal/modules/helpers:177:18)	0	1
+require	ERR_INVALID_ARG_VALUE	Module.require (node:internal/modules/cjs/loader:1458:11);require (node:internal/modules/helpers:147:16)	new NodeError (node:internal/errors:405:5);Module.require (node:internal/modules/cjs/loader:1220:11);require (node:internal/modules/helpers:177:18)	171	172
+assert/equal	ERR_MISSING_ARGS	Function.equal (node:assert:238:11)	new NodeError (node:internal/errors:405:5);Function.equal (node:assert:424:11)	173	174
+assert/throws	ERR_INVALID_ARG_TYPE	getActual (node:assert:607:3);Function.throws (node:assert:757:24)	getActual (node:assert:754:3);Function.throws (node:assert:902:24)	0	32
+stream/pipeline	ERR_INVALID_ARG_TYPE	popCallback (node:internal/streams/pipeline:73:3);Function.pipeline (node:internal/streams/pipeline:181:37)	popCallback (node:internal/streams/pipeline:74:3);Function.pipeline (node:internal/streams/pipeline:185:37)	0	32
+stream/from	ERR_INVALID_ARG_TYPE	from (node:internal/streams/from:36:11);Readable.from (node:internal/streams/readable:1729:10)	new NodeError (node:internal/errors:405:5);from (node:internal/streams/from:36:11);Readable.from (node:internal/streams/readable:1431:10)	175	175
+stream/push	ERR_METHOD_NOT_IMPLEMENTED	Readable._read (node:internal/streams/readable:906:9);Readable.read (node:internal/streams/readable:739:12)	new NodeError (node:internal/errors:405:5);Readable._read (node:internal/streams/readable:706:9);Readable.read (node:internal/streams/readable:539:12)	176	177
+stream/write	ERR_STREAM_NULL_VALUES	_write (node:internal/streams/writable:461:11);Writable.write (node:internal/streams/writable:510:10)	new NodeError (node:internal/errors:405:5);_write (node:internal/streams/writable:302:11);Writable.write (node:internal/streams/writable:337:10)	178	179
+stream/write	ERR_INVALID_ARG_TYPE	_write (node:internal/streams/writable:482:13);Writable.write (node:internal/streams/writable:510:10)	new NodeError (node:internal/errors:405:5);_write (node:internal/streams/writable:315:13);Writable.write (node:internal/streams/writable:337:10)	180	181
+readline/createInterface		Interface.InterfaceConstructor (node:internal/readline/interface:287:9);new Interface (node:readline:115:3);Object.createInterface (node:readline:212:10)	Interface.InterfaceConstructor (node:internal/readline/interface:287:9);new Interface (node:readline:114:3);Object.createInterface (node:readline:213:10)	182	182
+os/setPriority	ERR_OUT_OF_RANGE	Object.setPriority (node:os:258:3)	Object.setPriority (node:os:318:3)	0	183
+string_decoder/StringDecoder	ERR_UNKNOWN_ENCODING	normalizeEncoding (node:string_decoder:69:13);new StringDecoder (node:string_decoder:82:19)	new NodeError (node:internal/errors:405:5);normalizeEncoding (node:string_decoder:66:13);new StringDecoder (node:string_decoder:83:19)	184	185
+worker_threads/Worker	ERR_INVALID_ARG_TYPE	new Worker (node:internal/worker:179:15)	new NodeError (node:internal/errors:405:5);new Worker (node:internal/worker:169:15)	186	187
+events/emit		EventEmitter.emit (node:events:519:28)	EventEmitter.emit (node:events:517:28)	-	-
+child_process/spawnSync		Object.spawnSync (node:internal/child_process:1120:20);Object.spawnSync (node:child_process:902:24)	Object.spawnSync (node:internal/child_process:1117:20);Object.spawnSync (node:child_process:876:24)	-	-
+require	ERR_UNKNOWN_BUILTIN_MODULE	defaultResolveImpl (node:internal/modules/cjs/loader:1019:15);resolveForCJSWithHooks (node:internal/modules/cjs/loader:1030:22);Function._load (node:internal/modules/cjs/loader:1192:37);TracingChannel.traceSync (node:diagnostics_channel:328:14);wrapModuleLoad (node:internal/modules/cjs/loader:237:24);Module.require (node:internal/modules/cjs/loader:1463:12);require (node:internal/modules/helpers:147:16)	new NodeError (node:internal/errors:405:5);Module._load (node:internal/modules/cjs/loader:968:13);Module.require (node:internal/modules/cjs/loader:1225:19);require (node:internal/modules/helpers:177:18)	188	189
+worker_threads/Worker	ERR_WORKER_INIT_FAILED			-	-

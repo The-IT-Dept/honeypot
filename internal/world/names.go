@@ -11,11 +11,13 @@ import (
 // one place names the same one as the server in another.
 func AppDB(m *identity.Machine) string { return m.Story.Name(story.Database, "inference") }
 
+// Puller is the user of the registry, whose password is in every file that names it.
+const Puller = "ci"
+
 // Serving is what the organisation itself put on the Kubernetes cluster: a model that turns text into vectors.
 type Serving struct {
 	Namespace, App, Model            string
 	HubSecret, StoreSecret, Registry string // the secrets with its tokens
-	Puller                           string // who pulls the images
 	Monitoring                       string // the namespace of what watches it all
 }
 
@@ -23,7 +25,7 @@ type Serving struct {
 func ServingOf(m *identity.Machine) Serving {
 	s, pick := m.Story, func(what string, choices ...string) string { return m.Pick("kube/"+what, choices...) }
 	app := s.Name(story.Namespace, "embeddings")
-	x := Serving{Namespace: s.Name(story.Namespace, "inference"), App: app, Monitoring: pick("watch", "monitoring", "observability", "prometheus", "metrics", "kube-prometheus-stack", "obs"), Puller: pick("puller", "deploy", "ci", "puller", "robot-k8s", s.Short+"-pull", "k8s", "svc-registry"),
+	x := Serving{Namespace: s.Name(story.Namespace, "inference"), App: app, Monitoring: pick("watch", "monitoring", "observability", "prometheus", "metrics", "kube-prometheus-stack", "obs"),
 		Model:       pick("embedder", "BAAI/bge-m3", "BAAI/bge-large-en-v1.5", "Qwen/Qwen3-Embedding-8B", "Qwen/Qwen3-Embedding-4B", "intfloat/e5-mistral-7b-instruct", "intfloat/multilingual-e5-large", "Snowflake/snowflake-arctic-embed-l-v2.0", "Alibaba-NLP/gte-Qwen2-7B-instruct"),
 		HubSecret:   pick("hub", "hf-token", "huggingface", "hf", "hf-secret", "hub-token", app+"-hf", "huggingface-token"),
 		StoreSecret: pick("store", "model-store", "s3", "s3-credentials", "minio", "aws-creds", app+"-s3", "object-store"),

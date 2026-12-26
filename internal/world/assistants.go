@@ -52,9 +52,13 @@ func (b *builder) assistants(who int, home string, at func(what string) time.Tim
 				m.Pick("claude/may/"+name, "Bash(nvidia-smi:*)", "Bash(docker logs:*)", "Bash(squeue:*)", "Bash(journalctl:*)"), m.Pick("claude/may2/"+name, "Bash(git diff:*)", "Bash(python3:*)", "Bash(kubectl get:*)", "Bash(ls:*)"), m.Pick("claude/model/"+name, "opus", "sonnet", "opusplan")))
 			file(".claude.json", 0o600, c.settings(m, name, home, when))
 			var said strings.Builder
-			for i, l := range strings.Split(oneOf(m, "‹why is step time|what makes step time|find out why step time› ‹up since yesterday|so uneven|worse on this node›\n‹write a script that|make a small script which|I need a script that› ‹deletes|lists|archives› checkpoints older than ‹a week|10 days|the last five›\n‹is the loss in|look at the loss in|plot the loss from› wandb/latest-run ‹ok|normal|what I should expect›\n‹add|put› the ‹new|other|cleaned› dataset ‹to configs/8b.yaml|into the config|in the data loader›"), "\n") {
-				t := when.Add(time.Duration(i*(200+m.Seed.Int("claude/pace/"+name+strconv.Itoa(i), 500))) * time.Second)
-				fmt.Fprintf(&said, "{\"display\":%q,\"pastedContents\":{},\"timestamp\":%d,\"project\":%q}\n", l, t.UnixMilli(), home)
+			asked := strings.Split(oneOf(m, "‹why is step time|what makes step time|find out why step time› ‹up since yesterday|so uneven|worse on this node›\n‹write a script that|make a small script which|I need a script that› ‹deletes|lists|archives› checkpoints older than ‹a week|10 days|the last five›\n‹is the loss in|look at the loss in|plot the loss from› wandb/latest-run ‹ok|normal|what I should expect›\n‹add|put› the ‹new|other|cleaned› dataset ‹to configs/8b.yaml|into the config|in the data loader›"), "\n")
+			ago := make([]int64, len(asked)+1) // milliseconds before the last one, which made the file what it is
+			for i := len(asked) - 2; i >= 0; i-- {
+				ago[i] = ago[i+1] + int64(200_000+m.Seed.Int("claude/pace/"+name+strconv.Itoa(i), 500_000))
+			}
+			for i, l := range asked {
+				fmt.Fprintf(&said, "{\"display\":%q,\"pastedContents\":{},\"timestamp\":%d,\"project\":%q}\n", l, when.UnixMilli()-ago[i], home)
 			}
 			file(".claude/history.jsonl", 0o600, said.String())
 		case "codex":

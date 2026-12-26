@@ -1,6 +1,7 @@
 package cluster_test
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -104,6 +106,57 @@ func TestObjects(t *testing.T) {
 	}
 	if n := len(v.All(kind(t, "clusterrolebindings"), "")); n < 50 {
 		t.Errorf("%d bindings", n)
+	}
+}
+
+// What people and kubeadm put there one after the other does not have one moment and one version.
+func TestObjectsWereMadeInTurn(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	v, m := view(d), d.Machine
+	revs, times := map[string]int{}, map[string]string{}
+	n := 0
+	for _, res := range []string{"namespaces", "secrets", "configmaps", "serviceaccounts", "deployments"} {
+		for _, k := range v.All(kind(t, res), "") {
+			n++
+			revs[web.Str(k.Obj, "metadata", "resourceVersion")]++
+			times[res+"/"+k.NS+"/"+k.Name] = web.Str(k.Obj, "metadata", "creationTimestamp")
+		}
+	}
+	if len(revs) < n*3/4 {
+		t.Errorf("%d versions of %d objects", len(revs), n)
+	}
+	own := world.ServingOf(m)
+	if a, b, c := times["namespaces//kube-system"], times["namespaces//"+own.Namespace], times["deployments/"+own.Namespace+"/"+own.App]; a == "" || a >= b || b >= c {
+		t.Errorf("the namespace of the cluster is of %s, ours of %s, and what is in it of %s", a, b, c)
+	}
+	data := func(res, ns, name, key string) string {
+		o, ok := v.Get(kind(t, res), ns, name)
+		if !ok {
+			t.Fatalf("no %s", name)
+		}
+		s := web.Str(o, "data", key)
+		if res == "secrets" {
+			b, _ := base64.StdEncoding.DecodeString(s)
+			s = string(b)
+		}
+		return s
+	}
+	id, _, _ := strings.Cut(world.Bait(m).KubeToken, ".")
+	if s := data("secrets", "kube-system", "bootstrap-token-"+id, "usage-bootstrap-authentication"); s != "true" {
+		t.Errorf("the token is good for authentication: %q", s)
+	}
+	if s := data("configmaps", "kube-public", "cluster-info", "jws-kubeconfig-"+id); strings.Count(s, ".") != 2 {
+		t.Errorf("the signer signed %q", s)
+	}
+	user := "ci:" + world.Bait(m).Registry
+	if s := data("secrets", own.Namespace, own.Registry, ".dockerconfigjson"); !strings.Contains(s, base64.StdEncoding.EncodeToString([]byte(user))) {
+		t.Errorf("the secret for the registry: %s", s)
+	}
+	for _, o := range world.Objects(m, v.Now)["backups"] {
+		if o.Key == "env/registry.env" && !strings.HasPrefix(o.Text, "REGISTRY_USER=ci\n") {
+			t.Errorf("another user of the registry: %s", o.Text)
+		}
 	}
 }
 

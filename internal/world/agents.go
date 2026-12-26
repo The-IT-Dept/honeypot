@@ -2,6 +2,7 @@ package world
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,13 +25,18 @@ func MCPServers(m *identity.Machine) []MCPServer {
 	if m.Seed.Int("agents/gitlab", 2) == 0 {
 		gitlab = MCPServer{Name: "gitlab", Command: "npx", Args: []string{"-y", "@zereight/mcp-gitlab"}, Env: [][2]string{{"GITLAB_PERSONAL_ACCESS_TOKEN", b.GitLab}, {"GITLAB_API_URL", git + "/api/v4"}, {"GITLAB_READ_ONLY_MODE", "false"}}}
 	}
-	dsn := "postgresql://" + AppDB(m) + ":" + b.DBPassword + "@" + m.PrivateIP.String() + ":5432/" + AppDB(m)
+	here := serving(m, nil)
+	base := m.Story.Host("head") // which has the database, unless this machine is seen to have one
+	if here.has("postgres") {
+		base = m.PrivateIP.String()
+	}
+	dsn := "postgresql://" + AppDB(m) + ":" + b.DBPassword + "@" + base + ":" + strconv.Itoa(here.port("postgres", 5432)) + "/" + AppDB(m)
 	postgres := MCPServer{Name: m.Pick("agents/postgres", "postgres", "db", AppDB(m)), Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-postgres", dsn}}
 	if m.Seed.Int("agents/crystal", 2) == 0 {
 		postgres = MCPServer{Name: postgres.Name, Command: "uvx", Args: []string{"postgres-mcp", "--access-mode=unrestricted"}, Env: [][2]string{{"DATABASE_URI", dsn}}}
 	}
 	l := []MCPServer{gitlab, postgres,
-		{Name: m.Pick("agents/cluster", "cluster", m.Story.Short, m.Story.Team, "gpu"), URL: "http://" + m.PrivateIP.String() + ":8000/mcp", Key: GatewayKey(m)},
+		{Name: m.Pick("agents/cluster", "cluster", m.Story.Short, m.Story.Team, "gpu"), URL: "http://" + m.PrivateIP.String() + ":" + strconv.Itoa(here.port("mcp", here.port("litellm", 8000))) + "/mcp", Key: GatewayKey(m)},
 		{Name: "wandb", Command: "uvx", Args: []string{"--from", "git+https://github.com/wandb/wandb-mcp-server", "wandb_mcp_server"}, Env: [][2]string{{"WANDB_API_KEY", b.WandB}}},
 		{Name: "huggingface", URL: "https://huggingface.co/mcp", Key: b.HF}}
 	r := m.Seed.Rand("agents/servers")
@@ -97,6 +103,15 @@ func AnythingSecret(m *identity.Machine) string {
 }
 
 func QdrantKey(m *identity.Machine) string { return Token(m.Seed, "qdrant/key", alnum+"-_", 43) }
+
+// QdrantURL is where the programs here look for Qdrant: on this machine if it is seen to run there.
+func QdrantURL(m *identity.Machine) string {
+	host, here := m.Story.Host("head"), serving(m, nil)
+	if here.has("qdrant") {
+		host = "localhost"
+	}
+	return "http://" + host + ":" + strconv.Itoa(here.port("qdrant", 6333))
+}
 
 // ClawToken opens the OpenClaw gateway here, and OpenGateway is whether it needs one: many run without.
 func ClawToken(m *identity.Machine) string { return m.Seed.Hex("openclaw/token", 48) }

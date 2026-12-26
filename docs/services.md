@@ -15,6 +15,8 @@ listeners:
 
 All services on Linux share one pretend machine, the first of [a cluster](cluster.md). The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH. Whatever is in `listen` has its process, unit, package, configuration and data on that machine too, so `ps`, `systemctl` and `/etc` show what a port scan shows, and `mysql`, `psql` and `redis-cli` there speak to the same databases as from outside. Small C programs that `gcc` built are followed from their source, never run.
 
+`node` runs JavaScript in an interpreter of its own, bounded in steps and memory as the one for Python is. It has node's modules (`crypto` with its hashes and ciphers, `fs`, `child_process`, `http`, `net`, `zlib`, `node:sqlite` in 22), `fetch`, modules of both kinds, and node's messages and traces. It has no worker threads, no WebAssembly, no native add-ons and no pairs of keys.
+
 Programs that test whether the GPUs are real get their answers from the same cards as `nvidia-smi` and the metrics:
 
 - **Python** has `ray`, `torch` with `torch.distributed`, `transformers`, `vllm`, `cupy`, `jax`, `tensorflow` and `pynvml`, and `ctypes` for `libcuda`, `libnvidia-ml` and `libc`. The language models of these libraries answer as `ollama` and `vllm` do. Only the usual part of each library is there.
@@ -148,7 +150,7 @@ Clients may offer tools to the models. A call is carried out on the machine of w
 | `ollama` | 11434 | Ollama, with models that answer |
 | `vllm` | 8000 | vLLM's OpenAI-compatible API |
 | `litellm` | 4000 | LiteLLM proxy |
-| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot. A pipe answers in chats as it would in the real one: it is called with the arguments that it names, may be a coroutine or a generator, and what it starts is a child of the service |
+| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot. A pipe answers in chats as it would in the real one: it is called with the arguments that it names, may be a coroutine or a generator, and runs as the service's own process, with its number, directory and environment. The key in there, which is also in `/opt/open-webui/.env`, is the one that signs its tokens |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
 | `ray` | 8265 | Ray dashboard and its jobs API. Jobs in Python run in the interpreter of this honeypot, with tasks, actors and GPUs, and end with the status, exit code and log that they would have had. Twelve jobs of one source run at once, and more wait |
 | `comfyui` | 8188 | ComfyUI |
@@ -169,6 +171,8 @@ Clients may offer tools to the models. A call is carried out on the machine of w
 | `crawl4ai` | 11235 | Crawl4AI, which runs the Python that comes with a request (CVE-2026-26216) and opens files of its own machine. It fetches no pages |
 | `kestra` | 8080 | Kestra, whose sign-in is not asked for at a path that ends in `/configs` (CVE-2026-49869). Its scripts run in the shell of this honeypot |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
+
+What any of these starts for a visitor has the environment and the directory of the service's unit, as `/proc` shows them, and not those of a login. A tool server that is started over MCP gets only the few variables that the protocol's libraries pass on.
 
 A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Crawl4AI and the MCP Inspector, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
 

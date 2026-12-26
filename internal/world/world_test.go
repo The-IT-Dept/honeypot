@@ -86,7 +86,7 @@ func readAll(t *testing.T, f *vfs.FS) (n int) {
 				walk(i.Path)
 			case i.Gen != nil && (!strings.HasPrefix(i.Path, "/proc/") || n%50 == 0 || len(i.Path) < 30):
 				b := i.Gen(now)
-				if len(b) == 0 || len(b) > 2<<20 {
+				if len(b) == 0 && !strings.HasSuffix(i.Path, "-json.log") || len(b) > 2<<20 { // a container may have said nothing
 					t.Errorf("%s gives %d bytes", i.Path, len(b))
 				}
 			}

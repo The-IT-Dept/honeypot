@@ -407,3 +407,27 @@ func TestUntarABigOne(t *testing.T) {
 	b.want("cd; echo small > a.txt; head -c 10000000 "+f+" > big.bin; sha256sum big.bin > s; tar cf x.tar a.txt big.bin; rm a.txt big.bin; tar xOf x.tar a.txt; tar xvf x.tar; cat a.txt; sha256sum -c s; mkdir d; tar xf x.tar -C d big.bin; ls d; tar xOf x.tar big.bin | head -c 4000 | cmp -n 4000 - "+f+"; tar xf x.tar none",
 		"small\na.txt\nbig.bin\nsmall\nbig.bin: OK\nbig.bin\ntar: none: Not found in archive\ntar: Exiting with failure status due to previous errors\n")
 }
+
+// A search for words gets through the weights of a model in the time of a disk, and finds what stands before and after
+// the numbers all the same, where it stands.
+func TestGrepGetsThroughWeights(t *testing.T) {
+	defer func(r float64) { siftedAt = r }(siftedAt)
+	siftedAt = 1e12
+	b := newBox(t)
+	huge := b.find(".safetensors", 2<<30)
+	f, _ := b.disk().Open(huge)
+	d := "/root/weights"
+	b.as("root", "mkdir "+d+"; cat "+huge+" > "+d+"/w; printf 'the last words\\n' >> "+d+"/w")
+	for _, c := range [][2]string{
+		{"timeout 20 grep -rlaE 'sk-none-api|AKIB[A-Z0-9]{16}' " + d + "; echo $?", "1\n"},
+		{"timeout 20 grep -rla 'the last words' " + d, d + "/w\n"},
+		{"timeout 20 grep -abo 'the last words' " + d + "/w", fmt.Sprint(f.Size(), ":the last words\n")},
+		{"timeout 20 grep -c 'the last words' " + d + "/w", "1\n"},
+		{"timeout 20 grep -laF '\"dtype\":' " + d + "/w", d + "/w\n"},
+		{"timeout 20 grep -L 'the last words' " + d + "/w; echo $?", "0\n"},
+	} {
+		if out, _ := b.as("root", c[0]); out != c[1] {
+			t.Errorf("%s: %q, not %q", c[0], out, c[1])
+		}
+	}
+}

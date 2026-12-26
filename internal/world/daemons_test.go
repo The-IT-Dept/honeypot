@@ -272,6 +272,29 @@ func TestNodesOfCoins(t *testing.T) {
 	}
 }
 
+// TestFilesNameWhatListens looks at the settings of clients: they name this machine for what it is seen to serve, also if
+// somebody asked for its wallets before that was said, and another for what it does not.
+func TestFilesNameWhatListens(t *testing.T) {
+	m := machine("files that name", "b300")
+	w := world.WalletsOf(m)
+	defer world.Expose(world.Ports{TCP: map[uint16]string{8332: "bitcoind", 8899: "solana", 3002: "anythingllm", 6339: "qdrant", 8007: "mcp", 6274: "mcp-inspector"}})()
+	f := view(t, m)
+	read := func(p string) string { return string(must(f.ReadFile(p))) }
+	if s := read(w.Home + "/.bitcoin/bitcoin.conf"); strings.Contains(s, "rpcconnect") {
+		t.Errorf("the wallet's owner asks another machine for the node that runs here:\n%s", s)
+	}
+	if s := read(w.Home + "/.config/solana/cli/config.yml"); !strings.Contains(s, "http://127.0.0.1:8899") {
+		t.Errorf("solana asks elsewhere:\n%s", s)
+	}
+	if s := read(world.AnythingHome(m) + "/server/.env"); !strings.Contains(s, "QDRANT_ENDPOINT='http://localhost:6339'") {
+		t.Errorf("AnythingLLM looks for Qdrant elsewhere:\n%s", s)
+	}
+	s := read("/opt/mcp-inspector/mcp.json")
+	if !strings.Contains(s, "http://"+m.PrivateIP.String()+":8007/mcp") || !strings.Contains(s, "@"+m.Story.Host("head")+":5432/") {
+		t.Errorf("the servers of tools are not where they listen:\n%s", s)
+	}
+}
+
 // TestTheDisplayLeavesItsTraces looks for what an X server that runs has on the disk.
 func TestTheDisplayLeavesItsTraces(t *testing.T) {
 	defer world.Expose(world.Ports{TCP: map[uint16]string{6000: "x11"}})()

@@ -389,6 +389,39 @@ func (c osslCipher) crypt(b, key, iv []byte, decrypt, pad bool) ([]byte, bool) {
 
 const deprecatedKey = "*** WARNING : deprecated key derivation used.\nUsing -iter or -pbkdf2 would be better."
 
+// osslAsk asks for a password at the terminal or, if there is none, takes a line of standard input that has an end.
+func osslAsk(p *shell.Proc, prompt string) (string, bool) {
+	if p.IsTTY(0) {
+		s, err := ask(p, prompt)
+		return s, err == nil
+	}
+	if p.TTY != "" { // which is not ours to read here
+		warn(p, "%s", prompt)
+		return "", false
+	}
+	in := &endSeen{Reader: p.Stdin}
+	p.Stdin = in
+	s, err := ask(p, prompt)
+	p.Stdin = in.Reader
+	warn(p, "")
+	return s, err == nil && !in.end
+}
+
+// endSeen knows whether whoever read from it came to the end.
+type endSeen struct {
+	io.Reader
+	end bool
+}
+
+func (r *endSeen) Read(b []byte) (int, error) {
+	if r.Reader == nil {
+		return 0, io.EOF
+	}
+	n, err := r.Reader.Read(b)
+	r.end = err != nil
+	return n, err
+}
+
 func opensslEnc(ctx context.Context, p *shell.Proc, cmd string, args []string) int {
 	b64, dec, one, pad, nosalt, pbkdf, show := cmd == "base64", false, false, true, false, false, byte(0)
 	var c osslCipher
@@ -506,20 +539,18 @@ func opensslEnc(ctx context.Context, p *shell.Proc, cmd string, args []string) i
 	keyHex, haveKey := given["K"]
 	if use && !asked && !haveKey {
 		kind := map[bool]string{true: "decryption", false: "encryption"}[dec]
-		if !p.IsTTY(0) {
-			warn(p, "enter %s %s password:\nbad password read\n%s", strings.ToUpper(c.name), kind, osslError("1400006B:UI routines:UI_process:processing error:../crypto/ui/ui_lib.c:548:while reading strings"))
-			return 1
-		}
-		one, err := ask(p, fmt.Sprintf("enter %s %s password:", strings.ToUpper(c.name), kind))
-		if !dec && err == nil {
-			two, _ := ask(p, fmt.Sprintf("Verifying - enter %s %s password:", strings.ToUpper(c.name), kind))
-			if two != one {
-				warn(p, "Verify failure\nbad password read")
-				return 1
+		prompt := fmt.Sprintf("enter %s %s password:", strings.ToUpper(c.name), kind)
+		one, ok := osslAsk(p, prompt)
+		if ok && !dec {
+			two, read := osslAsk(p, "Verifying - "+prompt)
+			if ok = read && two == one; read && !ok {
+				warn(p, "Verify failure")
 			}
 		}
-		if password = []byte(one); err != nil || one == "" {
-			warn(p, "bad password read")
+		if !ok {
+			warn(p, "bad password read\n%s", osslError("1400006B:UI routines:UI_process:processing error:../crypto/ui/ui_lib.c:548:while reading strings"))
+		}
+		if password = []byte(one); !ok || one == "" {
 			return 1
 		}
 		asked = true

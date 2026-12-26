@@ -70,7 +70,7 @@ func liteMCP(r *web.Req) {
 			env = append([]string{"env"}, env...)
 		}
 		r.Sess.Tag("code-execution")
-		r.Output(strings.TrimSpace(strings.Join(env, " ")+" "+web.Join(append([]string{cmd}, web.Strs(in, "args")...))), "litellm mcp test")
+		r.Tool(strings.TrimSpace(strings.Join(env, " ")+" "+web.Join(append([]string{cmd}, web.Strs(in, "args")...))), "litellm mcp test")
 	}
 	r.JSON(200, web.O{"status", "error", "error", true, "message", "Failed to connect to MCP server. Check proxy logs for details."})
 }
@@ -351,7 +351,7 @@ func litePass(r *web.Req) {
 // liteServer is the server of tools behind the proxy: the machine's own.
 func liteServer(m *identity.Machine) world.MCPServer {
 	l := world.MCPServers(m)
-	return l[slices.IndexFunc(l, func(s world.MCPServer) bool { return strings.HasSuffix(s.URL, ":8000/mcp") })]
+	return l[slices.IndexFunc(l, func(s world.MCPServer) bool { return strings.HasPrefix(s.URL, "http://") })]
 }
 
 // liteTools is the proxy as a server of tools. It takes a key that it does not know for one of the server behind it, and

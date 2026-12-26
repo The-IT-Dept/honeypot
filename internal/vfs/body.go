@@ -94,6 +94,48 @@ func (b *Body) fill(p []byte, off int64, mark uint64) {
 	}
 }
 
+// Noisy is a Maker of which stretches are numbers that no words are in. Run says how much there is from a place on that
+// is all of the one kind or all of the other.
+type Noisy interface {
+	Run(off int64) (n int64, noise bool)
+}
+
+// run is Run of the content.
+func (b *Body) run(off int64) (int64, bool) {
+	for i := range b.parts {
+		x := &b.parts[i]
+		if off >= x.at+x.n {
+			continue
+		}
+		left := x.at + x.n - off
+		if m, ok := x.m.(Noisy); ok {
+			n, noise := m.Run(x.off + off - x.at)
+			return min(n, left), noise
+		}
+		_, words := x.m.(*held)
+		return left, !words
+	}
+	return 0, false
+}
+
+// Run says how much there is of the file from off on that is all noise, which is made of the seed and has no words in
+// it, or that has none of that: so a search for words need not go through all of what a model weighs.
+func (f *File) Run(off int64) (n int64, noise bool) {
+	tail := f.size - int64(len(f.Tail))
+	switch {
+	case off >= f.size:
+		return 0, false
+	case f.Node.Size <= 0 || off >= tail:
+		return f.size - off, false
+	case off < int64(len(f.head)):
+		return int64(len(f.head)) - off, false
+	case f.Body == nil:
+		return tail - off, true
+	}
+	n, noise = f.Body.run(off)
+	return min(n, tail-off), noise
+}
+
 // Slice is a piece of the content.
 func (b *Body) Slice(off, n int64) *Body {
 	out := &Body{}

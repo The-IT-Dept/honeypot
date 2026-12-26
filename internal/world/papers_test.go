@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,10 +290,19 @@ func TestPapersKeepTheHours(t *testing.T) {
 func TestThePapersAddUp(t *testing.T) {
 	clock := regexp.MustCompile(`(?m)^- (\d\d:\d\d) `)
 	long := regexp.MustCompile(` for (\d+) minutes`)
+	histories := 0
 	for i := range 12 {
 		m := machine(fmt.Sprint("sum of ", i), "b300")
-		outages := 0
-		for p, s := range texts(t, m) {
+		outages, all := 0, texts(t, m)
+		for p, s := range all {
+			if x := regexp.MustCompile(`(?:its history is in|; see|written down in) ([A-Z]+-\d+)`).FindStringSubmatch(s); x != nil { // of a node, and no other matter
+				if !slices.ContainsFunc(slices.Collect(maps.Values(all)), func(o string) bool {
+					return regexp.MustCompile(`(?m)^` + x[1] + `,.*(Xid|baseboard|cold boot)`).MatchString(o)
+				}) {
+					t.Errorf("%s: %s is not about the nodes", p, x[1])
+				}
+				histories++
+			}
 			if x := long.FindStringSubmatch(s); x != nil {
 				outages++
 				l := clock.FindAllStringSubmatch(s, -1)
@@ -308,6 +319,9 @@ func TestThePapersAddUp(t *testing.T) {
 		if outages != 1 {
 			t.Errorf("%d reports of an outage", outages)
 		}
+	}
+	if histories == 0 {
+		t.Error("nothing says where the history of a node is")
 	}
 }
 

@@ -106,7 +106,7 @@ func stock(m *identity.Machine) *shelf {
 		_ = z.Close()
 		layer := s.put(gz.Bytes(), "")
 		when := at.Format(time.RFC3339)
-		conf := []byte(web.Compact.JSON(web.O{"architecture", "amd64", "config", web.O{"Env", web.A{"PATH=/usr/local/bin:/usr/bin:/bin", "REGISTRY_USER=" + world.ServingOf(m).Puller, "REGISTRY_PASSWORD=" + bait.Registry}, "Cmd", web.A{"uvicorn", "main:app", "--host", "0.0.0.0"}, "WorkingDir", "/app"}, "created", when, "history", web.A{web.O{"created", when, "created_by", "COPY . /app # buildkit"}}, "os", "linux", "rootfs", web.O{"type", "layers", "diff_ids", web.A{digest(raw.Bytes())}}}))
+		conf := []byte(web.Compact.JSON(web.O{"architecture", "amd64", "config", web.O{"Env", web.A{"PATH=/usr/local/bin:/usr/bin:/bin", "REGISTRY_USER=" + world.Puller, "REGISTRY_PASSWORD=" + bait.Registry}, "Cmd", web.A{"uvicorn", "main:app", "--host", "0.0.0.0"}, "WorkingDir", "/app"}, "created", when, "history", web.A{web.O{"created", when, "created_by", "COPY . /app # buildkit"}}, "os", "linux", "rootfs", web.O{"type", "layers", "diff_ids", web.A{digest(raw.Bytes())}}}))
 		man := []byte(web.Pretty.JSON(web.O{"schemaVersion", 2, "mediaType", manifestType, "config", web.O{"mediaType", "application/vnd.docker.container.image.v1+json", "size", len(conf), "digest", s.put(conf, "")},
 			"layers", web.A{web.O{"mediaType", "application/vnd.docker.image.rootfs.diff.tar.gzip", "size", gz.Len(), "digest", layer}}}))
 		d := s.put(man, manifestType)

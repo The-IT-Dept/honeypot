@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -280,7 +281,7 @@ func (s *kernelMsg) execute(code string, silent bool) {
 		}}
 	}
 	run := func(ctx context.Context, src, dir string, out, err io.Writer, quiet bool) int {
-		return web.Run(ctx, s.r.Deps, s.r.Sess, src, web.Cmd{Via: "jupyter cell", Dir: dir, Out: out, Err: err, Quiet: quiet})
+		return web.Run(ctx, s.r.Deps, s.r.Sess, src, web.Cmd{Via: "jupyter cell", Dir: cmp.Or(dir, "/root"), Out: out, Err: err, Quiet: quiet})
 	}
 	c := &core.Cell{Src: code[:min(len(code), 256<<10)], Name: "In[" + strconv.Itoa(n) + "]",
 		Shell: func(ctx context.Context, src, dir string, out, err io.Writer) int {

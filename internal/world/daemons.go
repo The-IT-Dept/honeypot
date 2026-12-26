@@ -226,7 +226,7 @@ func Services(m *identity.Machine, bus *event.Bus) []Unit {
 			pkgs = append(pkgs, p.Name)
 		}
 		file, env := x.secrets(m)
-		l = append(l, Unit{Packages: pkgs, Name: x.unit, Desc: x.desc, User: x.user, Args: x.args, Exec: x.exec, EnvFile: file, Env: env, PID: x.pid, VSZ: vsz, RSS: rss, Stat: "Ssl", CPU: x.cpu(m), Tasks: 2 + m.Seed.Int("daemon/tasks/"+x.unit, 40), Ports: x.tcp, Local: x.local, Vendor: x.packaged()})
+		l = append(l, Unit{Packages: pkgs, Name: x.unit, Desc: x.desc, User: x.user, Args: x.args, Exec: x.exec, EnvFile: file, Env: env, Dir: x.dir, PID: x.pid, VSZ: vsz, RSS: rss, Stat: "Ssl", CPU: x.cpu(m), Tasks: 2 + m.Seed.Int("daemon/tasks/"+x.unit, 40), Ports: x.tcp, Local: x.local, Vendor: x.packaged()})
 	}
 	return l
 }
@@ -361,8 +361,11 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 	return strings.NewReplacer(append(more, "{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
 		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{caddyfile}", config, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
 		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", unitKey(m, x.unit),
-		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{inspected}", Inspected(m).Name, "{mcpjson}", MCPJSON(MCPServers(m)), "{claw}", ClawConfig(m), "{qdrantkey}", QdrantKey(m), "{anything}", AnythingHome(m), "{jwt}", AnythingSecret(m), "{gateway}", GatewayKey(m), "{kestra}", KestraPassword(m), "{sidedir}", "models--"+strings.ReplaceAll(SideModel(m), "/", "--"), "{visiondir}", "models--"+strings.ReplaceAll(VisionModel(m), "/", "--"), "{db}", Bait(m).DBPassword, "{ipmi}", Bait(m).IPMI, "{grafanakey}", GrafanaKey(m), "{clawkeys}", ClawKeys(m), "{clawname}", ClawIdentity(m), "{clawuser}", ClawUser(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(m, nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
+		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{inspected}", Inspected(m).Name, "{mcpjson}", MCPJSON(MCPServers(m)), "{claw}", ClawConfig(m), "{qdrantkey}", QdrantKey(m), "{qdrant}", QdrantURL(m), "{anything}", AnythingHome(m), "{jwt}", AnythingSecret(m), "{webuikey}", TokenKey(m, "openwebui"), "{gateway}", GatewayKey(m), "{kestra}", KestraPassword(m), "{sidedir}", "models--"+strings.ReplaceAll(SideModel(m), "/", "--"), "{visiondir}", "models--"+strings.ReplaceAll(VisionModel(m), "/", "--"), "{db}", Bait(m).DBPassword, "{ipmi}", Bait(m).IPMI, "{grafanakey}", GrafanaKey(m), "{clawkeys}", ClawKeys(m), "{clawname}", ClawIdentity(m), "{clawuser}", ClawUser(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(m, nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
 }
+
+// TokenKey is what a service that is spoken to over HTTP signs its tokens with.
+func TokenKey(m *identity.Machine, service string) string { return m.Seed.Hex("jwt/"+service, 64) }
 
 // secrets are the file that systemd reads the daemon's environment from, if it has one, and what is in there.
 func (x running) secrets(m *identity.Machine) (file string, env []string) {
