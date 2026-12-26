@@ -44,6 +44,9 @@ func (q *question) calls() []Call {
 			best, most = i, 100
 			break
 		}
+		if doers.MatchString(splitCamel(t.Name)) { // which would not be called
+			continue
+		}
 		if n := q.suits(t); n > most {
 			best, most = i, n
 		}

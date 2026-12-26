@@ -52,3 +52,17 @@ func TestOnlyLooks(t *testing.T) {
 		}
 	}
 }
+
+// A tool that is not called does not stand in the way of one that only looks.
+func TestTheTameOneIsTaken(t *testing.T) {
+	str := func(name, key string) Tool {
+		return Tool{Name: name, About: name, Schema: web.O{"type", "object", "properties", web.O{key, web.O{"type", "string"}}, "required", web.A{key}}}
+	}
+	for seed := range uint64(8) {
+		a := ask(seed%3, seed, "", "list the files here")
+		a.Tools = []Tool{str("execute_code", "code"), str("terminal", "command")}
+		if r := Reply(a); len(r.Calls) != 1 || r.Calls[0].Name != "terminal" {
+			t.Fatalf("%v %q", r.Calls, r.Text)
+		}
+	}
+}
