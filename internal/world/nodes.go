@@ -22,6 +22,13 @@ import (
 // is its control plane.
 func Clustered(m *identity.Machine) bool { return !m.Serves() || m.Role == "head" }
 
+// NodeRoot is a link in /var/log to the root of the node, which somebody made to read files with kubectl get --raw. The
+// kubelet hands out what is in that directory, and follows links.
+func NodeRoot(m *identity.Machine) string {
+	l := []string{"host", "node", "rootfs", "hostfs", "node-root", "debug-host"}
+	return l[m.Seed.Int("kubelet/link", len(l))]
+}
+
 // Nodes are the machines of the cluster, the one that visitors reach first before the others and the control plane last.
 func Nodes(m *identity.Machine) []Host {
 	l := Hosts(m)
@@ -226,6 +233,7 @@ func (b *builder) podFiles() {
 	for _, n := range []string{"bandwidth", "bridge", "dhcp", "firewall", "flannel", "host-device", "host-local", "ipvlan", "loopback", "macvlan", "portmap", "ptp", "sbr", "static", "tuning", "vlan", "vrf"} {
 		t.Add("/opt/cni/bin/"+n, Binary(m, n))
 	}
+	t.Link("/var/log/"+NodeRoot(home), "/", joined.Add(47*time.Minute))
 	for _, p := range Pods(m) {
 		d := "/var/lib/kubelet/pods/" + p.UID
 		t.Dir(d, 0o750, at(p))

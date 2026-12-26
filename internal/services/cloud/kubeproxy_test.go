@@ -55,7 +55,7 @@ func TestKubeletListsWithoutKeys(t *testing.T) {
 	w.Do("GET", "/api/v1/nodes/"+head+"/proxy/logs/", "") // which needs that of the kubelet itself
 	defer prime.Recall(nil)
 	prime.Recall(nil)
-	if _, b := w.Do("GET", "/api/v1/nodes/"+head+"/proxy/logs/..%2f..%2fetc%2fkubernetes%2fpki%2f", ""); !strings.Contains(b, `<a href="front-proxy-ca.key">`) || !strings.Contains(b, `<a href="etcd/">`) {
+	if _, b := w.Do("GET", "/api/v1/nodes/"+head+"/proxy/logs/"+world.NodeRoot(testMachine)+"/etc/kubernetes/pki/", ""); !strings.Contains(b, `<a href="front-proxy-ca.key">`) || !strings.Contains(b, `<a href="etcd/">`) {
 		t.Error(b)
 	}
 	if l := prime.Grown(); l != nil {
@@ -67,6 +67,7 @@ func TestKubeletListsWithoutKeys(t *testing.T) {
 // for what is not there.
 func TestKubeletLogs(t *testing.T) {
 	w := webtest.New(t, "kubelet")
+	link := world.NodeRoot(testMachine)
 	fs := w.Deps.Homes.For(shell.HomeKey(netip.MustParseAddr("127.0.0.1"))).As(0, 0)
 	for _, p := range []string{"/var/log/zz/.kept", "/var/log/zz/a b.log"} {
 		if err := errors.Join(fs.MkdirAll("/var/log/zz", 0o755), fs.WriteFile(p, []byte("x\n"), 0o644)); err != nil {
@@ -80,6 +81,10 @@ func TestKubeletLogs(t *testing.T) {
 		has  string
 	}{
 		{"/logs/", 200, "", "<a href=\"syslog\">syslog</a>\n"},
+		{"/logs/", 200, "", "<a href=\"" + link + "\">" + link + "</a>\n"},
+		{"/logs/" + link, 301, link + "/", ""},
+		{"/logs/" + link + "/etc/", 200, "", "<a href=\"kubernetes/\">"},
+		{"/logs/" + link + "/etc/hostname", 200, "", testMachine.Hostname + "\n"},
 		{"/logs/zz/", 200, "", "<pre>\n<a href=\".kept\">.kept</a>\n<a href=\"a%20b.log\">a b.log</a>\n</pre>\n"},
 		{"/logs/zz", 301, "zz/", ""},
 		{"/logs/zz/a%20b.log", 200, "", "x\n"},
