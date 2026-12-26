@@ -20,7 +20,7 @@ func TestDockerLooksInside(t *testing.T) {
 	b.has("docker network inspect lan", `"Name": "w"`, `"Subnet": "172.18.0.0/16"`)
 	b.has("docker network rm lan 2>&1; docker run --rm --network nope alpine id 2>&1", "has active endpoints", "network nope not found")
 	b.wants("docker export w | tar xO etc/new; docker export w | tar t | head -1", "hi\n.dockerenv\n")
-	b.has("docker history alpine", "IMAGE          CREATED      CREATED BY ", "<missing>", "alpine-minirootfs-")
+	b.has("docker history alpine | tr -s ' '", "IMAGE CREATED CREATED BY ", "<missing>", "alpine-minirootfs-") // the days since then have one figure or two
 	b.wants("docker save -o /tmp/a.tar alpine; docker rm -f w; docker rmi alpine | head -1; docker load -i /tmp/a.tar; docker images -q alpine | wc -l; docker load < /etc/passwd 2>&1",
 		"w\nUntagged: alpine:latest\nLoaded image: alpine:latest\n1\nunrecognized image format\n")
 	b.has("docker run -d --name e alpine true; sleep 1.2; docker events --since 10m --until 0s", " container create ", " container start ", " container die ", "exitCode=0, image=alpine, name=e)")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,6 +110,21 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		peers.Unlock()
 	})
 	return &p.deps
+}
+
+// Forget lets go of the other machines of a site that is not served any more, which keep all of the first one in memory.
+func Forget(d svc.Deps) {
+	d = Home(d)
+	peers.Lock()
+	defer peers.Unlock()
+	peers.age = slices.DeleteFunc(peers.age, func(k peerKey) bool {
+		if k.main != d.Homes {
+			return false
+		}
+		delete(peers.in, peers.m[k].deps.Homes)
+		delete(peers.m, k)
+		return true
+	})
 }
 
 // Made reports whether Peer has nothing to make for an address.
