@@ -120,13 +120,15 @@ type port struct {
 	Up, Off                             bool // Off is by "shutdown"
 	Speed, Kind                         string
 	Addr                                netip.Addr
+	Since                               time.Time // of the state that it is in
+	Again                               int       // how often it has been down since the switch started
 }
 
-// ports are the interfaces. Every server has one of its two on each switch.
+// ports are the interfaces. Every server has one of its two on each switch, and takes it down when it starts again.
 func (s Seat) ports() []port {
 	m := s.D.Machine
 	const copper = 48
-	up := map[string]int{"DCS-7050TX3-48C8-F": 8, "DCS-7020TR-48-F": 6, "DCS-7010TX-48-F": 4}[s.Model]
+	up := map[string]int{"DCS-7010T-48-F": 4, "DCS-7020TR-48-F": 6, "DCS-7010TX-48-F": 4}[s.Model]
 	n := copper + up
 	l := make([]port, 0, n+1)
 	for i := range n {
@@ -140,15 +142,15 @@ func (s Seat) ports() []port {
 		}
 	}
 	at := 1 + m.Seed.Int("eos/first", 4)
-	add := func(name, other, mac string) {
-		if at <= copper {
-			l[at-1].Desc, l[at-1].Peer, l[at-1].PeerPort, l[at-1].PeerMAC, l[at-1].Up = name, name, other, mac, true
+	for _, h := range world.Hosts(m) {
+		if n := world.Neighbour(m, h.IP); at <= copper && n != nil {
+			p := &l[at-1]
+			p.Desc, p.Peer, p.PeerPort, p.PeerMAC, p.Up = h.Name, h.Name, world.Uplink(n), h.MAC, true
+			if n.Boot.After(s.up()) {
+				p.Since, p.Again = n.Boot.Add(time.Duration(3+n.Own().Int("eos/link", 5))*time.Second), 1
+			}
 		}
 		at++
-	}
-	add(m.Hostname, world.Uplink(m), m.MAC)
-	for _, p := range world.Peers(m) {
-		add(p.Name, world.Uplink(m), p.MAC)
 	}
 	other := eos.All(m)[1-s.Index]
 	for i := n - 4; i < n; i++ {
@@ -161,6 +163,11 @@ func (s Seat) ports() []port {
 		}
 	}
 	l = append(l, port{Name: "Management1", Speed: "a-1G", Kind: "10/100/1000", Up: true, Addr: s.Addr})
+	for i := range l {
+		if l[i].Since.IsZero() {
+			l[i].Since = s.up().Add(41 * time.Second)
+		}
+	}
 	for _, x := range s.state().Lines {
 		at, what, _ := strings.Cut(x, "\t")
 		i := slices.IndexFunc(l, func(p port) bool { return at == "interface "+p.Name })

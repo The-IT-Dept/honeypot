@@ -3,7 +3,6 @@ package bmc
 import (
 	"fmt"
 	"net/http"
-	"net/netip"
 	"path"
 	"slices"
 	"strconv"
@@ -864,8 +863,7 @@ func (r *request) managers(at string, p []string) object {
 			return r.of(at, "EthernetInterface.v1_6_0", "usb0", "usb0", "Description", "Ethernet Interface usb0", "IPv4Addresses", list{object{"Address", inner, "AddressOrigin", "Static", "SubnetMask", "255.255.0.0"}}, "InterfaceEnabled", true, "LinkStatus", "LinkUp")
 		}
 		if p[1] == nic {
-			gate := netip.PrefixFrom(u.Addr, 24).Masked().Addr().Next().String()
-			return r.of(at, "EthernetInterface.v1_6_0", nic, nic, "Description", "Management Network Interface", "FQDN", u.Hostname()+"."+r.M.Domain, "HostName", u.Hostname(), "IPv4Addresses", list{object{"Address", u.Addr.String(), "AddressOrigin", "Static", "Gateway", gate, "SubnetMask", "255.255.255.0"}}, "InterfaceEnabled", true, "LinkStatus", "LinkUp", "MACAddress", u.MAC, "NameServers", list{world.Peers(r.M)[7].IP.String()}, "PermanentMACAddress", u.MAC, "SpeedMbps", 1000, "Status", ok("Enabled"), "VLAN", object{"VLANEnable", false, "VLANId", 0})
+			return r.of(at, "EthernetInterface.v1_6_0", nic, nic, "Description", "Management Network Interface", "FQDN", u.Hostname()+"."+r.M.Domain, "HostName", u.Hostname(), "IPv4Addresses", list{object{"Address", u.Addr.String(), "AddressOrigin", "Static", "Gateway", world.SwitchAddr(r.M, 0).String(), "SubnetMask", "255.255.255.0"}}, "InterfaceEnabled", true, "LinkStatus", "LinkUp", "MACAddress", u.MAC, "NameServers", list{world.Peers(r.M)[7].IP.String()}, "PermanentMACAddress", u.MAC, "SpeedMbps", 1000, "Status", ok("Enabled"), "VLAN", object{"VLANEnable", false, "VLANId", 0})
 		}
 	case "NetworkProtocol":
 		on := func(name string, port int, is bool) object {

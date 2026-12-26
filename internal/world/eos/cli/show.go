@@ -45,7 +45,10 @@ func (c *CLI) statuses(_ []string, _ time.Time) Result {
 	for _, p := range c.ports() {
 		state, link, vlan, kind := "notconnect", "notconnect", "1", p.Kind
 		if p.Up {
-			state, link, vlan, kind = "connected", "connected", "100", p.Kind
+			state, link = "connected", "connected"
+		}
+		if p.Peer != "" {
+			vlan = "100"
 		}
 		if strings.HasPrefix(p.Desc, "MLAG") {
 			vlan = "in Po1"
@@ -93,22 +96,23 @@ func (c *CLI) servers() netip.Addr {
 type neighbour struct {
 	at        netip.Addr
 	mac, port string
+	since     time.Time // when it was last seen to come there
 }
 
 // arps are who is on the network of the servers.
 func (c *CLI) arps() []neighbour {
 	m, ports := c.D.Machine, c.ports()
-	to := func(name string) string {
+	l := []neighbour{{m.WinIP, m.WinMAC, "Port-Channel1", m.Boot}} // by way of the other switch
+	for _, h := range world.Hosts(m) {
+		x := neighbour{h.IP, h.MAC, "Port-Channel1", m.Boot}
 		for _, p := range ports {
-			if p.Peer == name && p.Up {
-				return p.Name
+			if p.Peer == h.Name {
+				if x.since = p.Since; p.Up {
+					x.port = p.Name
+				}
 			}
 		}
-		return "Port-Channel1" // by way of the other switch
-	}
-	l := []neighbour{{m.PrivateIP, m.MAC, to(m.Hostname)}, {m.WinIP, m.WinMAC, "Port-Channel1"}}
-	for _, p := range world.Peers(m) {
-		l = append(l, neighbour{p.IP, p.MAC, to(p.Name)})
+		l = append(l, x)
 	}
 	slices.SortFunc(l, func(a, b neighbour) int { return a.at.Compare(b.at) })
 	return l
@@ -133,7 +137,7 @@ func (c *CLI) macs(_ []string, now time.Time) Result {
 	n := c.arps()
 	slices.SortFunc(n, func(a, b neighbour) int { return cmp.Compare(a.mac, b.mac) })
 	for _, x := range n {
-		at := c.up().Add(time.Duration(c.D.Machine.Seed.Int("eos/move/"+x.mac, 90)) * time.Second)
+		at := x.since.Add(time.Duration(c.D.Machine.Seed.Int("eos/move/"+x.mac, 90)) * time.Second)
 		d := now.Sub(at)
 		port := strings.Replace(brief(x.port), "Port-Channel", "Po", 1)
 		fmt.Fprintf(&b, " %3d    %s    DYNAMIC     %-10s 1       %d days, %d:%02d:%02d ago\n", 100, dotted(x.mac), port, int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60)
@@ -146,7 +150,11 @@ func (c *CLI) macs(_ []string, now time.Time) Result {
 func (c *CLI) lldp(_ []string, now time.Time) Result {
 	var b strings.Builder
 	l, domain := web.A{}, c.D.Machine.Domain
+	last, again := c.up(), 0
 	for _, p := range c.ports() {
+		if again += p.Again; p.Peer != "" && p.Since.After(last) {
+			last = p.Since
+		}
 		if p.Peer == "" || !p.Up {
 			continue
 		}
@@ -154,10 +162,10 @@ func (c *CLI) lldp(_ []string, now time.Time) Result {
 		fmt.Fprintf(&b, "%-13s %-31s %-22s %d\n", brief(p.Name), name, p.PeerPort, 120)
 		l = append(l, web.O{"port", p.Name, "neighborDevice", name, "neighborPort", p.PeerPort, "ttl", 120})
 	}
-	d := now.Sub(c.up())
-	head := fmt.Sprintf("Last table change time   : %d days, %d:%02d:%02d ago\nNumber of table inserts  : %d\nNumber of table deletes  : 0\nNumber of table drops    : 0\nNumber of table age-outs : 0\n\n%-13s %-31s %-22s %s\n%s %s %s ---\n", int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60, len(l),
+	d := now.Sub(last)
+	head := fmt.Sprintf("Last table change time   : %d days, %d:%02d:%02d ago\nNumber of table inserts  : %d\nNumber of table deletes  : 0\nNumber of table drops    : 0\nNumber of table age-outs : %d\n\n%-13s %-31s %-22s %s\n%s %s %s ---\n", int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60, len(l)+again, again,
 		"Port", "Neighbor Device ID", "Neighbor Port ID", "TTL", strings.Repeat("-", 13), strings.Repeat("-", 31), strings.Repeat("-", 22))
-	return Result{Text: head + b.String() + "\n", JSON: web.O{"tablesLastChangeTime", float64(c.up().Unix()), "tablesAgeOuts", 0, "tablesInserts", len(l), "lldpNeighbors", l, "tablesDeletes", 0, "tablesDrops", 0}}
+	return Result{Text: head + b.String() + "\n", JSON: web.O{"tablesLastChangeTime", float64(last.Unix()), "tablesAgeOuts", again, "tablesInserts", len(l) + again, "lldpNeighbors", l, "tablesDeletes", 0, "tablesDrops", 0}}
 }
 
 func (c *CLI) vlans(time.Time) string {
@@ -172,7 +180,7 @@ func (c *CLI) vlans(time.Time) string {
 
 func (c *CLI) routes(time.Time) string {
 	n := netip.PrefixFrom(c.D.Machine.PrivateIP, 24).Masked()
-	return "\nVRF: default\nCodes: C - connected, S - static, K - kernel,\n       O - OSPF, IA - OSPF inter area, E1 - OSPF external type 1,\n       B - Other BGP Routes, B I - iBGP, B E - eBGP\n\nGateway of last resort:\n B E      0.0.0.0/0 [200/0]\n           via 169.254.0.1, " + brief(c.ports()[len(c.ports())-3].Name) + "\n           via 169.254.0.3, " + brief(c.ports()[len(c.ports())-2].Name) + "\n\n C        " + n.String() + "\n           directly connected, Vlan100\n\n"
+	return "\nVRF: default\nCodes: C - connected, S - static, K - kernel,\n       O - OSPF, IA - OSPF inter area, E1 - OSPF external type 1,\n       B - Other BGP Routes, B I - iBGP, B E - eBGP\n\nGateway of last resort:\n B E      0.0.0.0/0 [200/0]\n           via 169.254.0.1, " + brief(c.ports()[len(c.ports())-3].Name) + "\n           via 169.254.0.3, " + brief(c.ports()[len(c.ports())-2].Name) + "\n\n C        " + n.String() + "\n           directly connected, Vlan100\n C        " + netip.PrefixFrom(c.Addr, 24).Masked().String() + "\n           directly connected, Management1\n\n"
 }
 
 // interfaces is everything about them, or about one.
@@ -210,9 +218,9 @@ func (c *CLI) interfaces(args []string, now time.Time) Result {
 		if p.Addr.IsValid() {
 			fmt.Fprintf(&b, "  Internet address is %s/24\n  Broadcast address is 255.255.255.255\n", p.Addr)
 		}
-		up := now.Sub(c.up().Add(41 * time.Second))
+		up := now.Sub(p.Since)
 		since := fmt.Sprintf("%d days, %d hours, %d minutes, %d seconds", int(up.Hours())/24, int(up.Hours())%24, int(up.Minutes())%60, int(up.Seconds())%60)
-		fmt.Fprintf(&b, "  Ethernet MTU %d bytes, BW %d kbit\n  Full-duplex, %dGb/s, auto negotiation: %s, uni-link: n/a\n  %s %s\n  Loopback Mode : None\n  %d link status changes since last clear\n  Last clearing of \"show interface\" counters never\n", mtu, gig*1000000, gig, map[bool]string{true: "on", false: "off"}[gig == 1], map[bool]string{true: "Up", false: "Down"}[p.Up], since, map[bool]int{true: 2, false: 0}[p.Peer != ""])
+		fmt.Fprintf(&b, "  Ethernet MTU %d bytes, BW %d kbit\n  Full-duplex, %dGb/s, auto negotiation: %s, uni-link: n/a\n  %s %s\n  Loopback Mode : None\n  %d link status changes since last clear\n  Last clearing of \"show interface\" counters never\n", mtu, gig*1000000, gig, map[bool]string{true: "on", false: "off"}[gig == 1], map[bool]string{true: "Up", false: "Down"}[p.Up], since, map[bool]int{true: 2 + 2*p.Again, false: 0}[p.Peer != ""])
 		// What has gone through it grows at a rate of its own.
 		count := web.O{}
 		for _, way := range []string{"in", "out"} {
@@ -290,6 +298,12 @@ func (c *CLI) logging(now time.Time) string {
 		}
 	}
 	line(at.Add(3*time.Second), "Mlag", "%MLAG-4-INTF_ACTIVE_FULL: MLAG 1 is up")
+	again := slices.DeleteFunc(c.ports(), func(p port) bool { return p.Again == 0 })
+	slices.SortFunc(again, func(a, b port) int { return a.Since.Compare(b.Since) })
+	for _, p := range again {
+		line(p.Since.Add(-4*time.Minute), "Ebra", "%LINEPROTO-5-UPDOWN: Line protocol on Interface "+p.Name+", changed state to down")
+		line(p.Since, "Ebra", "%LINEPROTO-5-UPDOWN: Line protocol on Interface "+p.Name+", changed state to up")
+	}
 	line(now.Add(-20*time.Second), "Aaa", "%AAA-5-LOGIN: user "+c.User+" logged in [from: "+m.PrivateIP.String()+"] [service: sshd]")
 	return out
 }
