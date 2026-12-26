@@ -63,7 +63,7 @@ var rules = []rule{
 	says("made files executable", `\bchmod (?:-\S+ )?(?:\+x|[0-7]*[1357][0-7]*|a\+x|u\+x)`),
 	says("started a program in the background", `\bnohup\b|\bsetsid\b|\bdisown\b|>\s*/dev/null 2>&1 &|\bscreen -\S*d`),
 	says(mines, `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
-	says("opened a shell to a server of theirs", `/dev/tcp/([A-Za-z0-9.-]{3,120})|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
+	says("opened a shell to a server of theirs", `sh(?: -\w+)* ?\d*[<>&]+ ?/dev/tcp/([A-Za-z0-9.-]{3,120})|/dev/tcp/[^\n]{3,200}(?:\b(?:ba|da|z)?sh\b[^\n;|]{0,12}|\bdo \$\w+ ?)\d?[<>]&|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
 	says("looked for others to attack", `\b(?:masscan|zmap|nmap|zgrab2?|hydra|medusa|pnscan)\b`),
 	says("tried other machines over SSH", `\b(?:ssh|scp|sshpass) [^\n;|]{0,120}@`),
 	says("tried to get out of a container", `\bnsenter\b|docker(?:\.sock| run [^\n]{0,200}(?:-v /:|--privileged|--pid=host))|/proc/1/root|release_agent|\bchroot /(?:mnt|host)`),
