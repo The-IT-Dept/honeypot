@@ -44,12 +44,17 @@ Instead of `0.0.0.0` you can listen on the public address alone: `addr: "203.0.1
 
 ## 3. Install
 
-Take the archive for your machine from the [releases](https://github.com/The-IT-Dept/honeypot/releases), check it, and put the files in place:
+There is no release yet, so build the program. Do that on your own computer, which needs [Go](https://go.dev/dl/) 1.21 or later and may run macOS, and copy it to the server with its unit:
 
 ```sh
-sha256sum -c --ignore-missing checksums.txt
-gh attestation verify honeypot_*_linux_amd64.tar.gz -R The-IT-Dept/honeypot   # needs the gh program
-tar xzf honeypot_*_linux_amd64.tar.gz && cd honeypot_*_linux_amd64
+git clone https://github.com/The-IT-Dept/honeypot && cd honeypot
+GOOS=linux GOARCH=amd64 make build                                    # arm64 for an ARM server
+scp -P 50022 bin/honeypot deploy/honeypot.service you@server:
+```
+
+When there are [releases](https://github.com/The-IT-Dept/honeypot/releases), their archives have the same two files, and [SECURITY.md](../SECURITY.md#checking-a-release) says how to check one. On the server, put them in place:
+
+```sh
 sudo install -m 0755 honeypot /usr/local/bin/honeypot
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin honeypot
 sudo mkdir -p /etc/honeypot
@@ -93,8 +98,8 @@ listeners:
 
 | `profile` | What it is |
 | --- | --- |
-| `gpu-node` | One server of a cluster, 6 to 13 ports: SSH, a web site, vLLM or Ollama, Ray, Jupyter, the exporter for the GPUs, Docker, the kubelet, SNMP, and the management controller with its web page and IPMI. The most believable |
-| `gpu-node-wide` | The same machine as the first or only one of its cluster, 17 to 30 ports: the control plane, etcd, a registry, object storage, Consul, Vault, a model gateway, databases, monitoring, and on one in four the Ethereum node of somebody who works there. Careless, but there are such machines |
+| `gpu-node` | One server of a cluster, 4 to 12 ports, mostly 7 to 11: SSH, a web site, vLLM or Ollama, Ray, Jupyter, the exporter for the GPUs, Docker, the kubelet, SNMP, and the management controller with its web page and IPMI. The most believable |
+| `gpu-node-wide` | The same machine as the only one of its cluster, some 18 to 26 ports: the control plane, etcd, a registry, object storage, Consul, Vault, a model gateway, databases, monitoring, and on one in four the Ethereum node of somebody who works there. Careless, but there are such machines |
 | `everything` | Every service, for collectors |
 
 What belongs together, if you make a list yourself:
@@ -107,9 +112,9 @@ What belongs together, if you make a list yourself:
 - A node of a coin is what somebody runs on the side where there is disk to spare: take one of `geth`, `bitcoind`, `solana` and `monero-wallet-rpc`. `xmrig` is on a machine that others were on before.
 - `socks5`, `http-proxy` and `tftp` are what intruders install, or what a router has. One of them on a server is believable, all three are not. `x11` is a workstation's, or a server's that draws on its cards.
 
-A longer list collects more and is easier to recognise. Every open port is one more thing to compare with the source of this program, and a set of ports that is the same on every honeypot is found with one scan, or one search in the indexes that scan for everybody. All 14 of `gpu-server` are such a set, and so is what the compose file publishes by itself.
+A longer list collects more and is easier to recognise. Every open port is one more thing to compare with the source of this program, and a set of ports that is the same on every honeypot is found with one scan, or one search in the indexes that scan for everybody. All 13 of `gpu-server` are such a set, and so is what the compose file publishes by itself.
 
-The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `hardware`, `industrial`, `coins` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
+The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `hardware`, `industrial`, `coins` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has 114 listeners, answers as every product there is, and looks like nothing on earth to a careful person.
 
 `ignore` in the configuration takes addresses and networks of your own, such as a monitoring service: they are served like anybody else, and nothing is recorded.
 
@@ -135,7 +140,7 @@ At most 64 programs are open at once, four of one source, each for twelve hours.
 
 ### Names
 
-The host names, domains, people, projects and page titles come from the seed. `honeypot init` writes the ones it picked into the file as comments; set `hostname`, `domain`, `windows_hostname`, `windows_domain`, `organisation` or `site` to choose your own. Changing them later turns the machine into another one for whoever has been there before.
+The host names, domains, people, projects and page titles come from the seed, those of [the other machines](cluster.md) too. `honeypot init` writes the ones it picked into the file as comments; set `hostname`, `domain`, `windows_hostname`, `windows_domain`, `organisation` or `site` to choose your own. Changing them later turns the machine into another one for whoever has been there before.
 
 `bait: seeded` lets each web port pose as a few products that go together. `bait: all` answers as every product there is, and gives the machine a cloud's metadata service as well, which a server in a rack does not have.
 
@@ -236,7 +241,15 @@ IPAddressAllow=10.0.0.2
 
 ## Docker
 
-Steps 1, 2 and the [firewall](#4-the-firewall) are the same. The image holds an example configuration, with no `public_ip` and no dashboard, so write your own first:
+Steps 1, 2 and the [firewall](#4-the-firewall) are the same. Until there is a release there is no image to pull either. Build it under the name that it will have, with Docker's `buildx`, which Ubuntu has as `docker-buildx`, in a clone of the repository:
+
+```sh
+docker build -t ghcr.io/the-it-dept/honeypot:latest .
+```
+
+It takes a minute or two. For a small server build it elsewhere, with `--platform linux/amd64` if that is another kind of processor, and bring it over: `docker save ghcr.io/the-it-dept/honeypot:latest | ssh -p 50022 you@server sudo docker load`.
+
+The image holds an example configuration, with no `public_ip` and no dashboard, so write your own first:
 
 ```sh
 docker run --rm ghcr.io/the-it-dept/honeypot:latest init - > honeypot.yaml     # -profile as above
@@ -371,7 +384,7 @@ A file that you put back alone belongs to root, and the honeypot does not start 
 
 ## Upgrading
 
-Get the new archive and check it as in [step 3](#3-install). In its directory:
+Get the new program and its unit as in [step 3](#3-install): `git pull`, and build again. Where they are on the server:
 
 ```sh
 sudo cp /usr/local/bin/honeypot /usr/local/bin/honeypot.old

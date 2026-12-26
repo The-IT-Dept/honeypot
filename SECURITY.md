@@ -23,11 +23,11 @@ You will have an answer within a week. A fix for an escape or a relay is release
 
 ## Versions
 
-Only the latest release gets fixes.
+Fixes go to `main`. There is no release yet; once there are some, only the latest gets fixes.
 
 ## Checking a release
 
-Images are signed by the release workflow with cosign, and archives and images have build provenance on GitHub.
+From the first release on, images are signed by the release workflow with cosign, and archives and images have build provenance on GitHub.
 
 ```sh
 V=0.1.0   # the release to check
