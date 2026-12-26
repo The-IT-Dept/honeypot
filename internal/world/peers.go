@@ -302,7 +302,8 @@ func serverNICs(m *identity.Machine) []NIC {
 	oui := m.MAC[:8]
 	l := []NIC{{Name: Uplink(m), Alt: "enp4s0f0", MAC: m.MAC, Driver: "tg3", PCI: "04:00.0", MTU: 1500, Speed: 1000, Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 91240, Tx: 204118},
 		{Name: "eno12399np0", Alt: "enp49s0f0np0", MAC: m.Own().MAC("mac/board", oui), Driver: "bnxt_en", PCI: "31:00.0", MTU: 1500},
-		{Name: "eno12409np1", Alt: "enp49s0f1np1", MAC: m.Own().MAC("mac/stor", oui), Driver: "bnxt_en", PCI: "31:00.1", MTU: 9000, Speed: 25000, Addr: st, Up: true, Rx: 61e3 * busy, Tx: 204e3 * busy}}
+		{Name: "eno12409np1", Alt: "enp49s0f1np1", MAC: m.Own().MAC("mac/stor", oui), Driver: "bnxt_en", PCI: "31:00.1", MTU: 9000, Speed: 25000, Addr: st, Up: true, Rx: 61e3 * busy, Tx: 204e3 * busy},
+		{Name: "eno8403", Alt: "enp4s0f1", MAC: m.Own().MAC("mac/board2", oui), Driver: "tg3", PCI: "04:00.1", MTU: 1500}}
 	if Clustered(m) {
 		l = append(l, overlayNICs(m)...)
 	}
@@ -380,7 +381,8 @@ func serverDmesg(m *identity.Machine) (out []KernelLine) {
 		add(0.9, "XFS (md1): Mounting V5 Filesystem %s", FSUUID(m, "raid"))
 		add(0.6, "XFS (md1): Ending clean mount")
 	}
-	add(1.2, "%s 0000:%s %s: NIC Link is Up, 25000 Mbps (NRZ) full duplex, Flow control: none", n[0].Driver, n[0].PCI, n[0].Name)
+	add(1.2, "%s 0000:%s %s: Link is up at %d Mbps, full duplex", n[0].Driver, n[0].PCI, n[0].Name, n[0].Speed)
+	add(0.0001, "%s 0000:%s %s: Flow control is off for TX and off for RX", n[0].Driver, n[0].PCI, n[0].Name)
 	add(0.3, "%s 0000:%s %s: NIC Link is Up, 25000 Mbps (NRZ) full duplex, Flow control: none", n[2].Driver, n[2].PCI, n[2].Name)
 	if m.Role == "storage" {
 		add(3.1, "NFSD: Using nfsdcld client tracking operations.")

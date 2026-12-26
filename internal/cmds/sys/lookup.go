@@ -415,7 +415,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}}) // attackers use lookups to signal
-	if tool != "dig" && !small && box.Of(p.Deps) == nil && !absolute && !strings.ContainsAny(name, ".:") { // with the search list first
+	if tool != "dig" && !small && box.Of(p.Deps) == nil && !absolute && !strings.ContainsAny(name, ".:") {                             // with the search list first
 		if full := name + "." + m.Domain; slices.ContainsFunc(world.Hosts(m.Front()), func(h world.Host) bool { return h.Name == name }) {
 			name, ask = full, full
 		}

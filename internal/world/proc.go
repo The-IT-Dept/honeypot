@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -214,7 +215,7 @@ func (b *builder) proc(now time.Time) {
 	text("mdstat", MDStat(m))
 	text("devices", "Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n 29 fb\n136 pts\n195 nvidia\n195 nvidiactl\n231 infiniband_verbs\n241 nvme-generic\n242 nvme\n504 nvidia-uvm\n505 nvidia-nvswitch\n506 nvidia-nvlink\n507 nvidia-caps\n\nBlock devices:\n  7 loop\n  9 md\n253 device-mapper\n259 blkext\n")
 	text("partitions", b.partitions())
-	gen("modules", func(time.Time) []byte { return []byte(ProcModules(Modules())) })
+	gen("modules", func(time.Time) []byte { return []byte(ProcModules(Modules(m))) })
 	gen("interrupts", func(now time.Time) []byte { return interrupts(m, now) })
 	for _, k := range []string{"kallsyms", "kcore", "kmsg", "sysrq-trigger"} {
 		t.File("/proc/"+k, 0o400, boot, "")
@@ -447,6 +448,9 @@ func (b *builder) partitions() string {
 	return o.String()
 }
 
+// NoIPoIB keeps the kernel from making network interfaces for the InfiniBand ports.
+const NoIPoIB = "/etc/modprobe.d/rdma-only.conf"
+
 // Module is a loaded kernel module.
 type Module struct {
 	Name string
@@ -455,18 +459,42 @@ type Module struct {
 	Uses int
 }
 
-// Modules lists the loaded kernel modules, newest first.
-func Modules() []Module {
-	return []Module{{"xt_conntrack", 12288, "", 2}, {"nft_chain_nat", 12288, "", 4}, {"xt_MASQUERADE", 16384, "", 2}, {"nf_nat", 61440, "nft_chain_nat,xt_MASQUERADE", 2}, {"nf_conntrack", 200704, "xt_conntrack,nf_nat,xt_MASQUERADE", 3}, {"nf_defrag_ipv6", 24576, "nf_conntrack", 1}, {"nf_defrag_ipv4", 12288, "nf_conntrack", 1},
-		{"xt_addrtype", 12288, "", 2}, {"nft_compat", 20480, "", 6}, {"nf_tables", 376832, "nft_compat,nft_chain_nat", 126}, {"nfnetlink", 20480, "nft_compat,nf_tables", 3}, {"bridge", 421888, "", 0}, {"stp", 12288, "bridge", 1}, {"llc", 16384, "bridge,stp", 2}, {"overlay", 212992, "", 2},
-		{"nvidia_uvm", 4214784, "", 34}, {"nvidia_drm", 139264, "", 0}, {"nvidia_modeset", 1748992, "nvidia_drm", 1}, {"nvidia_peermem", 16384, "", 0}, {"nvidia", 14458880, "nvidia_uvm,nvidia_modeset,nvidia_peermem,nvidia_drm", 1204},
-		{"rpcsec_gss_krb5", 36864, "", 0}, {"nfsv4", 1118208, "", 1}, {"nfs", 577536, "nfsv4", 2}, {"lockd", 143360, "nfs", 1}, {"grace", 12288, "lockd", 1}, {"netfs", 61440, "nfs", 1}, {"sunrpc", 802816, "nfsv4,rpcsec_gss_krb5,lockd,nfs", 18},
-		{"rdma_ucm", 32768, "", 0}, {"rdma_cm", 147456, "rdma_ucm", 1}, {"iw_cm", 61440, "rdma_cm", 1}, {"ib_umad", 45056, "", 16}, {"ib_cm", 155648, "rdma_cm", 1}, {"mlx5_ib", 507904, "", 0}, {"ib_uverbs", 200704, "nvidia_peermem,rdma_ucm,mlx5_ib", 3}, {"ib_core", 516096, "rdma_cm,nvidia_peermem,iw_cm,ib_umad,rdma_ucm,ib_uverbs,mlx5_ib,ib_cm", 8},
-		{"mlx5_core", 2904064, "mlx5_ib", 1}, {"mlxfw", 36864, "mlx5_core", 1}, {"psample", 20480, "mlx5_core", 1}, {"tls", 155648, "mlx5_core", 1}, {"pci_hyperv_intf", 12288, "mlx5_core", 1}, {"msr", 12288, "", 0}, {"intel_rapl_msr", 20480, "", 0}, {"intel_rapl_common", 40960, "intel_rapl_msr", 1}, {"intel_uncore_frequency", 12288, "", 0},
-		{"i10nm_edac", 40960, "", 0}, {"nfit", 81920, "i10nm_edac", 1}, {"x86_pkg_temp_thermal", 20480, "", 0}, {"intel_powerclamp", 24576, "", 0}, {"coretemp", 24576, "", 0}, {"kvm_intel", 487424, "", 0}, {"kvm", 1409024, "kvm_intel", 1}, {"irqbypass", 12288, "kvm", 1}, {"ipmi_ssif", 45056, "", 0}, {"binfmt_misc", 24576, "", 1},
-		{"idxd", 212992, "", 0}, {"idxd_bus", 20480, "idxd", 1}, {"acpi_ipmi", 20480, "", 1}, {"ipmi_si", 86016, "", 2}, {"ipmi_devintf", 16384, "", 2}, {"ipmi_msghandler", 81920, "ipmi_devintf,ipmi_si,acpi_ipmi,ipmi_ssif", 4}, {"efi_pstore", 12288, "", 0}, {"ip_tables", 32768, "", 0}, {"x_tables", 65536, "xt_conntrack,nft_compat,xt_addrtype,ip_tables,xt_MASQUERADE", 5},
-		{"autofs4", 57344, "", 2}, {"raid10", 73728, "", 0}, {"raid456", 192512, "", 0}, {"raid1", 57344, "", 1}, {"raid0", 24576, "", 1}, {"ast", 77824, "", 0}, {"crct10dif_pclmul", 12288, "", 1}, {"polyval_clmulni", 12288, "", 0}, {"ghash_clmulni_intel", 16384, "", 0}, {"sha256_ssse3", 32768, "", 0}, {"nvme", 61440, "", 11}, {"nvme_core", 217088, "nvme", 12}, {"i2c_i801", 36864, "", 0}, {"aesni_intel", 356352, "", 0}, {"crypto_simd", 16384, "aesni_intel", 1}, {"cryptd", 24576, "crypto_simd,ghash_clmulni_intel", 2}}
+// Modules lists the loaded kernel modules of a machine, newest first.
+func Modules(m *identity.Machine) (l []Module) {
+	if Clustered(m) { // the overlay network of its pods
+		l = append(l, Module{"vxlan", 155648, "", 0}, Module{"ip6_udp_tunnel", 16384, "vxlan", 1}, Module{"udp_tunnel", 32768, "vxlan", 1}, Module{"veth", 45056, "", 0}, Module{"br_netfilter", 32768, "", 0})
+	}
+	l = append(l, allModules...)
+	if !m.Serves() {
+		return l
+	}
+	// The servers have neither GPUs nor InfiniBand, but other cards.
+	alien := regexp.MustCompile(`^(nvidia.*|rdma_.*|iw_cm|ib_.*|mlx.*|psample|tls|pci_hyperv_intf|ast|idxd.*)$`)
+	l = slices.DeleteFunc(l, func(x Module) bool { return alien.MatchString(x.Name) })
+	l = append(l, Module{"mgag200", 77824, "", 0}, Module{"i2c_algo_bit", 16384, "mgag200", 1}, Module{"tg3", 200704, "", 0}, Module{"bnxt_en", 442368, "", 0})
+	if m.Role == "storage" {
+		l = append([]Module{{"nfsd", 884736, "", 17}, {"auth_rpcgss", 184320, "nfsd,rpcsec_gss_krb5", 2}, {"nfs_acl", 12288, "nfsd", 1}}, l...)
+		for i := range l {
+			switch x := &l[i]; x.Name {
+			case "lockd", "grace":
+				x.By, x.Uses = "nfsd,"+x.By, x.Uses+1
+			case "sunrpc":
+				x.By, x.Uses = "nfsd,auth_rpcgss,nfs_acl,"+x.By, x.Uses+4
+			}
+		}
+	}
+	return l
 }
+
+var allModules = []Module{{"xt_conntrack", 12288, "", 2}, {"nft_chain_nat", 12288, "", 4}, {"xt_MASQUERADE", 16384, "", 2}, {"nf_nat", 61440, "nft_chain_nat,xt_MASQUERADE", 2}, {"nf_conntrack", 200704, "xt_conntrack,nf_nat,xt_MASQUERADE", 3}, {"nf_defrag_ipv6", 24576, "nf_conntrack", 1}, {"nf_defrag_ipv4", 12288, "nf_conntrack", 1},
+	{"xt_addrtype", 12288, "", 2}, {"nft_compat", 20480, "", 6}, {"nf_tables", 376832, "nft_compat,nft_chain_nat", 126}, {"nfnetlink", 20480, "nft_compat,nf_tables", 3}, {"bridge", 421888, "", 0}, {"stp", 12288, "bridge", 1}, {"llc", 16384, "bridge,stp", 2}, {"overlay", 212992, "", 2},
+	{"nvidia_uvm", 4214784, "", 34}, {"nvidia_drm", 139264, "", 0}, {"nvidia_modeset", 1748992, "nvidia_drm", 1}, {"nvidia_peermem", 16384, "", 0}, {"nvidia", 14458880, "nvidia_uvm,nvidia_modeset,nvidia_peermem,nvidia_drm", 1204},
+	{"rpcsec_gss_krb5", 36864, "", 0}, {"nfsv4", 1118208, "", 1}, {"nfs", 577536, "nfsv4", 2}, {"lockd", 143360, "nfs", 1}, {"grace", 12288, "lockd", 1}, {"netfs", 61440, "nfs", 1}, {"sunrpc", 802816, "nfsv4,rpcsec_gss_krb5,lockd,nfs", 18},
+	{"rdma_ucm", 32768, "", 0}, {"rdma_cm", 147456, "rdma_ucm", 1}, {"iw_cm", 61440, "rdma_cm", 1}, {"ib_umad", 45056, "", 16}, {"ib_cm", 155648, "rdma_cm", 1}, {"mlx5_ib", 507904, "", 0}, {"ib_uverbs", 200704, "nvidia_peermem,rdma_ucm,mlx5_ib", 3}, {"ib_core", 516096, "rdma_cm,nvidia_peermem,iw_cm,ib_umad,rdma_ucm,ib_uverbs,mlx5_ib,ib_cm", 8},
+	{"mlx5_core", 2904064, "mlx5_ib", 1}, {"mlxfw", 36864, "mlx5_core", 1}, {"psample", 20480, "mlx5_core", 1}, {"tls", 155648, "mlx5_core", 1}, {"pci_hyperv_intf", 12288, "mlx5_core", 1}, {"msr", 12288, "", 0}, {"intel_rapl_msr", 20480, "", 0}, {"intel_rapl_common", 40960, "intel_rapl_msr", 1}, {"intel_uncore_frequency", 12288, "", 0},
+	{"i10nm_edac", 40960, "", 0}, {"nfit", 81920, "i10nm_edac", 1}, {"x86_pkg_temp_thermal", 20480, "", 0}, {"intel_powerclamp", 24576, "", 0}, {"coretemp", 24576, "", 0}, {"kvm_intel", 487424, "", 0}, {"kvm", 1409024, "kvm_intel", 1}, {"irqbypass", 12288, "kvm", 1}, {"ipmi_ssif", 45056, "", 0}, {"binfmt_misc", 24576, "", 1},
+	{"idxd", 212992, "", 0}, {"idxd_bus", 20480, "idxd", 1}, {"acpi_ipmi", 20480, "", 1}, {"ipmi_si", 86016, "", 2}, {"ipmi_devintf", 16384, "", 2}, {"ipmi_msghandler", 81920, "ipmi_devintf,ipmi_si,acpi_ipmi,ipmi_ssif", 4}, {"efi_pstore", 12288, "", 0}, {"ip_tables", 32768, "", 0}, {"x_tables", 65536, "xt_conntrack,nft_compat,xt_addrtype,ip_tables,xt_MASQUERADE", 5},
+	{"autofs4", 57344, "", 2}, {"raid10", 73728, "", 0}, {"raid456", 192512, "", 0}, {"raid1", 57344, "", 1}, {"raid0", 24576, "", 1}, {"ast", 77824, "", 0}, {"crct10dif_pclmul", 12288, "", 1}, {"polyval_clmulni", 12288, "", 0}, {"ghash_clmulni_intel", 16384, "", 0}, {"sha256_ssse3", 32768, "", 0}, {"nvme", 61440, "", 11}, {"nvme_core", 217088, "nvme", 12}, {"i2c_i801", 36864, "", 0}, {"aesni_intel", 356352, "", 0}, {"crypto_simd", 16384, "aesni_intel", 1}, {"cryptd", 24576, "crypto_simd,ghash_clmulni_intel", 2}}
 
 // ProcModules is /proc/modules.
 func ProcModules(l []Module) string {
@@ -604,13 +632,15 @@ func (b *builder) sys() {
 			}
 		}
 	}
-	for _, x := range Modules() {
+	for _, x := range Modules(m) {
 		t.File("/sys/module/"+x.Name+"/initstate", 0o444, at, "live\n")
 		t.File("/sys/module/"+x.Name+"/refcnt", 0o444, at, strconv.Itoa(x.Uses)+"\n")
 		t.File("/sys/module/"+x.Name+"/coresize", 0o444, at, strconv.Itoa(x.Size)+"\n")
 	}
 	t.File("/sys/module/msr/parameters/allow_writes", 0o644, at, "default\n")
-	w("module/nvidia/version", m.Versions.Driver)
+	if !m.Serves() {
+		w("module/nvidia/version", m.Versions.Driver)
+	}
 	w("module/kvm_intel/parameters/nested", "Y")
 	w("module/apparmor/parameters/enabled", "Y")
 	w("firmware/efi/fw_platform_size", "64")

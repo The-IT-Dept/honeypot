@@ -104,7 +104,10 @@ func (c *CLI) arps() []neighbour {
 	m, ports := c.D.Machine, c.ports()
 	l := []neighbour{{m.WinIP, m.WinMAC, "Port-Channel1", m.Boot}} // by way of the other switch
 	for _, h := range world.Hosts(m) {
-		x := neighbour{h.IP, h.MAC, "Port-Channel1", m.Boot}
+		x := neighbour{h.IP, h.MAC, "Port-Channel1", m.Boot} // which is where those come from that are on the other switch
+		if n := world.Neighbour(m, h.IP); n != nil {
+			x.since = linked(n)
+		}
 		for _, p := range ports {
 			if p.Peer == h.Name {
 				if x.since = p.Since; p.Up {

@@ -132,7 +132,8 @@ func StorageNet(m *identity.Machine) (self netip.Prefix, server netip.Addr) {
 }
 
 // NICs lists the interfaces after lo, in index order from 2. The cluster ports have no network interfaces because IP
-// over InfiniBand is not set up; they are RDMA devices only.
+// over InfiniBand is not set up (NoIPoIB); they are RDMA devices only. With them it would be more than ten interfaces, which
+// some miners take for a sandbox.
 func NICs(m *identity.Machine) []NIC {
 	if m.Serves() {
 		return serverNICs(m)

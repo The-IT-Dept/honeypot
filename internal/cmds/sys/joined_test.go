@@ -47,6 +47,37 @@ func TestAMachineThatIsOffDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// The InfiniBand ports have no network interfaces on purpose, a server without GPUs has the driver of each card and none of
+// those that it lacks, and the inventory names what each machine is for.
+func TestEachCardHasItsDriver(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	if n := strings.Count(b.run("ibstat"), "Link layer: InfiniBand"); n == 0 {
+		t.Fatal("no InfiniBand at all")
+	}
+	// Those ports have no interfaces, and the machine says why.
+	b.lacks("ip link; ls /sys/class/net; ibdev2netdev; lsmod", "infiniband", "ibp", "ib_ipoib")
+	b.has("cat /etc/modprobe.d/*", "install ib_ipoib /bin/false")
+	b.has("sudo modprobe ib_ipoib 2>&1; lsmod | grep -c ipoib", "retcode 1", "Invalid argument", "0\n")
+	b.has("lsmod", "nvidia ", "mlx5_core ")
+	b.lacks("lsmod", "bnxt_en", "tg3")
+	inv := b.run("cat /home/" + world.Staff(m)[0] + "/inventory.csv")
+	for i, h := range world.Peers(m) {
+		want := h.IP.String() + ",gpu,"
+		if i >= world.Bastion {
+			want = h.IP.String() + "," + world.Neighbour(m, h.IP).Role + ",PowerEdge R660"
+		}
+		if !strings.Contains(inv, want) {
+			t.Errorf("the inventory lacks %s", want)
+		}
+	}
+	for _, i := range []int{world.Head, world.Storage} {
+		on := "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + world.Peers(m)[i].Name
+		b.has(on+" 'lsmod; ls /sys/module' 2>/dev/null", "tg3 ", "bnxt_en ", "mgag200 ")
+		b.lacks(on+" 'lsmod; ls /sys/module; cat /proc/modules' 2>/dev/null", "nvidia", "mlx5", "ib_", "ast ")
+	}
+}
+
 // What one of the servers without GPUs says of its hardware is the same wherever it says it, and that of a Dell.
 func TestAServerIsOneDell(t *testing.T) {
 	b := newSeat(t)

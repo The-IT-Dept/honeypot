@@ -244,12 +244,12 @@ func modules(p *shell.Proc) []world.Module {
 	load(p, "modules", &st)
 	var l []world.Module
 	for _, n := range slices.Backward(st.Added) {
-		if slices.ContainsFunc(world.Modules(), func(m world.Module) bool { return m.Name == n }) {
+		if slices.ContainsFunc(world.Modules(p.Deps.Machine), func(m world.Module) bool { return m.Name == n }) {
 			continue
 		}
 		l = append(l, world.Module{Name: n, Size: 12288 + len(n)*4096})
 	}
-	return append(l, slices.DeleteFunc(world.Modules(), func(m world.Module) bool { return slices.Contains(st.Gone, m.Name) })...)
+	return append(l, slices.DeleteFunc(world.Modules(p.Deps.Machine), func(m world.Module) bool { return slices.Contains(st.Gone, m.Name) })...)
 }
 
 func lsmod(_ context.Context, p *shell.Proc) int {
@@ -343,6 +343,9 @@ func modprobe(_ context.Context, p *shell.Proc) int {
 		return fail(p, 1, "FATAL: Module %s not found in directory /lib/modules/%s", clip(o.args[0], 200), kernel)
 	}
 	record(p, event.Event{Kind: Module, File: clip(o.args[0], 4096), Command: typed(p)})
+	if _, err := p.FS.Stat(world.NoIPoIB); err == nil && mod == "ib_ipoib" && name == "modprobe" && !o.has("n") {
+		return fail(p, 1, "ERROR: ../libkmod/libkmod-module.c:1084 command_do() Error running install command '/bin/false' for module ib_ipoib: retcode 1\nmodprobe: ERROR: could not insert 'ib_ipoib': Invalid argument")
+	}
 	if i < 0 && !o.has("n") && len(st.Added) < 64 {
 		st.Added = append(st.Added, clip(mod, 55))
 		store(p, "modules", st)

@@ -149,7 +149,11 @@ func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) 
 func inventory(m *identity.Machine) string {
 	s := "hostname,ip,role,model\n" + fmt.Sprintf("%s,%s,gpu,%s\n", m.Hostname, m.PrivateIP, m.Model)
 	for i, p := range Peers(m) {
-		s += fmt.Sprintf("%s,%s,%s,%s\n", p.Name, p.IP, pick(i < 5, "gpu", strings.TrimRight(p.Name, "0123456789")), pick(i < 5, m.Model, "-"))
+		role := "gpu"
+		if i >= Bastion {
+			role = roles[i-Bastion]
+		}
+		s += fmt.Sprintf("%s,%s,%s,%s\n", p.Name, p.IP, role, pick(i < Bastion, m.Model, serverFirmware.Product))
 	}
 	return s
 }
