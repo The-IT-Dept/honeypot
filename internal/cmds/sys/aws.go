@@ -384,6 +384,18 @@ func (c *awsCLI) ask(call accounts.Call) (out accounts.O, f *accounts.Fault, dow
 	}
 	m := c.v.M
 	call.Region, call.Keys = c.at, c.keys
+	if u := c.store(); u != nil && accounts.Alias(call.Service) == "s3" {
+		if file != "" {
+			b, size, done, err := lend(c.ctx, c.p, file)
+			if err != nil {
+				return nil, &accounts.Fault{Message: "cancelled"}, ""
+			}
+			defer done()
+			call.Body, call.Size = b, size
+		}
+		out, _, f, down = c.siteS3(u, call)
+		return out, f, down
+	}
 	if c.opts["--endpoint-url"] != "" && !accounts.Hosts(host) { // another's, which has none of these
 		return nil, &accounts.Fault{Code: "InvalidAccessKeyId", Message: "The Access Key Id you provided does not exist in our records.", Status: 403}, ""
 	}
@@ -671,7 +683,7 @@ func (c *awsCLI) getObject(call accounts.Call, file string) int {
 		return c.failed(254, "An error occurred (AccessDenied) when calling the GetObject operation: Access Denied")
 	}
 	call.Region, call.Keys = c.at, c.keys
-	o, f := c.v.Get(call)
+	o, f := c.get(call)
 	if f != nil {
 		return c.failed(254, "An error occurred (%s) when calling the GetObject operation: %s", f.Code, f.Message)
 	}

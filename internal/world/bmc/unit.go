@@ -9,10 +9,12 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -37,12 +39,14 @@ type Unit struct {
 	Make              string
 	Model, SKU        string // of the server
 	Serial, UUID, MAC string
+	Board             string // its serial number
 	Host              string // name of the server it sits in
 	Addr, Server      netip.Addr
 	Firmware, BIOS    string
 	Name, Pass        string // the login that the maker gives it
 	Default           bool   // which nobody has changed
-	Own               bool   // of this machine
+	Own               bool   // of the machine that visitors come to first
+	Near              bool   // of one that they can get to, not only its controller
 	CPUs, MemGiB      int
 	CPU               string
 	label             string // of what the seed gives it
@@ -59,59 +63,57 @@ var models = map[string]model{
 	Lenovo:     {"ThinkSystem SR650", "7X06CTO1WW", "4.20", "2.61", "USERID", "PASSW0RD", "Intel(R) Xeon(R) Silver 4210 CPU @ 2.20GHz"},
 }
 
-func at(m *identity.Machine, server netip.Addr) netip.Addr {
-	a := server.As4()
-	return netip.AddrFrom4([4]byte{10, a[1], a[2] + 1, a[3]})
-}
-
 // Own is the controller of the machine that m is.
 func Own(m *identity.Machine) Unit {
-	if m.Part == "" {
-		return first(m)
+	if m.Role == "" {
+		return of(m)
 	}
 	l := All(m)
 	return l[max(0, slices.IndexFunc(l, func(u Unit) bool { return u.Host == m.Hostname }))]
 }
 
-// first is that of the machine that visitors come to.
-func first(m *identity.Machine) Unit {
+// of is that of a machine of the site, which tells the same of itself.
+func of(m *identity.Machine) Unit {
 	fw := world.FirmwareOf(m)
-	return Unit{Make: NVIDIA, Model: fw.Product, SKU: "DGX", Serial: m.Serial, UUID: world.SystemUUID(m), MAC: m.Seed.MAC("mac/bmc", m.MAC[:8]), Host: m.Hostname, Addr: world.BMC(m), Server: m.PrivateIP,
-		Firmware: fw.BMC, BIOS: fw.BIOS, Name: "admin", Own: true, CPUs: m.CPUs, MemGiB: 2048, CPU: m.CPUModel, label: "bmc"}
+	u := Unit{Make: NVIDIA, Model: fw.Product, SKU: "DGX", Serial: m.Serial, Board: world.BoardSerial(m), UUID: world.SystemUUID(m), MAC: m.Own().MAC("mac/bmc", m.MAC[:8]), Host: m.Hostname, Addr: world.BMC(m), Server: m.PrivateIP,
+		Firmware: fw.BMC, BIOS: fw.BIOS, Name: "admin", Own: m.Role == "", Near: true, CPUs: m.CPUs, MemGiB: world.MemoryGiB(m), CPU: m.CPUModel, label: "bmc"}
+	if m.Serves() {
+		u.Make, u.SKU, u.Name = Dell, fw.Product, "root"
+	}
+	return u
 }
 
-// All are the controllers of the cluster, this machine's first.
+// older are the servers of the network next door, of which only the controllers are within reach.
+var older = []string{"backup", "files", "build", "directory"}
+
+// All are the controllers of the cluster, that of the machine that visitors come to first.
 func All(m *identity.Machine) []Unit {
-	m = world.Home(m)
-	s, own := m.Seed, first(m)
-	l := []Unit{own}
+	m = m.Front()
+	k := place{string(m.Seed), m.Hostname, m.MAC, m.Model, m.Serial, m.PrivateIP, m.Story}
+	kept.Lock()
+	defer kept.Unlock()
+	if kept.l == nil || kept.of != k {
+		kept.of, kept.l = k, all(m)
+	}
+	return slices.Clone(kept.l)
+}
+
+func all(m *identity.Machine) []Unit {
+	s, l := m.Seed, []Unit{of(m)}
+	for i, p := range world.Peers(m) {
+		u := of(world.Neighbour(m, p.IP))
+		u.label = fmt.Sprint("bmc/", i)
+		l = append(l, u)
+	}
 	makes := slices.Clone(Makes[1:])
 	s.Rand("bmc/makes").Shuffle(len(makes), func(i, j int) { makes[i], makes[j] = makes[j], makes[i] })
-	peers := world.Peers(m)
-	// The one that takes the backups is in a network of its own, of which only its controller is within reach.
-	away := m.Server(len(peers) - 5).As4()
-	away[2] += 2
-	peers = append(peers, world.Host{Name: m.Story.Host("backup"), IP: netip.AddrFrom4(away)})
-	for i, p := range peers {
-		label := fmt.Sprint("bmc/", i)
-		u := own
-		u.Own, u.Host, u.Server, u.Addr, u.label = false, p.Name, p.IP, at(m, p.IP), label
-		if i == len(peers)-1 {
-			u.Addr = at(m, m.Server(i-5))
-		}
-		u.UUID, u.MAC = s.UUID(label+"/uuid"), s.MAC(label+"/mac", m.MAC[:8])
-		if n := world.NodeOf(m, p.Name); n != nil { // a machine of the cluster, which tells the same of itself
-			fw := world.FirmwareOf(n)
-			u.UUID, u.Serial, u.Model, u.BIOS, u.CPUs, u.CPU = world.SystemUUID(n), n.Serial, fw.Product, fw.BIOS, n.CPUs, n.CPUModel
-			if u.Firmware = fw.BMC; n.Part == identity.Control {
-				u.Make, u.SKU, u.Name, u.MAC, u.MemGiB = Dell, fw.Product, "root", s.MAC(label+"/mac", "c4:cb:e1"), 256
-			}
-			l = append(l, u)
-			continue
-		}
-		u.Make, makes = makes[0], makes[1:]
-		x := models[u.Make]
-		u.Model, u.SKU, u.Firmware, u.BIOS, u.Name, u.Pass, u.CPU = x.name, x.sku, x.firmware, x.bios, x.user, x.pass, x.cpu
+	for i, job := range older {
+		label, x := "bmc/older/"+job, models[makes[i]]
+		n := l[0].Addr.As4()
+		n[3] = byte(110 + 9*i + s.Int(label+"/addr", 9)) //nolint:gosec // below 256
+		u := Unit{Make: makes[i], Model: x.name, SKU: x.sku, UUID: s.UUID(label + "/uuid"), Host: m.Story.Host(job), Addr: netip.AddrFrom4(n), Firmware: x.firmware, BIOS: x.bios, Name: x.user, Pass: x.pass, CPU: x.cpu, label: label}
+		n[2]++
+		u.Server = netip.AddrFrom4(n)
 		u.CPUs, u.MemGiB = 40, 128<<s.Int(label+"/mem", 3)
 		u.Default = s.Int(label+"/default", 5) > 1
 		up := func(what string, n int, of string) string { return world.Token(s, label+what, of, n) }
@@ -119,6 +121,8 @@ func All(m *identity.Machine) []Unit {
 		switch u.Make {
 		case Dell:
 			u.Serial, u.MAC = up("/tag", 6, letters)+"2", s.MAC(label+"/mac", "d0:94:66")
+			u.UUID = world.TagUUID(u.Serial)
+			u.Board = "CN" + s.Digits(label+"/board", 12)
 		case HPE: // whose password is on a card that hangs from the server
 			u.Serial, u.MAC = "CZJ"+s.Digits(label+"/week", 3)+up("/tag", 4, letters), s.MAC(label+"/mac", "94:18:82")
 			u.Pass, u.Default = up("/card", 8, letters), false
@@ -128,9 +132,25 @@ func All(m *identity.Machine) []Unit {
 		case Lenovo:
 			u.Serial, u.MAC = "J30"+up("/tag", 5, letters), s.MAC(label+"/mac", "7c:d3:0a")
 		}
+		if u.Board == "" {
+			u.Board = u.Serial
+		}
 		l = append(l, u)
 	}
 	return l
+}
+
+// Every line about an address asks for all of them, and what they are is the same for as long as the machine is.
+type place struct {
+	seed, hostname, mac, model, serial string
+	ip                                 netip.Addr
+	story                              *story.Story
+}
+
+var kept struct {
+	sync.Mutex
+	of place
+	l  []Unit
 }
 
 // By is the one of a make, or that of this machine. Of Dell's it is the older.
@@ -194,10 +214,13 @@ func (u Unit) Booted(m *identity.Machine) time.Time {
 // Site is the seed for what else it has.
 func (u Unit) Site(what string) string { return u.label + "/" + what }
 
-// Unlock tells the policy of the password that lies about for this machine's own.
+// Unlock tells the policy of the password that lies about. The inventory has the one for all the machines with GPUs.
 func Unlock(m *identity.Machine, a *access.Policy) {
-	u := Own(m)
-	a.Own(u.account(u.Name), world.Bait(m).IPMI)
+	for _, u := range All(m) {
+		if u.Make == NVIDIA {
+			a.Own(u.account(u.Name), world.Bait(m).IPMI)
+		}
+	}
 }
 
 // Zero reports whether this machine's lets in over IPMI whoever asks for no proof, as they all did once.

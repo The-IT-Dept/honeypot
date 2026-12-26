@@ -16,6 +16,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	resolver "github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -40,7 +41,11 @@ func texts(m *identity.Machine, now time.Time) (out []string) {
 	files := vfs.NewOverlay(tree, vfs.DefaultLimits).As(0, 0)
 	files.Now = func() time.Time { return now }
 	out = append(out, fmt.Sprintf("%+v", world.Bait(m)), m.FQDN(), m.Domain)
-	for _, h := range world.Peers(m) {
+	round := world.Peers(m)
+	if resolver.Devices != nil {
+		round = append(round, resolver.Devices(m)...)
+	}
+	for _, h := range round {
 		out = append(out, fmt.Sprintf("%+v", h))
 	}
 	for _, x := range bait.Of(m) { // those too that lie in files which are no text

@@ -96,8 +96,9 @@ func New(o Options) *Account {
 	if o.PerSource == 0 {
 		o.PerSource = o.Limit / 25
 	}
+	t := NewTurns(0, 0)
 	return &Account{o: o, from: map[netip.Prefix]int64{}, wide: map[netip.Prefix]int64{}, open: map[*Hold]struct{}{}, freed: make(chan struct{}),
-		turns: NewTurns(0, 0), grown: newLedger(o.Limit)}
+		turns: t, grown: newLedger(o.Limit, t)}
 }
 
 // Turns is how the same sources share the processor.

@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"hash/fnv"
 	"io/fs"
 	"maps"
@@ -41,6 +42,9 @@ func (t *Tree) Add(p string, n *Node) {
 	delete(t.same, p)
 	t.kids = nil
 }
+
+// Len is how many files and directories there are.
+func (t *Tree) Len() int { return len(t.nodes) }
 
 // Has reports whether something was added at p.
 func (t *Tree) Has(p string) bool { return t.nodes[path.Clean("/"+p)] != nil }
@@ -101,6 +105,16 @@ func (t *Tree) Gen(p string, mode fs.FileMode, at time.Time, f func(now time.Tim
 		n.Size = Measured
 	}
 	t.Add(p, n)
+}
+
+// Like shares the contents of files that are the same in from, which most are when both are machines of one kind. It is
+// for a tree that nobody uses yet.
+func (t *Tree) Like(from *Tree) {
+	for p, n := range t.nodes {
+		if o := from.nodes[p]; o != nil && len(n.Data) > 0 && bytes.Equal(n.Data, o.Data) {
+			n.Data = o.Data
+		}
+	}
 }
 
 // Freeze builds the directory index and numbers the inodes. Overlay calls need it done first.

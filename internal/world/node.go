@@ -12,7 +12,7 @@ var needsNode = []string{"n8n", "flowise", "mcp-inspector", "mcp-inspector-ui", 
 // nodeJS is the package on this machine: there is only one.
 func nodeJS() Package {
 	for _, s := range needsNode {
-		if serving(nil).has(s) {
+		if front(nil).has(s) {
 			return sourceNode
 		}
 	}

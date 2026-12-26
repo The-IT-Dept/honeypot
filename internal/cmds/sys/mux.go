@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -684,18 +685,11 @@ func sshpass(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	tag(p, "worm")
-	record(p, event.Event{Kind: event.Login, User: user, Password: clip(pw, 1024), Host: clip(host, 255), Data: map[string]any{"accepted": false, "tool": "sshpass"}})
-	if a, ok := lookup(p, host); ok && isDevice(box.Outside(p.Deps).Machine, a) {
-		return p.Exec(answered(ctx, pw), o.args[0], o.args[1:]...)
+	if a, ok := lookup(p, host); !near(p, host) && (!ok || !isDevice(p.Deps.Machine, a)) { // or the server there says so
+		record(p, event.Event{Kind: event.Login, User: user, Password: clip(pw, 1024), Host: clip(host, 255), Data: map[string]any{"accepted": false, "tool": "sshpass"}})
 	}
-	st := p.Exec(ctx, o.args[0], o.args[1:]...)
-	return pick(st == 255 && host != "" && locatable(p, host), 5, st)
-}
-
-// locatable reports whether host is this machine or a neighbour, which answer and turn the password down.
-func locatable(p *shell.Proc, host string) bool {
-	a, ok := lookup(p, host)
-	return ok && (locate(p, a) == here || locate(p, a) == neighbour)
+	st := p.Exec(context.WithValue(ctx, passKey{}, clip(pw, 1024)), o.args[0], o.args[1:]...)
+	return pick(st == 255 && host != "" && near(p, host), 5, st)
 }
 
 // RsyncServer is "rsync --server", the other end of a copy over SSH. The rsync service has the protocol and sets it.
@@ -740,7 +734,7 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 			if len(with) == 0 || path.Base(with[0]) != "ssh" {
 				with = []string{"ssh"}
 			}
-			p.Exec(ctx, "ssh", append(slices.Clone(with[1:]), who, "rsync", "--server")...)
+			return rsyncOver(ctx, p, o, with[1:], who)
 		}
 		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\nrsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]")
 		return 255
@@ -752,6 +746,75 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 		put(p, "sending incremental file list\n")
 	}
 	return p.Exec(ctx, "cp", append([]string{"-a", "--"}, o.args...)...)
+}
+
+// rsyncOver copies over SSH. What crosses the wire is not rsync's own protocol, which nobody here can look at.
+func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who string) int {
+	fail := func(code int) int {
+		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [%s]\nrsync error: %s (code %d) at io.c(232) [%[1]s=3.2.7]", pick(o.args[len(o.args)-1] == who, "Receiver", "sender"), pick(code == 255, "unexplained error", "error in rsync protocol data stream"), code)
+		return code
+	}
+	s, bad := getopt("p: i: o: l: F: J: A C T q x 4 6", given)
+	if bad != "" {
+		return fail(255)
+	}
+	t := &target{user: s.get("l", ""), port: s.num("p", 0, 0, 65535), keys: s.all("i"), jump: s.get("J", "")}
+	t.parse(who)
+	t.configured(p, s.all("o"), s.get("F", ""))
+	connectEvent(p, "rsync", t.host, t.port)
+	c, err := t.dial(ctx, p, s.all("o"), s.get("F", ""), 0)
+	if err != nil {
+		return fail(255)
+	}
+	defer func() { _ = c.Close() }()
+	x, err := newCopier(ctx, p, c, t, true)
+	if err != nil {
+		return fail(12)
+	}
+	defer func() { _ = x.c.Close() }()
+	to := o.args[len(o.args)-1]
+	_, there, up := remotePath(to)
+	deep := o.has("a", "r")
+	if o.has("v") {
+		put(p, pick(up, "sending", "receiving")+" incremental file list\n")
+	}
+	ok := true
+	for _, from := range o.args[:len(o.args)-1] {
+		file, dest := from, pick(up, there, to)
+		if !up {
+			_, file, _ = remotePath(from)
+		}
+		inside := strings.HasSuffix(file, "/")
+		file = cmp.Or(strings.TrimRight(file, "/"), pick(inside, "/", "."))
+		dir := false
+		if up {
+			i, err := p.FS.Stat(p.Path(file))
+			dir = err == nil && i.Mode.IsDir()
+		} else {
+			dir = x.isDir(file)
+		}
+		if dir && !inside { // it goes into the target, which is made if it is not there
+			dest, inside = path.Join(cmp.Or(dest, "."), path.Base(file)), true
+			_ = pick(up, x.c.MkdirAll, func(d string) error { return p.FS.MkdirAll(p.Path(d), 0o755) })(path.Dir(dest))
+		}
+		if o.has("v") {
+			top := path.Dir(pick(up, p.Path(file), file)) + "/"
+			if strings.HasSuffix(from, "/") {
+				top += path.Base(file) + "/"
+			}
+			x.said = func(name string) { put(p, cmp.Or(strings.TrimPrefix(name, path.Clean(top)+"/"), "./")+"\n") }
+		}
+		if o.has("n") {
+			x.said(pick(up, p.Path(file), file))
+			continue
+		}
+		ok = x.copy(file, dest, up, deep, inside) && ok
+	}
+	if o.has("v") {
+		sent := x.moved
+		say(p, "\nsent %d bytes  received %d bytes  %d.00 bytes/sec\ntotal size is %d  speedup is 1.00\n", pick(up, sent+116, 43), pick(up, 35, sent+116), (sent+151)*2/3, sent)
+	}
+	return pick(ok, 0, 23)
 }
 
 // nvidiaTool answers for the driver's small helpers.

@@ -212,7 +212,11 @@ func hostname(_ context.Context, p *shell.Proc) int {
 		}
 		put(p, "\n")
 	case o.has("i"):
-		put(p, "127.0.1.1\n")
+		a, ok := lookup(p, n)
+		if !ok {
+			return fail(p, 1, "Name or service not known")
+		}
+		put(p, a.String()+"\n")
 	case o.has("f", "A"):
 		put(p, n+"."+m.Domain+"\n")
 	case o.has("d"):

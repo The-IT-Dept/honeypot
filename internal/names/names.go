@@ -83,7 +83,7 @@ var mine = []string{"myip.opendns.com", "whoami.akamai.net", "whoami.cloudflare"
 
 // Public is the address the outside knows the machine by. It is not valid where the operator gave none: any that was
 // made up would be somebody's, or from a range that nobody has.
-func Public(m *identity.Machine) netip.Addr { return m.PublicIP }
+func Public(m *identity.Machine) netip.Addr { return m.Front().PublicIP }
 
 // Cluster answers for the names that only pods know. ok is false for all others. The package that has the pods sets it.
 var Cluster func(d svc.Deps, name string) (a Answer, err error, ok bool)
@@ -166,11 +166,12 @@ func local(m *identity.Machine, n string) (netip.Addr, bool) {
 			return h.IP, true
 		}
 	}
-	return netip.Addr{}, false
+	a, ok := world.Aliases(m)[strings.TrimSuffix(n, "."+strings.ToLower(m.Domain))]
+	return a, ok
 }
 
 func hosts(m *identity.Machine) []world.Host {
-	l := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Peers(m)...)
+	l := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Hosts(m)...)
 	if Devices != nil {
 		l = append(l, Devices(m)...)
 	}

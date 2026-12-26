@@ -124,7 +124,7 @@ func WheelsAt(m *identity.Machine) time.Time {
 
 func (b *builder) wheels() {
 	at := WheelsAt(b.m)
-	layWheels(b.t, at, WheelsOn(b.m, serving(nil).has))
+	layWheels(b.t, at, WheelsOn(b.m, serving(b.m, nil).has))
 }
 
 // ImageWheels lays out those of a container's image that names has, and says where their commands are.

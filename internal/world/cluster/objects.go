@@ -21,6 +21,7 @@ type View struct {
 	Machine *identity.Machine
 	Now     time.Time
 	Did     box.Cluster
+	Load    func(*identity.Machine) float64 // of a node, as the source left it
 }
 
 // All lists the objects of a kind in a namespace, or in all if ns is empty: the cluster's own and those that the source
@@ -73,7 +74,63 @@ func (v View) All(x Resource, ns string) (l []Obj) {
 		l = append(l, k)
 	}
 	slices.SortStableFunc(l, func(a, b Obj) int { return cmp.Compare(a.NS+"/"+a.Name, b.NS+"/"+b.Name) })
+	if len(c.Boots) > 0 {
+		for i := range l {
+			v.restarted(&l[i])
+		}
+	}
 	return l
+}
+
+// graceful is how long a node may be silent before the control plane says so.
+const graceful = 50 * time.Second
+
+// restarted tells of a node that the source restarted, and of what ran there, since then.
+func (v View) restarted(k *Obj) {
+	node := k.Name
+	if k.Res == "pods" {
+		node = web.Str(k.Obj, "spec", "nodeName")
+	} else if k.Res != "nodes" {
+		return
+	}
+	n, at := world.NodeOf(v.Machine, node), v.Did.Boots[node]
+	if n == nil || at[1] == 0 {
+		return
+	}
+	down, up := time.Unix(at[0], 0), time.Unix(at[1], 0).Add(box.ServesAfter)
+	st, _ := k.Obj.Get("status").(web.O)
+	back := !v.Now.Before(up)
+	stamp := up.UTC().Format(time.RFC3339)
+	if k.Res == "nodes" {
+		if silent := down.Add(graceful); !back && !v.Now.Before(silent) {
+			for _, c := range web.List(st, "conditions") {
+				if c, ok := c.(web.O); ok {
+					c.Set("status", "Unknown").Set("lastHeartbeatTime", down.UTC().Format(time.RFC3339)).Set("lastTransitionTime", silent.UTC().Format(time.RFC3339)).Set("reason", "NodeStatusUnknown").Set("message", "Kubelet stopped posting node status.")
+				}
+			}
+		} else if back {
+			for _, c := range web.List(st, "conditions") {
+				if c, ok := c.(web.O); ok {
+					c.Set("lastTransitionTime", stamp)
+				}
+			}
+			if in, ok := st.Get("nodeInfo").(web.O); ok {
+				in.Set("bootID", world.Sysctls(n.StartedAgain(time.Unix(at[1], 0)))["kernel.random.boot_id"])
+			}
+		}
+		return
+	}
+	if begun, _ := time.Parse(time.RFC3339, web.Str(st, "startTime")); !back || !begun.Before(down) {
+		return
+	}
+	for _, c := range web.List(st, "containerStatuses") {
+		c, ok := c.(web.O)
+		if !ok || web.At(c, "state", "running") == nil {
+			continue
+		}
+		c.Set("restartCount", web.Int(c, 0, 0, 1000, "restartCount")+1).Set("lastState", web.O{"terminated", web.O{"exitCode", 255, "reason", "Unknown", "startedAt", web.Str(c, "state", "running", "startedAt"), "finishedAt", stamp}}).
+			Set("state", web.O{"running", web.O{"startedAt", stamp}})
+	}
 }
 
 // gone reports whether the source deleted one of the cluster's own objects, its namespace, or what made it, or whether

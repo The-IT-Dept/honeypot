@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -24,14 +26,37 @@ type dmi struct {
 	kv        [][2]string
 }
 
+// slot is one for memory, and what is in it.
+type slot struct {
+	name, bank                         string
+	gib, ranks                         int // gib is 0 for an empty one
+	maker, serial, part, speed, runsAt string
+}
+
+func slots(m *identity.Machine) (l []slot) {
+	for i := range 32 {
+		x := slot{name: fmt.Sprintf("CPU%d_DIMM_%c%d", i/16, 'A'+i%16/2, i%2+1), bank: fmt.Sprintf("NODE %d", i/16), gib: 64, ranks: 2, maker: "Micron Technology", serial: strings.ToUpper(m.Own().Hex(fmt.Sprintf("dimm/%d", i), 8)),
+			part: pick(world.B300(m), "MTC40F2046S1RC64BD1", "MTC40F2046S1RC56BD1"), speed: pick(world.B300(m), "6400", "5600"), runsAt: pick(world.B300(m), "6400", "5600")}
+		if m.Serves() { // the first of the two to a channel
+			x.bank, x.name, x.gib, x.ranks = "Not Specified", fmt.Sprintf("%c%d", 'A'+i/16, i%16+1), pick(i%16 < 8, world.MemoryGiB(m)/16, 0), 1
+			x.maker, x.part, x.speed, x.runsAt = "00CE00B300CE", "M321R2GA3PB0-CWMXH", "5600", "5200"
+		}
+		l = append(l, x)
+	}
+	return l
+}
+
 func dmiTables(p *shell.Proc) []dmi {
 	m := p.Deps.Machine
+	if m.Serves() {
+		return dellTables(m)
+	}
 	fw, c := world.FirmwareOf(m), world.CPUOf(m)
 	const maker = "NVIDIA"
 	l := []dmi{
 		{0, 26, "BIOS Information", [][2]string{{"Vendor", "American Megatrends International, LLC."}, {"Version", fw.BIOS}, {"Release Date", fw.BIOSDate}, {"Address", "0xF0000"}, {"Runtime Size", "64 kB"}, {"ROM Size", "64 MB"}, {"BIOS Revision", "5.35"}}},
 		{1, 27, "System Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"UUID", world.SystemUUID(m)}, {"Wake-up Type", "Power Switch"}, {"SKU Number", "DGX"}, {"Family", "DGX"}}},
-		{2, 15, "Base Board Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", world.BoardSerial(m.Serial)}, {"Asset Tag", "Not Specified"}, {"Type", "Motherboard"}}},
+		{2, 15, "Base Board Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", world.BoardSerial(m)}, {"Asset Tag", "Not Specified"}, {"Type", "Motherboard"}}},
 		{3, 22, "Chassis Information", [][2]string{{"Manufacturer", maker}, {"Type", "Rack Mount Chassis"}, {"Lock", "Not Present"}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"Height", pick(world.B300(m), "8 U", "10 U")}}},
 	}
 	mhz := strings.TrimSuffix(c.MaxMHz, ".0000")
@@ -41,11 +66,44 @@ func dmiTables(p *shell.Proc) []dmi {
 			{"Status", "Populated, Enabled"}, {"Core Count", fmt.Sprint(c.CoresPerSocket)}, {"Core Enabled", fmt.Sprint(c.CoresPerSocket)}, {"Thread Count", fmt.Sprint(c.CoresPerSocket * 2)}}})
 	}
 	l = append(l, dmi{16, 23, "Physical Memory Array", [][2]string{{"Location", "System Board Or Motherboard"}, {"Use", "System Memory"}, {"Error Correction Type", "Multi-bit ECC"}, {"Maximum Capacity", "8 TB"}, {"Number Of Devices", "32"}}})
-	for i := range 32 {
-		l = append(l, dmi{17, 92, "Memory Device", [][2]string{{"Total Width", "80 bits"}, {"Data Width", "64 bits"}, {"Size", "64 GB"}, {"Form Factor", "DIMM"}, {"Set", "None"}, {"Locator", fmt.Sprintf("CPU%d_DIMM_%c%d", i/16, 'A'+i%16/2, i%2+1)}, {"Bank Locator", fmt.Sprintf("NODE %d", i/16)}, {"Type", "DDR5"}, {"Type Detail", "Synchronous Registered (Buffered)"},
-			{"Speed", pick(world.B300(m), "6400 MT/s", "5600 MT/s")}, {"Manufacturer", "Micron Technology"}, {"Serial Number", strings.ToUpper(m.Seed.Hex(fmt.Sprintf("dimm/%d", i), 8))}, {"Part Number", pick(world.B300(m), "MTC40F2046S1RC64BD1", "MTC40F2046S1RC56BD1")}, {"Rank", "2"}, {"Configured Memory Speed", pick(world.B300(m), "6400 MT/s", "5600 MT/s")}, {"Configured Voltage", "1.1 V"}}})
+	for _, x := range slots(m) {
+		l = append(l, x.dmi())
 	}
-	return append(l, dmi{38, 18, "IPMI Device Information", [][2]string{{"Interface Type", "KCS (Keyboard Control Style)"}, {"Specification Version", "2.0"}, {"I2C Slave Address", "0x10"}, {"Base Address", "0x0000000000000CA2 (I/O)"}}})
+	return append(l, ipmiTable)
+}
+
+var ipmiTable = dmi{38, 18, "IPMI Device Information", [][2]string{{"Interface Type", "KCS (Keyboard Control Style)"}, {"Specification Version", "2.0"}, {"I2C Slave Address", "0x10"}, {"Base Address", "0x0000000000000CA2 (I/O)"}}}
+
+// dmi is the slot as dmidecode has it.
+func (x slot) dmi() dmi {
+	where := [][2]string{{"Form Factor", "DIMM"}, {"Set", "None"}, {"Locator", x.name}, {"Bank Locator", x.bank}}
+	if x.gib == 0 {
+		return dmi{17, 92, "Memory Device", append(append([][2]string{{"Total Width", "Unknown"}, {"Data Width", "Unknown"}, {"Size", "No Module Installed"}}, where...), [2]string{"Type", "Unknown"}, [2]string{"Type Detail", "Unknown"})}
+	}
+	return dmi{17, 92, "Memory Device", append(append([][2]string{{"Total Width", "80 bits"}, {"Data Width", "64 bits"}, {"Size", fmt.Sprint(x.gib) + " GB"}}, where...), [][2]string{{"Type", "DDR5"}, {"Type Detail", "Synchronous Registered (Buffered)"},
+		{"Speed", x.speed + " MT/s"}, {"Manufacturer", x.maker}, {"Serial Number", x.serial}, {"Part Number", x.part}, {"Rank", fmt.Sprint(x.ranks)}, {"Configured Memory Speed", x.runsAt + " MT/s"}, {"Configured Voltage", "1.1 V"}}...)}
+}
+
+// dellTables are those of the servers without GPUs.
+func dellTables(m *identity.Machine) []dmi {
+	fw, c := world.FirmwareOf(m), world.CPUOf(m)
+	mhz, _ := strconv.ParseFloat(c.BogoMIPS, 64)
+	l := []dmi{
+		{0, 26, "BIOS Information", [][2]string{{"Vendor", fw.Vendor}, {"Version", fw.BIOS}, {"Release Date", fw.BIOSDate}, {"Address", "0xF0000"}, {"Runtime Size", "64 kB"}, {"ROM Size", "64 MB"}, {"BIOS Revision", fw.BIOS[:3]}}},
+		{1, 27, "System Information", [][2]string{{"Manufacturer", fw.Vendor}, {"Product Name", fw.Product}, {"Version", "Not Specified"}, {"Serial Number", m.Serial}, {"UUID", world.SystemUUID(m)}, {"Wake-up Type", "Power Switch"}, {"SKU Number", world.DellSKU}, {"Family", "PowerEdge"}}},
+		{2, 8, "Base Board Information", [][2]string{{"Manufacturer", fw.Vendor}, {"Product Name", world.BoardName(m)}, {"Version", "A01"}, {"Serial Number", "." + m.Serial + "." + world.BoardSerial(m) + "."}, {"Asset Tag", "Not Specified"}}},
+		{3, 22, "Chassis Information", [][2]string{{"Manufacturer", fw.Vendor}, {"Type", "Rack Mount Chassis"}, {"Lock", "Present"}, {"Version", "Not Specified"}, {"Serial Number", m.Serial}, {"Height", "1 U"}}},
+	}
+	for s := range 2 {
+		l = append(l, dmi{4, 50, "Processor Information", [][2]string{{"Socket Designation", fmt.Sprintf("CPU%d", s+1)}, {"Type", "Central Processor"}, {"Family", "Xeon"}, {"Manufacturer", "Intel"},
+			{"Signature", fmt.Sprintf("Type 0, Family %d, Model %d, Stepping %d", c.Family, c.Model, c.Stepping)}, {"Version", m.CPUModel}, {"Voltage", "1.6 V"}, {"External Clock", "4800 MHz"}, {"Max Speed", "4000 MHz"}, {"Current Speed", fmt.Sprintf("%.0f MHz", mhz/2)},
+			{"Status", "Populated, Enabled"}, {"Core Count", fmt.Sprint(c.CoresPerSocket)}, {"Core Enabled", fmt.Sprint(c.CoresPerSocket)}, {"Thread Count", fmt.Sprint(c.CoresPerSocket * 2)}}})
+	}
+	l = append(l, dmi{16, 23, "Physical Memory Array", [][2]string{{"Location", "System Board Or Motherboard"}, {"Use", "System Memory"}, {"Error Correction Type", "Multi-bit ECC"}, {"Maximum Capacity", "8 TB"}, {"Number Of Devices", "32"}}})
+	for _, x := range slots(m) {
+		l = append(l, x.dmi())
+	}
+	return append(l, ipmiTable)
 }
 
 func dmidecode(_ context.Context, p *shell.Proc) int {
@@ -143,9 +201,9 @@ func lshw(_ context.Context, p *shell.Proc) int {
 	}
 	type item struct{ path, dev, class, desc, id, bus, extra string }
 	fw := world.FirmwareOf(m)
-	l := []item{{"", "", "system", fw.Product + " (DGX)", "system", "", ""}, {"/0", "", "bus", fw.Product, "core", "", ""}, {"/0/0", "", "memory", "64KiB BIOS", "firmware", "", ""}, {"/0/1", "", "memory", "2TiB System Memory", "memory", "", ""}}
-	for i := range 32 {
-		l = append(l, item{fmt.Sprintf("/0/1/%x", i), "", "memory", "64GiB DIMM DDR5 Synchronous Registered (Buffered) " + pick(world.B300(m), "6400", "5600") + " MHz", fmt.Sprintf("bank:%d", i), "", ""})
+	l := []item{{"", "", "system", fw.Product + " (" + pick(m.Serves(), world.DellSKU, "DGX") + ")", "system", "", ""}, {"/0", "", "bus", world.BoardName(m), "core", "", ""}, {"/0/0", "", "memory", "64KiB BIOS", "firmware", "", ""}, {"/0/1", "", "memory", pick(m.Serves(), fmt.Sprint(world.MemoryGiB(m))+"GiB", "2TiB") + " System Memory", "memory", "", ""}}
+	for i, x := range slots(m) {
+		l = append(l, item{fmt.Sprintf("/0/1/%x", i), "", "memory", pick(x.gib == 0, "[empty]", fmt.Sprintf("%dGiB DIMM DDR5 Synchronous Registered (Buffered) %s MHz", x.gib, x.speed)), fmt.Sprintf("bank:%d", i), "", ""})
 	}
 	for i := range 2 {
 		l = append(l, item{fmt.Sprintf("/0/%d", 40+i), "", "processor", m.CPUModel, fmt.Sprintf("cpu:%d", i), fmt.Sprintf("cpu@%d", i), ""})

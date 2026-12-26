@@ -128,6 +128,7 @@ type tarrer struct {
 	have   map[string]time.Time // the times of what is in the archive, for -u
 	sink   *counter             // where members go at once, when there is too much of them to hold
 	pieces *bodyWriter          // and if that is a file, what it is put together from
+	bodies map[string]*vfs.Body // what members hold that are too big to unpack
 	hinted bool                 // that patterns need --wildcards has been said
 }
 
@@ -351,7 +352,13 @@ func (t *tarrer) extract(ctx context.Context) int {
 			return t.end()
 		}
 	}
-	b, ok := t.source(ctx)
+	b, ok := []byte(nil), false
+	if !list {
+		b, ok = t.wanted(ctx)
+	}
+	if !ok {
+		b, ok = t.source(ctx)
+	}
 	if !ok {
 		return t.fatal()
 	}
@@ -417,6 +424,10 @@ func (t *tarrer) extract(ctx context.Context) int {
 		if t.n++; t.n > maxMembers {
 			t.fail("Cannot mkdir: No space left on device")
 			break
+		}
+		whole := t.bodies[h.Name]
+		if whole != nil {
+			h.Size = whole.Size()
 		}
 		t.strip(h.Name, "member names")
 		if h.Typeflag == tar.TypeLink {
@@ -484,7 +495,9 @@ func (t *tarrer) extract(ctx context.Context) int {
 			continue
 		}
 		if t.f.has("O") {
-			if h.Typeflag == tar.TypeReg {
+			if whole != nil {
+				copyOut(ctx, t.o, onDisk(ctx, p, p.FS.View(whole, h.Name)))
+			} else if h.Typeflag == tar.TypeReg {
 				_, _ = io.Copy(t.o.b, z) //nolint:gosec // rationed before
 			}
 			continue
@@ -539,7 +552,9 @@ func (t *tarrer) extract(ctx context.Context) int {
 				if i, e := p.FS.Lstat(full); e == nil && !i.Mode.IsDir() && !t.f.has("overwrite") {
 					werr = p.FS.Remove(full) // tar replaces a file rather than writing through a link
 				}
-				if werr == nil {
+				if werr == nil && whole != nil {
+					werr = p.FS.WriteBody(full, whole, false, mode)
+				} else if werr == nil {
 					werr = drop(p, full, b.Bytes(), mode)
 				}
 				if werr != nil {

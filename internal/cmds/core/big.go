@@ -243,23 +243,38 @@ func gzipBig(ctx context.Context, p *shell.Proc, in, name string, at time.Time, 
 	return nil, true, err
 }
 
-// gunzipBig is gzip -d for a file that gzipBig or tar made, to the output or, if there is a target, to that.
-func gunzipBig(ctx context.Context, p *shell.Proc, in string, from vfs.Info, target string, only, keepOld bool) (done bool, err error) {
-	r, _ := open(ctx, p, in)
+// gunzipBig is gzip -d for what is too big to hold, to the output or, if there is a target, to that: only a file that
+// gzipBig or tar made goes there. If in is not too big, b is all of it.
+func gunzipBig(ctx context.Context, p *shell.Proc, in string, from vfs.Info, target string, only, keepOld bool) (all []byte, done bool, err error) {
+	r, err := open(ctx, p, in)
+	if err != nil {
+		return nil, false, err
+	}
 	d, ok := bigFile(r)
 	if !ok {
-		return false, nil
+		d, ok = redirected(ctx, p, r)
+	}
+	if !ok {
+		all, rest, err := upTo(ctx, r)
+		if err != nil || rest == nil {
+			return all, false, err
+		}
+		return nil, true, gunzipStream(ctx, p, rest, only)
 	}
 	b, ok := d.f.Packed()
-	if !ok || d.at != 0 {
-		return false, nil
+	switch {
+	case ok && d.at == 0:
+	case target != "" && !only:
+		return nil, true, syscall.ENOSPC
+	default:
+		return nil, true, gunzipStream(ctx, p, d, only)
 	}
 	switch {
 	case only:
 		atSpeed(ctx, p, b.Size(), 4e8)
 	case target != "":
 		if atSpeed(ctx, p, b.Size(), 4e8); ctx.Err() != nil {
-			return true, ctx.Err()
+			return nil, true, ctx.Err()
 		}
 		if err = p.FS.WriteBody(loc(p, target), b, false, 0o600); err == nil {
 			inherit(p, loc(p, in), from, target, keepOld)
@@ -269,29 +284,103 @@ func gunzipBig(ctx context.Context, p *shell.Proc, in string, from vfs.Info, tar
 		copyOut(ctx, o, onDisk(ctx, p, p.FS.View(b, d.f.Path)))
 		o.flush()
 	}
-	return true, err
+	return nil, true, err
+}
+
+// badGzip is what gzip says of a file that it cannot unpack.
+type badGzip string
+
+func (e badGzip) Error() string { return string(e) }
+
+// gunzipStream unpacks what is too much to hold as it comes, until nobody reads on.
+func gunzipStream(ctx context.Context, p *shell.Proc, r io.Reader, only bool) error {
+	z, err := gzip.NewReader(&quit{ctx, r})
+	if err != nil {
+		return badGzip("not in gzip format")
+	}
+	o, buf := stdout(p), make([]byte, 64<<10)
+	for err == nil {
+		var n int
+		if n, err = z.Read(buf); n > 0 && !only && (!o.w(buf[:n]) || !o.flush()) {
+			return nil
+		}
+	}
+	switch {
+	case errors.Is(err, io.EOF) || ctx.Err() != nil:
+		return nil //nolint:nilerr // nobody is there to be told
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return badGzip("unexpected end of file")
+	case errors.Is(err, gzip.ErrChecksum):
+		return badGzip("invalid compressed data--crc error")
+	}
+	return badGzip("invalid compressed data--format violated")
+}
+
+// archived is the archive that tar reads, if it is too big to hold. ok is false for any other.
+func (t *tarrer) archived(ctx context.Context) (d *diskFile, ok bool) {
+	r, _ := open(ctx, t.p, t.f.get("f", "-"))
+	if d, ok = bigFile(r); !ok {
+		return nil, false
+	}
+	if b, ok := d.f.Packed(); ok {
+		d = onDisk(ctx, t.p, t.p.FS.View(b, d.f.Path))
+		atSpeed(ctx, t.p, b.Size(), 4e8)
+	}
+	return d, true
 }
 
 // listing are the members of an archive too big to hold, without what is in them.
 func (t *tarrer) listing(ctx context.Context) (list []*tar.Header, ok bool) {
-	r, _ := open(ctx, t.p, t.f.get("f", "-"))
-	d, ok := bigFile(r)
+	d, ok := t.archived(ctx)
 	if !ok {
 		return nil, false
 	}
-	if b, ok := d.f.Packed(); ok {
-		if d = onDisk(ctx, t.p, t.p.FS.View(b, d.f.Path)); !atSpeed(ctx, t.p, b.Size(), 4e8) {
-			return nil, true
-		}
-	}
-	for z := tar.NewReader(d); len(list) < maxMembers; {
+	for z := tar.NewReader(d); len(list) < maxMembers && ctx.Err() == nil; {
 		h, err := z.Next()
 		if err != nil {
 			break
 		}
 		list = append(list, h)
 	}
-	return list, len(list) > 0
+	return list, len(list) > 0 || ctx.Err() != nil
+}
+
+// wanted makes an archive of what is asked for of one that is too big to hold. The members that are too big themselves are
+// empty in it, and what they hold is in t.bodies.
+func (t *tarrer) wanted(ctx context.Context) (b []byte, ok bool) {
+	d, ok := t.archived(ctx)
+	if !ok {
+		return nil, false
+	}
+	var small bytes.Buffer
+	w := tar.NewWriter(&bounded{ctx, &small})
+	hit := make([]bool, len(t.f.args))
+	t.bodies = map[string]*vfs.Body{}
+	n := 0
+	for z := tar.NewReader(d); n < maxMembers && ctx.Err() == nil; n++ {
+		h, err := z.Next()
+		if err != nil {
+			break
+		}
+		if len(hit) > 0 && !within(t.f.args, h.Name, hit, t.f.has("wildcards")) || t.excluded(h.Name) {
+			continue
+		}
+		if h.Size > tooBig {
+			whole, ok := d.f.Piece(d.at, h.Size)
+			if !ok || !atSpeed(ctx, t.p, h.Size, 1e9) {
+				continue
+			}
+			t.bodies[h.Name], h.Size = whole, 0
+		}
+		if w.WriteHeader(h) != nil {
+			continue
+		}
+		if _, err := io.Copy(w, z); err != nil { //nolint:gosec // it is bounded
+			break
+		}
+	}
+	_ = w.Close()
+	return small.Bytes(), n > 0
 }
 
 // splicer is an output that may lead to a file.

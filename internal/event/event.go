@@ -49,11 +49,13 @@ const (
 // Event is one record. Every string field may hold attacker-controlled text: show it only through Safe (terminals)
 // or escaped HTML.
 type Event struct {
-	Time    time.Time  `json:"@timestamp"`
-	ID      string     `json:"id"`
-	Kind    Kind       `json:"event"`
-	Sensor  string     `json:"sensor,omitempty"`
-	Service string     `json:"service,omitempty"`
+	Time    time.Time `json:"@timestamp"`
+	ID      string    `json:"id"`
+	Kind    Kind      `json:"event"`
+	Sensor  string    `json:"sensor,omitempty"`
+	Service string    `json:"service,omitempty"`
+	// Machine is where it happened when that was not on the machine that visitors reach first, but on another of its site.
+	Machine string     `json:"machine,omitempty"`
 	Persona string     `json:"persona,omitempty"`
 	Session string     `json:"session,omitempty"`
 	SrcIP   netip.Addr `json:"src_ip,omitzero"`

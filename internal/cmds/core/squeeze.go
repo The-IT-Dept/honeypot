@@ -230,15 +230,17 @@ func gzipCmd(ctx context.Context, p *shell.Proc) int {
 		case !un:
 			b, done, err = gzipBig(ctx, p, n, name, at, i, to, f.has("k"))
 		case !f.has("l"):
-			done, err = gunzipBig(ctx, p, n, i, to, f.has("t"), f.has("k"))
+			b, done, err = gunzipBig(ctx, p, n, i, to, f.has("t"), f.has("k"))
 		}
 		if done {
-			if err != nil {
+			if bad := badGzip(""); errors.As(err, &bad) {
+				fail(1, "%s: %s", "\n"+shown, string(bad))
+			} else if err != nil {
 				fail(1, "%s: %s", shown, errno(err))
 			}
 			continue
 		}
-		if un {
+		if un && f.has("l") {
 			b, err = slurpFile(ctx, p, n)
 		}
 		if err != nil {

@@ -1,0 +1,129 @@
+package sys
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/bmc"
+	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/eos"
+)
+
+// A machine that is off through its controller is gone for whoever turned it off, and it alone; the controller stays.
+func TestAMachineThatIsOffDoesNotAnswer(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p := world.Peers(m)
+	on := func(h world.Host, cmd string) string {
+		return b.run("ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '" + cmd + "' 2>&1")
+	}
+	of := func(i int, cmd string) string {
+		return b.run("ipmitool -I lanplus -H " + p[i].Name + "-bmc -U admin -P '" + world.Bait(m).IPMI + "' " + cmd + " 2>&1")
+	}
+	if s := on(p[0], "cat /proc/uptime"); strings.Contains(s, "No route") {
+		t.Fatal(s)
+	}
+	if s := of(0, "chassis power off"); !strings.Contains(s, "Down/Off") {
+		t.Fatalf("the password of the inventory does not open it: %s", s)
+	}
+	if s := on(p[0], "true"); !strings.Contains(s, "port 22: No route to host") {
+		t.Errorf("it is off and says %q", s)
+	}
+	if s := of(0, "chassis power status"); !strings.Contains(s, "is off") {
+		t.Errorf("its controller says %s", s)
+	}
+	if s := of(1, "chassis power status") + on(p[1], "hostname"); !strings.Contains(s, "is on") || !strings.Contains(s, p[1].Name) {
+		t.Errorf("another says %s", s)
+	}
+	b.has("ipmitool chassis power status", "is on")
+	of(0, "chassis power on")
+	if d := box.Peer(b.d, p[0].IP); !box.Powered(*d, netip.MustParseAddr("198.51.100.7"), time.Now()) {
+		t.Error("the button does nothing")
+	}
+}
+
+// What one of the servers without GPUs says of its hardware is the same wherever it says it, and that of a Dell.
+func TestAServerIsOneDell(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	h := world.Peers(m)[world.Head]
+	n := world.Neighbour(m, h.IP)
+	fw, u := world.FirmwareOf(n), bmc.Own(n)
+	on := func(cmd string, want ...string) {
+		t.Helper()
+		b.has("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+h.Name+" \"sudo "+cmd+"\" 2>/dev/null", want...)
+	}
+	on("dmidecode", "Vendor: Dell Inc.", "Version: "+fw.BIOS, "Product Name: PowerEdge R660", "Serial Number: "+n.Serial, "UUID: "+world.SystemUUID(n), "."+n.Serial+"."+world.BoardSerial(n)+".", "Size: 16 GB", "No Module Installed")
+	on("cat /sys/class/dmi/id/product_uuid /sys/class/dmi/id/bios_version /sys/class/dmi/id/board_name", world.SystemUUID(n)+"\n"+fw.BIOS+"\n"+world.BoardName(n))
+	on("ipmitool fru", "DELL", n.Serial, world.BoardSerial(n))
+	on("ipmitool lan print", u.Addr.String(), u.MAC)
+	on("ipmitool mc info", "7.20", "Dell Inc.")
+	on("ipmitool user set password 2 Example-1", "")
+	at := "curl -sk -u root:Example-1 https://" + h.Name + "-bmc/redfish/v1/"
+	b.has(at+"Systems/System.Embedded.1", `"PowerEdge R660"`, `"`+n.Serial+`"`, `"`+world.BoardSerial(n)+`"`, `"`+world.SystemUUID(n)+`"`, `"`+fw.BIOS+`"`, `"`+n.CPUModel+`"`)
+	b.has(at+"Managers/iDRAC.Embedded.1", `"`+fw.BMC+`"`)
+	b.has(at+"Systems/System.Embedded.1/Storage/1/Drives/0", world.Disks(n)[0].Serial)
+	if !strings.HasPrefix(world.SystemUUID(n), "4c4c4544-00") {
+		t.Errorf("no Dell has the UUID %s", world.SystemUUID(n))
+	}
+}
+
+// The devices round the machines are there for ssh, whichever way it goes, and for whoever looks what there is.
+func TestTheDevicesAnswer(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	units, sw := bmc.All(m), eos.All(m)
+	seen := map[netip.Addr]string{}
+	for _, u := range units {
+		if seen[u.Addr] != "" {
+			t.Errorf("%s and %s have the address %s", seen[u.Addr], u.Host, u.Addr)
+		}
+		seen[u.Addr] = u.Host
+	}
+	for _, w := range sw {
+		if seen[w.Addr] != "" {
+			t.Errorf("%s and %s have the address %s", seen[w.Addr], w.Name, w.Addr)
+		}
+	}
+	const lax = "-o StrictHostKeyChecking=no "
+	pass := " sshpass -p '" + world.Bait(m).IPMI + "' "
+	b.run("apt-get install -y sshpass")
+	b.has("ssh admin@"+units[1].Host+"-bmc 2>&1", "Host key verification failed.")
+	b.has(pass+"ssh "+lax+"admin@"+units[1].Host+"-bmc power status 2>&1", "server power is currently: On")
+	b.has("ssh-keygen -F x; cat ~/.ssh/known_hosts", "ssh-ed25519")
+	b.has(pass+"ssh -J "+who+"@"+world.Peers(m)[world.Bastion].Name+" "+lax+"admin@"+units[1].Host+"-bmc power status 2>&1", "Permission denied (publickey,password)") // the bastion wants a key
+	b.has(pass+"scp "+lax+"/etc/hosts admin@"+units[1].Host+"-bmc:/tmp 2>&1", "subsystem request failed on channel 0", "scp: Connection closed")
+	b.has("sshpass -p wrong ssh "+lax+"nobody@"+units[1].Host+"-bmc 2>&1; echo $?", "Permission denied", "5\n")
+	n := 0
+	for _, e := range b.events(event.Login) {
+		if e.Password == "wrong" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("one login is recorded %d times", n)
+	}
+	b.has("nmap -sV -p22,443,623 "+units[0].Addr.String(), "22/tcp  open   ssh ", "OpenSSH 8.8 (protocol 2.0)", "443/tcp open   ssl/http lighttpd", "623/tcp closed asf-rmcp")
+	b.has("nmap -sU -p161,623 "+units[0].Addr.String(), "623/udp open")
+	net := netip.PrefixFrom(units[0].Addr, 24).Masked().String()
+	all := b.run("nmap -sn " + net)
+	for _, u := range units {
+		if !strings.Contains(all, u.Host+"-bmc."+m.Domain+" ("+u.Addr.String()+")") {
+			t.Errorf("nmap does not find the controller of %s", u.Host)
+		}
+	}
+	b.has("nmap -sn "+m.Gateway.String()+"/24", "for _gateway ("+m.Gateway.String()+")", "Arista Networks")
+	l := strings.Split(b.run("nmap -sn "+m.Gateway.String()+"/24"), "Nmap scan report for ")
+	if !strings.Contains(l[len(l)-1], "("+m.PrivateIP.String()+")") {
+		t.Errorf("the machine itself does not come last: %s", l[len(l)-1])
+	}
+	zone := b.run("dig @" + world.Peers(m)[world.Head].Name + " axfr " + m.Domain)
+	if !slices.ContainsFunc(units, func(u bmc.Unit) bool { return strings.Contains(zone, u.Host+"-bmc."+m.Domain) }) {
+		t.Error("the zone does not have the controllers, which its server answers for")
+	}
+}

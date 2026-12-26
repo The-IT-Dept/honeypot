@@ -8,8 +8,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -18,19 +20,28 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/longsum"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { web.Register("minio", minio) } // 9000, and with the option console=true 9001
 
 // minioRoot is where the server on the machine keeps its data. What a source uploads goes there in its own file
 // system, so a later login finds it, and the file system's quotas hold.
-const minioRoot = "/raid/minio"
+func minioRoot(m *identity.Machine) string {
+	if m.Serves() {
+		return "/export/minio" // the file server's
+	}
+	return "/raid/minio"
+}
 
 type object struct {
 	key  string
@@ -51,7 +62,7 @@ func (o object) open(r *web.Req, bucket string) *vfs.File {
 	case o.made != nil:
 		at = r.FS().View(o.made, "s3://"+bucket+"/"+o.key)
 	case o.disk != "":
-		at, _ = r.FS().Stock(o.disk)
+		at, _ = stocked(r).Stock(o.disk)
 	}
 	if at == nil {
 		at = r.FS().View(vfs.Held([]byte(o.text)), "s3://"+bucket+"/"+o.key)
@@ -82,6 +93,14 @@ func (o object) etag(r *web.Req, bucket string, left *int64) string {
 	return r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "-" + strconv.FormatInt(max(1, (o.size+each-1)/each), 10)
 }
 
+// stocked is the disk that has the models and the datasets: the first machine's, whose files the site's server has too.
+func stocked(r *web.Req) *vfs.FS {
+	if r.M.Serves() {
+		return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr())).As(0, 0)
+	}
+	return r.FS()
+}
+
 // buckets are what everybody finds.
 func buckets(r *web.Req) map[string][]object {
 	m, b := r.M, world.Bait(r.M)
@@ -102,12 +121,23 @@ func buckets(r *web.Req) map[string][]object {
 	}
 	// The big ones are copies of what is on the disk of the machine.
 	copied := func(bucket, dir string) {
-		for _, i := range r.FS().StockIn(dir) {
+		for _, i := range stocked(r).StockIn(dir) {
 			out[bucket] = append(out[bucket], object{key: path.Base(dir) + "/" + i.Name, size: i.Len(), at: i.MTime.UTC().Truncate(time.Second), disk: i.Path})
 		}
 	}
-	copied("models", path.Join(telemetry.ModelsDir(m), world.Served(m)))
-	copied("datasets", world.CorpusOf(m))
+	if m.Serves() { // the site's, where MLflow and Terraform keep what they have
+		t := sqldb.Tracked(m, r.Now.UTC())
+		var kept []object
+		for _, x := range t["runs"] {
+			for _, a := range sqldb.Left(m, x, t["params"]) {
+				kept = append(kept, object{key: x["experiment_id"] + "/" + x["run_uuid"] + "/artifacts/" + a.Path, size: a.Size, at: a.At, text: a.Text})
+			}
+		}
+		out[sqldb.Artifacts(m)] = kept
+		out["terraform"] = []object{{key: "state/site.tfstate", at: at(200), text: world.TerraformState(m)}}
+	}
+	copied("models", path.Join(telemetry.ModelsDir(m.Front()), world.Served(m.Front())))
+	copied("datasets", world.CorpusOf(m.Front()))
 	return out
 }
 
@@ -128,7 +158,7 @@ func contents(r *web.Req, bucket string) (l []object, ok bool) {
 		}
 	}
 	f := r.FS()
-	root := path.Join(minioRoot, bucket)
+	root := path.Join(minioRoot(r.M), bucket)
 	if st, err := f.Stat(root); err == nil && st.Mode.IsDir() && !strings.HasPrefix(bucket, ".") {
 		ok = true
 		dirs := []string{root}
@@ -259,7 +289,7 @@ func minio(d svc.Deps) *web.App {
 		web.On("POST,GET", "/minio/bootstrap/v1/verify", func(r *web.Req) {
 			b := world.Bait(r.M)
 			r.Log(event.Event{Kind: event.Command, Command: "read the server's environment", Tags: []string{"exploit"}, Data: map[string]any{"how": "bootstrap verify"}})
-			r.Text(200, web.GoLine.JSON(web.O{"MinioEndpoints", web.A{web.O{"Legacy", false, "SetCount", 1, "DrivesPerSet", 4, "Endpoints", web.A{web.O{"Scheme", "http", "Host", r.M.Hostname + ":9000", "Path", minioRoot, "IsLocal", true}}, "CmdLine", minioRoot, "Platform", "OS: linux | Arch: amd64"}}, "MinioEnv", web.O{"MINIO_ACCESS_KEY_FILE", "access_key", "MINIO_ROOT_PASSWORD", b.S3Secret, "MINIO_ROOT_USER", b.S3ID, "MINIO_SECRET_KEY_FILE", "secret_key", "MINIO_VOLUMES", minioRoot}}))
+			r.Text(200, web.GoLine.JSON(web.O{"MinioEndpoints", web.A{web.O{"Legacy", false, "SetCount", 1, "DrivesPerSet", 4, "Endpoints", web.A{web.O{"Scheme", "http", "Host", r.M.Hostname + ":9000", "Path", minioRoot(r.M), "IsLocal", true}}, "CmdLine", minioRoot(r.M), "Platform", "OS: linux | Arch: amd64"}}, "MinioEnv", web.O{"MINIO_ACCESS_KEY_FILE", "access_key", "MINIO_ROOT_PASSWORD", b.S3Secret, "MINIO_ROOT_USER", b.S3ID, "MINIO_SECRET_KEY_FILE", "secret_key", "MINIO_VOLUMES", minioRoot(r.M)}}))
 		}),
 		web.On("GET", "/minio/v2/metrics/cluster", func(r *web.Req) { s3Error(r, 403, "AccessDenied", "Access Denied.") }),
 		web.On("", "/minio/admin/{x...}", func(r *web.Req) {
@@ -324,7 +354,7 @@ func minio(d svc.Deps) *web.App {
 				r.W.Set("Server", "MinIO Console")
 				return true
 			}
-			if _, on := world.Answering(9001); on && r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
+			if _, on := world.Answering(r.M, 9001); on && r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
 				host, _, _ := strings.Cut(r.Host, ":")
 				r.W.Set("Location", "http://"+host+":9001")
 				r.HTML(307, "<a href=\"http://"+xmlText(event.Cut(host, 200))+":9001\">Temporary Redirect</a>.\n\n")
@@ -339,7 +369,7 @@ func bucketNames(r *web.Req) (names []string) {
 	for n := range buckets(r) {
 		names = append(names, n)
 	}
-	ents, _ := r.FS().ReadDir(minioRoot)
+	ents, _ := r.FS().ReadDir(minioRoot(r.M))
 	for _, e := range ents {
 		if e.Mode.IsDir() && !slices.Contains(names, e.Name) && !strings.HasPrefix(e.Name, ".") {
 			names = append(names, e.Name)
@@ -368,7 +398,7 @@ func s3(r *web.Req) {
 	}
 	l, ok := contents(r, bucket)
 	f, gone := r.FS(), minioGone.For(r)
-	file := path.Join(minioRoot, bucket, key)
+	file := path.Join(minioRoot(r.M), bucket, key)
 	switch {
 	case r.Method == http.MethodPut && key == "":
 		if strings.ContainsAny(bucket, "%\\<>\"") || len(bucket) < 3 || len(bucket) > 63 {
@@ -407,6 +437,11 @@ func s3(r *web.Req) {
 		r.W.WriteHeader(204)
 	case r.Method == http.MethodGet && key == "" && r.Query().Has("location"):
 		s3XML(r, 200, "LocationConstraint", "")
+	case r.Method == http.MethodGet && key == "" && r.Query().Has("versioning"):
+		s3XML(r, 200, "VersioningConfiguration", "")
+	case r.Method == http.MethodGet && key == "" && unset(r) != nil:
+		no := unset(r)
+		s3Error(r, 404, no[1], no[2])
 	case key == "" && r.Method == http.MethodHead:
 		r.W.WriteHeader(200)
 	case key == "" && r.Method == http.MethodGet:
@@ -429,7 +464,46 @@ func s3(r *web.Req) {
 	}
 }
 
+// unset is what nobody has set for a bucket, of what the request asks for: the parameter and the error.
+func unset(r *web.Req) []string {
+	for _, x := range [][]string{{"policy", "NoSuchBucketPolicy", "The bucket policy does not exist"}, {"lifecycle", "NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist"}, {"tagging", "NoSuchTagSet", "The TagSet does not exist"},
+		{"encryption", "ServerSideEncryptionConfigurationNotFoundError", "The server side encryption configuration was not found"}, {"object-lock", "ObjectLockConfigurationNotFoundError", "Object Lock configuration does not exist for this bucket"}, {"replication", "ReplicationConfigurationNotFoundError", "The replication configuration was not found"}} {
+		if r.Query().Has(x[0]) {
+			return x
+		}
+	}
+	return nil
+}
+
+// s3Copy puts an object of the store in another place there.
+func s3Copy(r *web.Req, from, bucket, key, file string) {
+	from, _ = url.PathUnescape(from)
+	b, k, _ := strings.Cut(strings.TrimPrefix(from, "/"), "/")
+	l, _ := contents(r, b)
+	i := slices.IndexFunc(l, func(o object) bool { return o.key == k })
+	if i < 0 {
+		s3Error(r, 404, "NoSuchKey", "The specified key does not exist.")
+		return
+	}
+	at, left := l[i].open(r, b), int64(maxSummed)
+	head, _ := io.ReadAll(io.LimitReader(at, 1<<20))
+	err := r.FS().MkdirAll(path.Dir(file), 0o755)
+	if err == nil {
+		err = r.FS().WriteSized(file, head, at.Size(), vfs.Made, 0o644)
+	}
+	if err != nil {
+		s3Error(r, 507, "XMinioStorageFull", "Storage backend has reached its minimum free drive threshold. Please delete a few objects to proceed.")
+		return
+	}
+	minioGone.For(r).set(bucket+"/"+key, "")
+	s3XML(r, 200, "CopyObjectResult", "<LastModified>"+r.Now.Format(s3Time)+"</LastModified><ETag>&#34;"+l[i].etag(r, b, &left)+"&#34;</ETag>")
+}
+
 func s3Put(r *web.Req, bucket, key, file string) {
+	if from := r.Header.Get("X-Amz-Copy-Source"); from != "" && r.Method == http.MethodPut {
+		s3Copy(r, from, bucket, key, file)
+		return
+	}
 	body := r.Body
 	if r.Method == http.MethodPost && r.Query().Has("uploads") {
 		s3XML(r, 200, "InitiateMultipartUploadResult", "<Bucket>"+xmlText(bucket)+"</Bucket><Key>"+xmlText(key)+"</Key><UploadId>"+base64.RawURLEncoding.EncodeToString([]byte(web.UUID()))+"</UploadId>")
@@ -469,7 +543,7 @@ func s3Put(r *web.Req, bucket, key, file string) {
 }
 
 func s3Delete(r *web.Req, bucket, key string) {
-	p := path.Join(minioRoot, bucket, path.Clean("/"+key))
+	p := path.Join(minioRoot(r.M), bucket, path.Clean("/"+key))
 	_ = r.FS().Remove(p)
 	minioGone.For(r).set(strings.TrimSuffix(bucket+"/"+event.Cut(key, 1000), "/"), "deleted")
 }

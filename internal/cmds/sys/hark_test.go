@@ -91,8 +91,8 @@ func TestPkillAsksFirst(t *testing.T) {
 			t.Errorf("%s: %q, not %s", c, s, want)
 		}
 	}
-	b.has("ssh -o StrictHostKeyChecking=no root@localhost id 2>&1 </dev/null", "Permanently added 'localhost'")
 	b.has("ssh root@localhost id 2>&1 </dev/null", "Host key verification failed")
+	b.has("ssh -o StrictHostKeyChecking=no root@localhost id 2>&1 </dev/null", "Permanently added 'localhost'")
 }
 
 // To wait for callers costs a program nothing, however it does so: it is there, as the same process, long after the login

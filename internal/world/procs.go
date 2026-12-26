@@ -48,6 +48,9 @@ func Accounts(m *identity.Machine) []Account {
 		{"sshd", "", "/run/sshd", no, 107, 65534, false}, {"landscape", "", "/var/lib/landscape", no, 108, 108, false}, {"mosquitto", "", "/var/lib/mosquitto", no, 109, 110, false}, //nolint:misspell // the broker
 		{"nvidia-persistenced", "NVIDIA Persistence Daemon,,,", "/nonexistent", no, 110, 111, false}, {"nvidia-dcgm", "", "/var/lib/nvidia-dcgm", no, 990, 990, false},
 		{"munge", "", "/nonexistent", no, 111, 112, false}, {"slurm", "", "/var/spool/slurm", no, 989, 989, false}, {"node-exp", "", "/nonexistent", "/bin/false", 987, 987, false}}
+	if m.Serves() {
+		l = slices.DeleteFunc(l, func(a Account) bool { return ofGPUs(a.Name) })
+	}
 	s := Staff(m)
 	return append(append(l, daemonAccounts(m)...), Account{s[0], strings.ToUpper(s[0][:1]) + s[0][1:], "/home/" + s[0], "/bin/bash", 1000, 1000, true},
 		Account{s[1], "", "/home/" + s[1], "/bin/bash", 1001, 1001, true}, Account{s[2], "", "/home/" + s[2], "/bin/bash", 1002, 1002, true},
@@ -111,11 +114,13 @@ func Units(m *identity.Machine) []Unit {
 		{Name: "kubelet", Desc: "kubelet: The Kubernetes Node Agent", Args: "/usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --node-ip=" + m.PrivateIP.String(), VSZ: 8123204, RSS: 134016, Stat: "Ssl", CPU: 1.1, Tasks: 118, Ports: []uint16{10250}, Local: []uint16{10248}, Docs: "https://kubernetes.io/docs/"},
 		{Name: "docker", Desc: "Docker Application Container Engine", Args: "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", VSZ: 12404120, RSS: 141880, Stat: "Ssl", CPU: 0.1, Tasks: 298, Docs: "https://docs.docker.com"},
 	}
-	l = partUnits(m, l)
-	pid := 2100 + m.Body.Int("pid/units", 90)
+	if m.Serves() {
+		l = slices.DeleteFunc(l, func(u Unit) bool { return spared(m.Role, u.Name) })
+	}
+	pid := 2100 + m.Own().Int("pid/units", 90)
 	for i := range l {
 		u := &l[i]
-		pid += 23 + m.Body.Int("pid/"+u.Name, 260)
+		pid += 23 + m.Own().Int("pid/"+u.Name, 260)
 		u.PID, u.Vendor, u.CPU = pid, true, rate(m, u.Name, u.CPU)
 		if u.User == "" {
 			u.User = "root"
@@ -131,16 +136,16 @@ func Units(m *identity.Machine) []Unit {
 // rate is how much of a processor something takes over the weeks on this machine, when it usually takes about cpu per
 // cent: no two that are busy have used the same.
 func rate(m *identity.Machine, name string, cpu float64) float64 {
-	return cpu * (0.55 + float64(m.Body.Int("rate/"+name, 90001))/1e5)
+	return cpu * (0.55 + float64(m.Own().Int("rate/"+name, 90001))/1e5)
 }
 
 // irq is the interrupt of the first card.
-func irq(m *identity.Machine) int { return 900 + m.Body.Int("irq", 700) }
+func irq(m *identity.Machine) int { return 900 + m.Own().Int("irq", 700) }
 
 // Sized gives a process the memory that it takes on this machine, on the host as in a container: near the usual, and what
 // a program reserves for itself only differs when it runs on threads.
 func Sized(m *identity.Machine, p shell.Process) shell.Process {
-	p.RSS, p.VSZ = m.Body.About("rss/"+p.Args, p.RSS, 8), m.Body.About("vsz/"+p.Args, p.VSZ, pick(p.VSZ > 1<<20, 3, 0))
+	p.RSS, p.VSZ = m.Own().About("rss/"+p.Args, p.RSS, 8), m.Own().About("vsz/"+p.Args, p.VSZ, pick(p.VSZ > 1<<20, 3, 0))
 	return p
 }
 
@@ -238,10 +243,13 @@ func Parsers(model string) (tools, thoughts string) {
 
 // Containers lists the machine's containers, newest first.
 func Containers(m *identity.Machine) []Container {
+	if m.Serves() {
+		return nil
+	}
 	j := telemetry.JobOf(m)
 	model := path.Base(j.Model)
 	short := strings.ToLower(strings.SplitN(model, "-", 2)[0])
-	mk := func(name string) string { return m.Body.Hex("container/"+name, 64) }
+	mk := func(name string) string { return m.Own().Hex("container/"+name, 64) }
 	before := func(what string, least, most time.Duration) time.Time {
 		return j.Start.Add(-m.Story.Offset("container/"+what, least, most))
 	}
@@ -254,13 +262,8 @@ func Containers(m *identity.Machine) []Container {
 		{ID: mk("eval"), Image: "nvcr.io/nvidia/pytorch:26.07-py3", Command: `"/usr/local/bin/entr…"`, Args: []string{"/usr/local/bin/entrypoint.sh", "python", script}, Name: name,
 			Created: before("eval", 20*time.Hour, 60*time.Hour), Finished: before("eval/end", 6*time.Hour, 19*time.Hour), Binds: []string{m.Pick("eval/bind", "/raid:/raid", "/raid:/raid:ro", "/raid:/data", "/raid:/workspace/raid", "/raid:/mnt/raid", telemetry.ModelsDir(m)+":/models:ro", telemetry.ModelsDir(m)+":"+telemetry.ModelsDir(m), "/root:/workspace", "/raid:/scratch")}},
 	}
-	switch {
-	case m.Part == identity.Control:
-		return nil
-	case m.Part == identity.Worker && trains(m):
-		return l[1:2]
-	case m.Part == identity.Worker:
-		return l[:2]
+	if m.Role != "" { // the scheduler has the GPUs of the others
+		return l[1:]
 	}
 	return l
 }
@@ -271,17 +274,20 @@ func evaluation(m *identity.Machine) (script, name string) {
 	what := m.Pick("eval/what", "mmlu", "gpqa", "gsm8k", "humaneval", "ifeval", "hellaswag", "arc", "mbpp", "bbh", "truthfulqa", "winogrande", "drop", "longbench", "mtbench")
 	dir := m.Pick("eval/dir", "", "eval/", "evals/", "scripts/", "bench/", "tools/", "src/", "benchmarks/", "scripts/eval/", "tests/")
 	script = dir + m.Pick("eval/form", "run_%s", "eval_%s", "%s", "%s_eval", "bench_%s", "%s_bench", "score_%s", "launch_%s") + ".py"
-	switch name = m.Pick("eval/name", "eval", "bench", what, what+"-eval", m.Story.Project+"-eval", m.Story.Project+"-"+what); m.Seed.Int("eval/number", 3) {
+	switch name = m.Pick("eval/name", "eval", "bench", what, what+"-eval", m.Story.Project+"-eval", m.Story.Project+"-"+what); m.Own().Int("eval/number", 3) {
 	case 0:
-		name += "-" + m.Seed.Hex("container/eval/name", 4)
+		name += "-" + m.Own().Hex("container/eval/name", 4)
 	case 1:
-		name += fmt.Sprintf("-%d", 1+m.Seed.Int("eval/turn", 30))
+		name += fmt.Sprintf("-%d", 1+m.Own().Int("eval/turn", 30))
 	}
 	return strings.Replace(script, "%s", what, 1), name
 }
 
 // Images lists the machine's Docker images, newest first.
 func Images(m *identity.Machine) []Image {
+	if m.Serves() {
+		return nil
+	}
 	l := []Image{{Repo: "vllm/vllm-openai", Tag: "v" + m.Versions.VLLM}, {Repo: "nvcr.io/nvidia/k8s/dcgm-exporter", Tag: "4.6.1-4.8.4-distroless"},
 		{Repo: "nvcr.io/nvidia/pytorch", Tag: "26.07-py3"}}
 	for i, n := range []string{"cuda", "base", "tool"} { // what somebody tried once
@@ -300,7 +306,7 @@ func Images(m *identity.Machine) []Image {
 
 // Processes is the machine's process table at now, before anything an attacker did to it.
 func Processes(m *identity.Machine, now time.Time) []shell.Process {
-	return processes(m, now, serving(nil))
+	return processes(m, now, serving(m, nil))
 }
 
 func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process {
@@ -362,15 +368,22 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 	late("I<", 0, "kworker/R-kinte", "kworker/R-kbloc", "kworker/R-blkcg", "kworker/R-md", "kworker/R-devfr")
 	late("S", 0.01, "kswapd0", "kswapd1")
 	late("I<", 0, "kworker/R-nvme-wq", "kworker/R-mlx5_", "kworker/R-ib-co", "kworker/R-rdma_", "kworker/R-ext4-")
-	late("S", 0.02, "md0_raid1", "jbd2/md0-8", "jbd2/md1-8")
-	if m.Part != identity.Control {
+	late("S", 0.02, "md0_raid1", "jbd2/md0-8")
+	if m.Serves() {
+		if m.Role == "storage" {
+			late("S", 1.4, "md1_raid6", "xfsaild/md1")
+			late("I", 0, "lockd")
+			late("S", 0.9, slices.Repeat([]string{"nfsd"}, 64)...)
+		}
+	} else {
+		late("S", 0.02, "jbd2/md1-8")
 		late("S", 0, "nvidia-modeset/kthread_q", "nvidia-modeset/deferred_close_kthread_q")
 	}
 	for i := range m.GPUs {
 		late("S", 0.3, fmt.Sprintf("irq/%d-nvidia", irq(m)+i))
 		late("S", 0, "nv_queue")
 	}
-	if m.Part != identity.Control {
+	if !m.Serves() {
 		late("S", 0, "UVM global queue", "UVM deferred release queue", "UVM Tools Event Queue", "nfsv4.2-svc", "nvidia-drm/timeline-0")
 	}
 	u := units(m, ports)
@@ -412,12 +425,17 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 			add(shell.Process{PID: j.PID, PPID: c.PID, Start: j.Start.Add(19 * time.Second), Stat: "Rl", VSZ: 41230188, RSS: 4210336, CPU: 101, Args: "VLLM::EngineCore"})
 			for i := range m.GPUs {
 				l := fmt.Sprintf("job/worker/%d", i)
-				add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Body.Int(l, 900))*4, RSS: 7190212 + int64(m.Body.Int(l+"/rss", 9000))*4,
-					CPU: 102.8 + float64(m.Body.Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
+				add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Own().Int(l, 900))*4, RSS: 7190212 + int64(m.Own().Int(l+"/rss", 9000))*4,
+					CPU: 102.8 + float64(m.Own().Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
 			}
 		}
 	}
-	for _, p := range partProcesses(m) {
+	if q, ok := Training(m, now); ok {
+		for _, x := range training8(m, q) {
+			add(x)
+		}
+	}
+	for _, p := range podProcesses(m) {
 		add(p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
@@ -503,7 +521,7 @@ type Socket struct {
 
 // Sockets lists what the machine listens on, with the ports that whoever logs to bus serves.
 func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
-	ports := serving(bus)
+	ports := serving(m, bus)
 	any4, any6, lo := netip.IPv4Unspecified(), netip.IPv6Unspecified(), netip.MustParseAddr("127.0.0.1")
 	var out []Socket
 	seen := map[uint16]bool{}
@@ -560,8 +578,11 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 	}
 	for _, x := range behind(m, ports) {
 		fd := 6
+		if x.unit == "gitlab-runsvdir" { // it is the nginx below it that listens
+			x.args, x.pid = gitlabParts[0].args, x.pid+1
+		}
 		for _, p := range x.local {
-			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Body.Int("web/fd/"+x.unit, 9)})
+			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Own().Int("web/fd/"+x.unit, 9)})
 		}
 		for _, o := range nodeSockets[x.unit] {
 			if !seen[o.Local.Port()] || o.UDP {
@@ -642,7 +663,7 @@ func baseProcesses(s *shell.Sys) []shell.Process {
 	if s.Now != nil {
 		now = s.Now()
 	}
-	ports := serving(s.Deps.Bus)
+	ports := serving(s.Deps.Machine, s.Deps.Bus)
 	all := processes(s.Deps.Machine, now, ports)
 	if s.FS == nil {
 		return all
@@ -659,11 +680,16 @@ func baseProcesses(s *shell.Sys) []shell.Process {
 		have[i.Name] = true
 	}
 	late := map[int]bool{} // programs that Build did not know of have no directory in /proc
-	if exposed.Load() == nil {
+	if exposed.Load() == nil && s.Deps.Machine.Role == "" {
 		for _, x := range behind(s.Deps.Machine, ports) {
 			for i := range 5 {
 				late[x.pid+i] = true
 			}
+		}
+	}
+	if q, ok := Training(s.Deps.Machine, now); ok { // it may have begun since
+		for _, x := range training8(s.Deps.Machine, q) {
+			late[x.PID] = true
 		}
 	}
 	out := all[:0]

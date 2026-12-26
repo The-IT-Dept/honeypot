@@ -65,32 +65,36 @@ func TestBuildIsSmallAndQuick(t *testing.T) {
 // Every generated file must produce something, quickly and bounded, for both models.
 func TestEveryFileReads(t *testing.T) {
 	for _, model := range []string{"b200", "b300"} {
-		f := view(t, machine("read", model))
-		n := 0
-		var walk func(string)
-		walk = func(d string) {
-			l, err := f.ReadDir(d)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, i := range l {
-				switch {
-				case i.Mode.IsDir():
-					walk(i.Path)
-				case i.Gen != nil && (!strings.HasPrefix(i.Path, "/proc/") || n%50 == 0 || len(i.Path) < 30):
-					b := i.Gen(now)
-					if len(b) == 0 || len(b) > 2<<20 {
-						t.Errorf("%s gives %d bytes", i.Path, len(b))
-					}
-				}
-				n++
-			}
-		}
-		walk("/")
-		if n < 5000 {
+		if n := readAll(t, view(t, machine("read", model))); n < 5000 {
 			t.Errorf("%s: only %d entries", model, n)
 		}
 	}
+}
+
+// readAll reads what is generated, and says how many files there are.
+func readAll(t *testing.T, f *vfs.FS) (n int) {
+	t.Helper()
+	var walk func(string)
+	walk = func(d string) {
+		l, err := f.ReadDir(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range l {
+			switch {
+			case i.Mode.IsDir():
+				walk(i.Path)
+			case i.Gen != nil && (!strings.HasPrefix(i.Path, "/proc/") || n%50 == 0 || len(i.Path) < 30):
+				b := i.Gen(now)
+				if len(b) == 0 || len(b) > 2<<20 {
+					t.Errorf("%s gives %d bytes", i.Path, len(b))
+				}
+			}
+			n++
+		}
+	}
+	walk("/")
+	return n
 }
 
 func TestProgramsLookLikePrograms(t *testing.T) {

@@ -3,12 +3,15 @@ package sys
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
@@ -98,4 +101,59 @@ func TestPowerReadsItsOptions(t *testing.T) {
 	if l := b.events(Power); len(l) != 0 {
 		t.Errorf("the machine went down: %+v", l)
 	}
+}
+
+// Another machine of the site goes down alone, and the cluster tells of it.
+func TestRestartOfANode(t *testing.T) {
+	b := newSeat(t)
+	src := netip.MustParseAddr("198.51.100.7")
+	m := b.d.Machine
+	h, who := world.Peers(m)[2], world.Staff(m)[0]
+	on := func(cmd string) string {
+		return "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '" + cmd + "'"
+	}
+	pod := strings.Fields(b.run("kubectl get pods -A -o wide | grep ' " + h.Name + " ' | grep nvidia-device-plugin | awk '{print $1, $2}'"))
+	b.run(on("sudo reboot") + " 2>&1")
+	n := world.NodeOf(m, h.Name)
+	if b.d.Away(src) || !(svc.Deps{Bus: b.d.Bus, Machine: n}).Away(src) {
+		t.Fatal("the wrong machine went down")
+	}
+	b.has("ping -c1 -W1 "+h.Name, "100% packet loss")
+	b.has(on("id")+" 2>&1", "No route to host")
+	b.has("curl http://"+h.Name+":9400/metrics 2>&1", "Failed to connect")
+	b.has("kubectl -n "+pod[0]+" exec "+pod[1]+" -- id 2>&1", "dial tcp "+h.IP.String()+":10250: connect: no route to host")
+	b.has("kubectl -n "+pod[0]+" logs "+pod[1]+" 2>&1", "dial tcp "+h.IP.String()+":10250: connect: no route to host")
+	b.has("kubectl get nodes | grep "+h.Name, " Ready ")
+	b.has("sinfo -N | grep "+h.Name, "down")
+}
+
+// The cluster tells of the restart of a node as the node itself does.
+func TestTheClusterKnowsOfARestart(t *testing.T) {
+	b := newSeat(t)
+	src := netip.MustParseAddr("198.51.100.7")
+	h, who := world.Peers(b.d.Machine)[2], world.Staff(b.d.Machine)[0]
+	node := "kubectl get nodes | grep " + h.Name
+	bootID := "kubectl get node " + h.Name + " -o jsonpath={.status.nodeInfo.bootID}"
+	was := b.run(bootID)
+	at := func(down, boot time.Duration) {
+		now := time.Now()
+		box.Restart(box.NodeDeps(b.d, h.Name), src, now.Add(-down), now.Add(-boot))
+	}
+	at(20*time.Second, 0)
+	b.has(node, " Ready ")
+	at(60*time.Second, 10*time.Second)
+	b.has(node, " NotReady ")
+	b.has("kubectl describe node "+h.Name, "NodeStatusUnknown", "Kubelet stopped posting node status.")
+	at(200*time.Second, 100*time.Second)
+	b.has(node, " Ready ")
+	b.wants(bootID+"; echo", b.run("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+h.Name+" cat /proc/sys/kernel/random/boot_id 2>/dev/null"))
+	if b.run(bootID) == was {
+		t.Error("the node has the same boot")
+	}
+	on := "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '%s' 2>/dev/null"
+	b.has(fmt.Sprintf(on, "ss -ltnp; curl -s localhost:9400/metrics"), `0.0.0.0:9400`, "DCGM_FI_DEV_GPU_TEMP")
+	if s := b.run(fmt.Sprintf(on, "ps -eo etimes,args | grep -v grep | grep -e k8s.io -e /pause -e kubelet")); regexp.MustCompile(`(?m)^ *\d{4,} `).MatchString(s) {
+		t.Errorf("some of it is older than the machine:\n%s", s)
+	}
+	b.has("kubectl get pods -A -o wide | grep ' "+h.Name+" ' | grep nvidia-device-plugin", " 1 (")
 }

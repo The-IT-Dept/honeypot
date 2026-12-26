@@ -203,6 +203,7 @@ listeners:
   #- {service: portainer, addr: ":9002"}
   #- {service: jenkins, addr: ":8081"}
   #- {service: argocd, addr: ":8082"}
+  #- {service: gitlab, addr: ":8929"}
   #- {service: elasticsearch, addr: ":9200"}
   #- {service: kibana, addr: ":5601"}
   #- {service: grafana, addr: ":3001"}

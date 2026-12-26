@@ -183,8 +183,8 @@ func (x podRef) within(p *shell.Proc) *shell.Proc {
 	return &shell.Proc{Sys: b.Shell(shell.Options{Sess: p.Sess}).Sys(), Getenv: func(string) string { return "" }}
 }
 
-// behind is where a port of an address of the cluster's network leads to.
-func behind(p *shell.Proc, a netip.Addr, port int) (q *shell.Proc, to netip.AddrPort, ok bool) {
+// leadsTo is where a port of an address of the cluster's network leads to.
+func leadsTo(p *shell.Proc, a netip.Addr, port int) (q *shell.Proc, to netip.AddrPort, ok bool) {
 	s, pod, ok := inCluster(p, a)
 	if !ok {
 		return nil, to, false
@@ -213,7 +213,7 @@ func behind(p *shell.Proc, a netip.Addr, port int) (q *shell.Proc, to netip.Addr
 
 // clusterOpen says whether there is an answer from a port in the cluster's network, and joinCluster connects to it.
 func clusterOpen(p *shell.Proc, a netip.Addr, port int) bool {
-	q, to, ok := behind(p, a, port)
+	q, to, ok := leadsTo(p, a, port)
 	if !ok {
 		return false
 	}
@@ -225,7 +225,7 @@ func clusterOpen(p *shell.Proc, a netip.Addr, port int) bool {
 }
 
 func joinCluster(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
-	q, to, ok := behind(p, a, port)
+	q, to, ok := leadsTo(p, a, port)
 	if !ok {
 		return nil, refused
 	}

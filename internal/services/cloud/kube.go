@@ -21,7 +21,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -228,9 +227,13 @@ func kubePath(r *web.Req) {
 	if !ok {
 		return
 	}
+	way, to, _ := strings.Cut(sub, "/")
 	switch {
+	case way == "proxy" && slices.Contains([]string{"nodes", "pods", "services"}, x.Name):
+		kubeProxy(r, x, ns, name, to)
 	case strings.HasSuffix(x.Name, "reviews") && r.Method == http.MethodPost && name == "":
 		kubeReview(r, x, u)
+	case x.Name == "pods" && slices.Contains([]string{"log", "exec", "attach", "portforward"}, sub) && noRoute(r, x, ns, name, sub):
 	case sub == "log" && x.Name == "pods":
 		if o, ok := kubeFind(r, x, ns, name); ok {
 			kubeLog(r, ns, name, o)
@@ -270,16 +273,31 @@ func kubePath(r *web.Req) {
 	}
 }
 
+// noRoute answers for a pod on a node that is down.
+func noRoute(r *web.Req, x resource, ns, name, sub string) bool {
+	o, _ := kubeFind(r, x, ns, name)
+	node := web.Str(o, "spec", "nodeName")
+	why := box.NoRoute(r.Deps, r.Sess.Src.Addr(), node)
+	if why == "" {
+		return false
+	}
+	why = "error dialing backend: " + why
+	if sub == "log" {
+		_, at, _ := strings.Cut(why, "dial tcp ")
+		at, _, _ = strings.Cut(at, ": ")
+		why = "Get \"https://" + at + "/containerLogs/" + ns + "/" + name + "/" + cmp.Or(r.Q("container"), web.Str(o, "spec", "containers", "0", "name")) + "\": " + strings.TrimPrefix(why, "error dialing backend: ")
+	}
+	kubeFail(r, 500, "", why, nil)
+	return true
+}
+
 // view is the cluster as the source of a request sees it.
 func view(r *web.Req) cluster.View {
-	return cluster.View{Machine: world.Home(r.M), Now: r.Now, Did: box.OpenCluster(record(r))}
+	return cluster.View{Machine: r.M.Front(), Now: r.Now, Did: box.OpenCluster(record(r)), Load: box.NodeLoad(r.Deps, r.Sess.Src.Addr(), r.Now)}
 }
 
 // record is where what a source did to the cluster is kept, whichever machine of it answers.
 func record(r *web.Req) *vfs.Overlay {
-	if r.M.Beside == nil {
-		return r.FS().Overlay()
-	}
 	return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr()))
 }
 
@@ -321,6 +339,7 @@ func kubeGet(r *web.Req, x resource, ns, name string) {
 		kubeWatch(r, x, list)
 		return
 	}
+	defer r.Turn()() // to write it out is as much work as to find it
 	l := list()
 	if strings.Contains(r.Header.Get("Accept"), "as=Table") {
 		kubeSend(r, 200, kubeTable(r, x, l))

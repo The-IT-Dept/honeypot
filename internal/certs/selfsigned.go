@@ -28,7 +28,7 @@ import (
 // Kind is the program that made a certificate. Each has its own idea of what belongs in one.
 type Kind int
 
-// The kinds. The last four are signed by an authority that the same program made a moment before.
+// The kinds. The last five are signed by an authority that the same program made a moment before.
 const (
 	OpenSSL    Kind = iota // openssl req -x509, typed by whoever set up the web server
 	Snakeoil               // Debian's ssl-cert, which Postfix, Dovecot, PostgreSQL and others share
@@ -37,6 +37,7 @@ const (
 	Kubernetes             // kubeadm, for the API server
 	Kubelet
 	Webhook // kube-webhook-certgen, for the admission webhook of ingress-nginx
+	Site    // the organisation's own authority, for its git server
 )
 
 // The extensions of a certificate, by the last part of their identifiers.
@@ -246,7 +247,7 @@ func (s *SelfSigned) mint(name string) (*tls.Certificate, error) {
 			KeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign}, s.ca
 		t.SerialNumber = serial("serial", 8)
 		t.KeyUsage, t.ExtKeyUsage = x509.KeyUsageKeyEncipherment|x509.KeyUsageDigitalSignature, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		if s.Kind != MySQL && s.Kind != Webhook {
+		if s.Kind != MySQL && s.Kind != Webhook && s.Kind != Site {
 			t.DNSNames = t.DNSNames[1:] // the subject is not one of its names
 		}
 		if s.Kind == Kubernetes {

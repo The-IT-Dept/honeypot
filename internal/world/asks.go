@@ -129,8 +129,8 @@ func Note(m *identity.Machine, at Place, prefix string, width int) string {
 // website is where the site's own pages are, from the machine and its neighbours. It is empty if they are nowhere: another
 // program may have the port, and a note that leads to nothing is one that nobody wrote.
 func website(m *identity.Machine) string {
-	m = Home(m)
-	ports := serving(nil)
+	m = m.Front()
+	ports := serving(m, nil)
 	if len(ports.TCP) == 0 { // nobody has said
 		return "http://" + m.PrivateIP.String()
 	}
@@ -184,11 +184,11 @@ func (b *builder) asks() {
 	}
 	s := SignOf(m)
 	b.t.File("/usr/local/bin/"+s.Program, 0o755, m.Installed, s.script(m))
-	if m.Part != "" {
+	if m.Role != "" {
 		b.t.File("/etc/issue.net", 0o644, m.Installed, Banner(m))
 		b.t.File("/etc/ssh/sshd_config.d/10-banner.conf", 0o644, m.Installed, "Banner /etc/issue.net\n")
 	}
-	if j, ok := OldJob(m); ok && m.Part == "" && (len(serving(nil).TCP) == 0 || serving(nil).has("ray")) {
+	if j, ok := OldJob(m); ok && m.Role == "" && (len(serving(m, nil).TCP) == 0 || serving(m, nil).has("ray")) {
 		dir := "/tmp/ray/session_latest"
 		b.t.Each(func(p string, n *vfs.Node) {
 			if p == dir && n.Mode&fs.ModeSymlink != 0 { // to the session itself

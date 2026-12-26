@@ -44,7 +44,7 @@ func TestFromTheMachine(t *testing.T) {
 	run("traceroute -n "+w.Name, " 1  "+d.Machine.Gateway.String()+" ", " 2  "+w.Addr.String()+" ")
 	run("apt-get install -y nmap >/dev/null; nmap -sn "+w.Addr.String()+"/24", "("+w.Addr.String()+")", "("+bmc.All(d.Machine)[0].Addr.String()+")", "hosts up)")
 	run("nmap "+w.Addr.String(), "Nmap scan report for "+w.Name+"."+d.Machine.Domain+" (")
-	run("nmap "+w.Name, "443/tcp   open  https", "Not shown: 998 closed", "(1 host up)")
+	run("nmap "+w.Name, "443/tcp open  https", "Not shown: 998 closed", "(1 host up)")
 	run(ssh+"'show version'", w.Model, w.Serial)
 	run(ssh+"'enable'; "+ssh+"'show running-config'", "privileged mode required")
 	api := func(cmds, format string) string {
@@ -58,7 +58,7 @@ func TestFromTheMachine(t *testing.T) {
 	run(api(`"show nonsense"`, "json"), "invalid command")
 	run(api(`"show inventory"`, "json"), "unconverted command")
 	run(api(`"show lldp neighbors"`, "json"), d.Machine.Hostname)
-	for _, u := range bmc.All(d.Machine)[:7] {
+	for _, u := range bmc.All(d.Machine) {
 		run("curl -sk https://"+u.Host+"-bmc/redfish/v1/", "ServiceRoot")
 		run("curl -s -i http://"+u.Addr.String()+"/", "https://"+u.Addr.String())
 	}

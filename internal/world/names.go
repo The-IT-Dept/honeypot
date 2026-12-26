@@ -30,9 +30,13 @@ func ServingOf(m *identity.Machine) Serving {
 }
 
 // Scraped is what the Prometheus here reads, with what somebody called each job: the cards, the machine, itself and the
-// model.
+// model. The one on the monitoring machine reads the first machine's.
 func Scraped(m *identity.Machine) [4][2]string {
-	ip, pick := m.PrivateIP.String(), func(what string, choices ...string) string { return m.Pick("scrape/"+what, choices...) }
+	at := m
+	if m.Role == "monitor" { // which watches the first machine
+		at = m.Front()
+	}
+	ip, pick := at.PrivateIP.String(), func(what string, choices ...string) string { return m.Pick("scrape/"+what, choices...) }
 	return [4][2]string{{pick("cards", "dcgm", "dcgm-exporter", "gpu", "gpus", "nvidia"), ip + ":9400"}, {pick("node", "node", "node-exporter", "node_exporter", "hosts", "linux"), ip + ":9100"},
 		{"prometheus", "localhost:9090"}, {pick("model", "vllm", "inference", "llm", m.Story.Word("inference"), "models"), ip + ":8000"}}
 }

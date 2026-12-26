@@ -47,7 +47,7 @@ func KeyID(m *identity.Machine) string {
 
 // ServiceToken is a service account's token. It is signed with the key that lies on the control plane.
 func ServiceToken(m *identity.Machine, b Bound, now time.Time, life time.Duration) string {
-	m = Home(m)
+	m = m.Front()
 	at := now.Unix()
 	c := claims{Aud: []string{Issuer}, Exp: at + int64(life.Seconds()), Iat: at, Nbf: at, Iss: Issuer, Jti: m.Seed.UUID("kube/jti/" + b.NS + "/" + b.Account + "/" + b.Pod + now.Format(time.RFC3339)), Sub: "system:serviceaccount:" + b.NS + ":" + b.Account}
 	if len(b.For) > 0 {
@@ -66,20 +66,20 @@ func ServiceToken(m *identity.Machine, b Bound, now time.Time, life time.Duratio
 
 // AdminAccount is the service account that somebody made to run things with, and gave every right.
 func AdminAccount(m *identity.Machine) (ns, name string) {
-	return "kube-system", Home(m).Pick("kube/admin", "admin-user", "dashboard-admin", "cluster-ops", "deployer", "ci-admin", "platform-admin", "helm-admin")
+	return "kube-system", m.Front().Pick("kube/admin", "admin-user", "dashboard-admin", "cluster-ops", "deployer", "ci-admin", "platform-admin", "helm-admin")
 }
 
 // AdminToken is the token of that account, of the old kind that is kept in a secret and never ends.
-func AdminToken(m *identity.Machine) string { return signed(Home(m), adminText(m)) }
+func AdminToken(m *identity.Machine) string { return signed(m.Front(), adminText(m)) }
 
 // SecretToken is a token of that kind for any account, in the secret of that name.
 func SecretToken(m *identity.Machine, ns, account, secret string) string {
-	return signed(Home(m), secretText(m, ns, account, secret))
+	return signed(m.Front(), secretText(m, ns, account, secret))
 }
 
 // adminText is the token without its signature, for which no key has to be made.
 func adminText(m *identity.Machine) string {
-	m = Home(m)
+	m = m.Front()
 	ns, name := AdminAccount(m)
 	return secretText(m, ns, name, name+"-token")
 }
@@ -113,7 +113,7 @@ func signed(m *identity.Machine, text string) string {
 
 // AccountUID is the ID of a service account, which its tokens name.
 func AccountUID(m *identity.Machine, ns, name string) string {
-	return Home(m).Seed.UUID("kube/uid/serviceaccounts/" + ns + "/" + name)
+	return m.Front().Seed.UUID("kube/uid/serviceaccounts/" + ns + "/" + name)
 }
 
 // TokenOf reads a service account's token that this cluster signed, whoever did it: the key may be stolen. why is what

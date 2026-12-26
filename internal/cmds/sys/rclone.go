@@ -245,13 +245,15 @@ func (r *rcloneRun) keysOf(s spot) bool {
 	}
 	r.at = cmp.Or(get("region"), "us-east-1")
 	e := get("endpoint")
+	delete(r.opts, "--endpoint-url")
 	if e == "" {
 		return get("provider") == "" || strings.EqualFold(get("provider"), "AWS")
 	}
 	if !strings.Contains(e, "://") {
 		e = "https://" + e
 	}
-	return accounts.Hosts(hostOf(e))
+	r.opts["--endpoint-url"] = e
+	return r.store() != nil || accounts.Hosts(hostOf(e))
 }
 
 // hostOf is the host of an address, or nothing.
@@ -589,7 +591,7 @@ func (r *rcloneRun) bytes(s spot, name string) (b []byte, done func()) {
 	}
 	done = func() {}
 	at, _ := parseS3(s.full(name))
-	o, f := r.v.Get(accounts.Call{Region: r.at, Keys: r.keys, In: map[string]any{"Bucket": at.bucket, "Key": at.key}})
+	o, f := r.get(accounts.Call{Region: r.at, Keys: r.keys, In: map[string]any{"Bucket": at.bucket, "Key": at.key}})
 	if f != nil {
 		return nil, done
 	}

@@ -81,6 +81,9 @@ func New(d svc.Deps) (any, error) {
 			return nil, fmt.Errorf("ssh: option %s: %q: %w", k, v, err)
 		}
 	}
+	if box.Elsewhere(d) {
+		s.persona = "linux"
+	}
 	s.version = "SSH-2.0-" + world.OpenSSH(d.Machine)
 	if s.persona == "windows" {
 		s.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
@@ -101,7 +104,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	l := &login{s: s, sess: c.Sess, ctx: ctx}
 	grace := time.AfterFunc(loginGrace, func() { _ = c.Close() })
 	conn, err := ssh.NewServerConn(c, &ssh.ServerConfig{Version: s.version, HostKeys: s.keys, Methods: s.methods, MaxAuthTries: maxAuth,
-		Password: l.password, Garbled: l.garbled, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Go: c.Sess.Go, Memory: c.Hold,
+		Password: l.password, Garbled: l.garbled, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Banner: l.banner, Go: c.Sess.Go, Memory: c.Hold,
 		Panicked: func(v any, stack []byte) {
 			c.Sess.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(v), "stack": string(stack)}})
 		}})
@@ -166,6 +169,8 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 	}
 	no := c.Nowhere()
 	if no { // the password of nobody
+	} else if box.Elsewhere(l.s.d) {
+		no = !box.Admits(l.s.d, l.over(), src, name, e.Password, e.Key)
 	} else if e.Key != "" {
 		no = !a.Key(src, name, e.Key, known)
 	} else {
@@ -206,6 +211,23 @@ func (l *login) over() *vfs.Overlay {
 	return l.s.d.Homes.For(shell.HomeKey(l.sess.Src.Addr()))
 }
 
+const maxBanner = 16 << 10
+
+// banner is what sshd's configuration has it say before a login, on the machines that nobody reaches from outside.
+func (l *login) banner() string {
+	if !box.Elsewhere(l.s.d) {
+		return ""
+	}
+	files := l.over().As(0, 0)
+	conf, _ := files.ReadFile("/etc/ssh/sshd_config.d/10-banner.conf")
+	f := strings.Fields(string(conf[:min(len(conf), maxBanner)]))
+	if len(f) < 2 || !strings.EqualFold(f[0], "Banner") {
+		return ""
+	}
+	b, _ := files.ReadFile(f[1])
+	return string(b[:min(len(b), maxBanner)])
+}
+
 // refused tells the machine's logs of a try that failed, or of the end of a connection with nothing but those.
 func (l *login) refused(v box.Visit) {
 	if l.s.persona == "windows" || l.s.persona == "auto" && windowsUser(l.name) {
@@ -222,7 +244,7 @@ func (l *login) arrive(name string, v box.Visit) box.Visit {
 	if v.PID == 0 {
 		v.PID = shell.NextPID(l.s.d, l.sess.Src.Addr(), time.Now())
 	}
-	v.User, v.UID, v.From, v.Port, v.To, v.Method, v.Key, v.In = name, l.user.UID, l.sess.Src.Addr().String(), l.sess.Src.Port(), l.sess.DstPort, l.how, l.with, time.Now()
+	v.User, v.UID, v.From, v.Port, v.To, v.Method, v.Key, v.In = name, l.user.UID, l.sess.From().String(), l.sess.Src.Port(), l.sess.DstPort, l.how, l.with, time.Now()
 	if v.Failed && !box.Known(l.over(), name) {
 		v.UID = -1
 	}

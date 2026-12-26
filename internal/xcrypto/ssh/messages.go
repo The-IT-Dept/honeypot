@@ -28,6 +28,7 @@ const (
 	msgKexDHGexRequest      = 34
 	msgUserAuthRequest      = 50
 	msgUserAuthSuccess      = 52
+	msgUserAuthBanner       = 53
 	msgUserAuthInfoResponse = 61
 	msgGSSAPIComplete       = 63
 	msgGlobalRequest        = 80
@@ -49,6 +50,11 @@ const (
 )
 
 // These structures mirror the wire format; gossh.Marshal and Unmarshal read their tags.
+
+type userAuthBannerMsg struct {
+	Message  string `sshtype:"53"`
+	Language string
+}
 
 type disconnectMsg struct {
 	Reason   uint32 `sshtype:"1"`

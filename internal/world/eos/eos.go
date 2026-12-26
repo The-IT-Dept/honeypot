@@ -26,7 +26,7 @@ var Web func(svc.Deps, Switch) svc.Service
 
 // All are the switches of the cluster.
 func All(m *identity.Machine) []Switch {
-	m = world.Home(m)
+	m = m.Front()
 	s := m.Seed
 	stem := []string{"leaf", "tor-", "sw-", "leaf-", "eth-sw", "lf"}[s.Int("eos/stem", 6)]
 	pattern := []string{"%s%d", "%s%02d"}[s.Int("eos/width", 2)]

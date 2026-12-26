@@ -35,7 +35,7 @@ func (v View) usage(x Resource, ns string) (l []Obj) {
 		if x.Name == "nodes" {
 			if m := world.NodeOf(v.Machine, k.Name); m != nil {
 				mem := telemetry.MemoryAt(m, at)
-				add("", k.Name, web.At(k.Obj, "metadata", "labels"), web.O{"usage", use(min(telemetry.LoadAt(m, at)[0], float64(m.CPUs)), mem.Used())})
+				add("", k.Name, web.At(k.Obj, "metadata", "labels"), web.O{"usage", use(min(v.Load(m), float64(m.CPUs)), mem.Used())})
 			}
 			continue
 		}

@@ -20,7 +20,6 @@ import (
 	api "github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -30,9 +29,6 @@ import (
 func init() {
 	bin(kubectl, "kubectl")
 	bin(helm, "helm")
-	bin(sinfo, "sinfo")
-	bin(squeue, "squeue")
-	bin(slurm, "srun", "sbatch", "scancel", "scontrol", "sacct", "salloc")
 }
 
 const (
@@ -63,7 +59,7 @@ func home(p *shell.Proc) *vfs.Overlay {
 
 // view is the cluster as the source of the shell sees it.
 func view(p *shell.Proc) cluster.View {
-	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p))}
+	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p)), Load: box.NodeLoad(p.Deps, sourceOf(p), p.Now())}
 }
 
 // yamlOf writes an object the way kubectl does: sorted keys, two spaces, and lists no deeper than their names.
@@ -258,6 +254,9 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	case "top":
 		return kubeTop(p, o, who, args, ns)
 	case "get", "describe", "delete":
+		if at := o.get("raw", ""); at != "" && verb != "describe" {
+			return kubeRaw(ctx, p, who, pick(verb == "get", "GET", "DELETE"), at)
+		}
 		if len(args) == 0 {
 			if f := o.get("f", ""); verb != "describe" && f != "" {
 				b, err := p.FS.ReadFile(p.Path(f))
@@ -547,6 +546,10 @@ func podSpec(p *shell.Proc, ns, name, container string) (box.Spec, bool) {
 func podRun(ctx context.Context, p *shell.Proc, ns, name string, cmd []string, how inside, container string) int {
 	s, ok := podSpec(p, ns, name, container)
 	if !ok {
+		return 1
+	}
+	if why := box.NoRoute(p.Deps, sourceOf(p), s.Node); why != "" {
+		warn(p, "Error from server: error dialing backend: %s", why)
 		return 1
 	}
 	b := box.OpenPod(p.Deps, p.Sess, s)
@@ -934,141 +937,4 @@ func hostList(names []string) string {
 	}
 	flush()
 	return strings.Join(out, ",")
-}
-
-// queued are the jobs of Slurm in one of the states.
-func queued(p *shell.Proc, states ...string) []world.Queued {
-	return slices.DeleteFunc(world.Jobs(p.Deps.Machine, p.Now()), func(j world.Queued) bool { return !slices.Contains(states, j.State) })
-}
-
-func slurmNodes(p *shell.Proc) (states []string, by map[string][]string) {
-	m := p.Deps.Machine
-	by = map[string][]string{}
-	for _, j := range queued(p, "RUNNING") {
-		by["alloc"] = append(by["alloc"], j.Nodes...)
-	}
-	for _, h := range world.Peers(m)[:5] {
-		if !slices.Contains(by["alloc"], h.Name) {
-			by["idle"] = append(by["idle"], h.Name)
-		}
-	}
-	return []string{"alloc", "idle"}, by
-}
-
-func sinfo(_ context.Context, p *shell.Proc) int {
-	o, bad := getopt("N,Node l,long h,noheader R,list-reasons o:,format s,summarize V,version p:,partition n:,nodes a e", p.Args)
-	if bad != "" {
-		warn(p, "sinfo: unrecognized option '%s'\nTry \"sinfo --help\" for more information", bad)
-		return 1
-	}
-	if o.has("V") {
-		put(p, "slurm-wlm 23.11.4\n")
-		return 0
-	}
-	states, by := slurmNodes(p)
-	head := !o.has("h")
-	switch {
-	case o.has("R"):
-		put(p, "REASON               USER      TIMESTAMP           NODELIST\n")
-	case o.has("N"):
-		if head {
-			put(p, "NODELIST       NODES PARTITION STATE \n")
-		}
-		for _, s := range states {
-			for _, n := range by[s] {
-				say(p, "%-14s %5d %9s %-6s\n", n, 1, "batch*", s)
-			}
-		}
-	default:
-		if head {
-			put(p, "PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST\n")
-		}
-		for _, s := range states {
-			if n := by[s]; len(n) > 0 {
-				say(p, "%-9s %5s %10s %6d %6s %s\n", "batch*", "up", "infinite", len(n), s, hostList(n))
-			}
-		}
-	}
-	return 0
-}
-
-func squeue(_ context.Context, p *shell.Proc) int {
-	o, bad := getopt("u:,user h,noheader l,long a,all me p:,partition j:,jobs o:,format t:,states V,version w:,nodelist start", p.Args)
-	if bad != "" {
-		warn(p, "squeue: unrecognized option '%s'\nTry \"squeue --help\" for more information", bad)
-		return 1
-	}
-	if !o.has("h") {
-		put(p, "             JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n")
-	}
-	who := o.get("u", pick(o.has("me"), p.User.Name, ""))
-	for _, j := range queued(p, "PENDING", "RUNNING") {
-		if who == "" || who == j.User {
-			say(p, "%18d %9s %8s %8s %2s %10s %6d %s\n", j.ID, "batch", clip(j.Name, 8), clip(j.User, 8), pick(j.State == "RUNNING", "R", "PD"), j.Elapsed(p.Now()), j.Want, pick(j.State == "RUNNING", hostList(j.Nodes), "(Resources)"))
-		}
-	}
-	return 0
-}
-
-// slurm is the rest of the family: enough to answer, and to record what was asked for.
-func slurm(ctx context.Context, p *shell.Proc) int {
-	if slices.Contains(p.Args, "--version") || slices.Contains(p.Args, "-V") {
-		put(p, "slurm-wlm 23.11.4\n")
-		return 0
-	}
-	switch self(p) {
-	case "srun", "salloc":
-		o, bad := getopt("+N:,nodes n:,ntasks p:,partition G:,gpus gres: t:,time c:,cpus-per-task w:,nodelist J:,job-name pty mem: exclusive A:,account container-image: container-mounts: gpus-per-node:", p.Args)
-		if bad != "" || len(o.args) == 0 {
-			warn(p, "%s: fatal: No command given to execute.", self(p))
-			return 1
-		}
-		if !pause(ctx, p, 800*time.Millisecond) {
-			return 130
-		}
-		return p.Exec(ctx, o.args[0], o.args[1:]...)
-	case "sbatch":
-		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "sbatch"}})
-		say(p, "Submitted batch job %d\n", world.Jobs(p.Deps.Machine, p.Now())[0].ID+1)
-	case "scontrol":
-		if line := strings.Join(p.Args, " "); line == "ping" {
-			put(p, "Slurmctld(primary) at "+p.Deps.Machine.Story.Host("head")+" is UP\n")
-		} else if strings.HasPrefix(line, "show no") {
-			m := p.Deps.Machine
-			_, by := slurmNodes(p)
-			for _, s := range []string{"alloc", "idle"} {
-				for _, n := range by[s] {
-					if len(p.Args) > 2 && p.Args[2] != n {
-						continue
-					}
-					state, load := pick(s == "alloc", "ALLOCATED", "IDLE"), pick(s == "alloc", 38, 0.2)+float64(m.Seed.Int("slurm/load/"+n, 700))/100
-					if n == m.Hostname {
-						load = telemetry.LoadAt(m, p.Now())[0]
-					}
-					say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(s == "alloc", m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, state)
-				}
-			}
-		} else if strings.HasPrefix(line, "show jo") {
-			m := p.Deps.Machine
-			for _, j := range slices.Backward(queued(p, "PENDING", "RUNNING")) {
-				if len(p.Args) > 2 && p.Args[2] != strconv.Itoa(j.ID) {
-					continue
-				}
-				uid := 1000 + max(0, slices.Index(func() []string { s := world.Staff(m); return s[:] }(), j.User))
-				stamp := func(t time.Time) string { return pick(t.IsZero(), "Unknown", t.UTC().Format("2006-01-02T15:04:05")) }
-				say(p, "JobId=%d JobName=%s\n   UserId=%s(%d) GroupId=%[3]s(%[4]d) MCS_label=N/A\n   JobState=%[5]s Reason=%[6]s Dependency=(null)\n   RunTime=%[7]s TimeLimit=UNLIMITED TimeMin=N/A\n   StartTime=%[8]s EndTime=Unknown Deadline=N/A\n   Partition=batch AllocNode:Sid=%[9]s:%[10]d\n   NodeList=%[11]s\n   NumNodes=%[12]d NumCPUs=%[13]d NumTasks=%[12]d CPUs/Task=%[14]d\n   TresPerNode=gres/gpu:8\n\n",
-					j.ID, j.Name, j.User, uid, j.State, pick(j.State == "RUNNING", "None", "Resources"), j.Elapsed(p.Now()), stamp(j.Start), m.Story.Host("head"), 4000+j.ID%9000, hostList(j.Nodes), j.Want, j.Want*m.CPUs, m.CPUs)
-			}
-		} else if strings.HasPrefix(line, "show conf") {
-			put(p, world.SlurmConf(p.Deps.Machine))
-		}
-	case "sacct":
-		put(p, "JobID           JobName  Partition    Account  AllocCPUS      State ExitCode \n------------ ---------- ---------- ---------- ---------- ---------- -------- \n")
-		for _, j := range slices.Backward(queued(p, "RUNNING", "COMPLETED", "FAILED")) {
-			if root(p) || j.User == p.User.Name {
-				say(p, "%-12d %10s %10s %10s %10d %10s %8s \n", j.ID, clip(j.Name, 10), "batch", clip(p.Deps.Machine.Story.Team, 10), j.Want*p.Deps.Machine.CPUs, j.State, pick(j.State == "FAILED", "1:0", "0:0"))
-			}
-		}
-	}
-	return 0
 }

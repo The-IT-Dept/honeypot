@@ -160,6 +160,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Cra
 | --- | --- | --- | --- |
 | `docker` | 2375 | Docker Engine without TLS. A container is a pretend machine of its own with its image's files, in which the shell of this honeypot works: `apk`, `apt` and `yum` bring what they name, a mounted `/` is the host's, and `chroot` and `nsenter` lead out to it. A program from an image that somebody brings is listed, logged and recorded with its arguments and environment, and never runs | |
 | `registry` | 5000 | A container registry | |
+| `gitlab` | 443, 80 | GitLab: its API and git over HTTP, for whoever has the token that lies about. Port 80 leads to HTTPS, and every other has it. No listener is needed for the one [inside](#the-machines-behind-it) | |
 | `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well: exec, attach, cp, port-forward, debug and top included. Pods and daemon sets are containers as above, on the node that they land on, whose disk and processes are its own. Each install lets strangers in by a mistake of its own in its roles, on one in six of them to read only; tokens, certificates and roles count as they would, and so do those that a visitor makes. Services and pods answer at their addresses from the nodes and from pods, there also by name | |
 | `ingress-nginx` | 8443 | The admission webhook of an ingress-nginx from before 1.11.5 (CVE-2025-1974). A configuration that somebody puts into an Ingress is recorded, and refused as nginx refuses it: no library is ever loaded | |
 | `argo-workflows` | 2746 | Argo Workflows' server without logins. A workflow is one of the cluster's, `kubectl get wf` has it too, and its steps are pods as above. Over HTTP only, not gRPC, which `argo` needs `ARGO_HTTP1=true` for | |
@@ -168,6 +169,22 @@ A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Cra
 | `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
 | `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |
 | `prometheus`, `grafana` | 9090, 3000 | | |
+
+## The machines behind it
+
+The pretend machine belongs to a site, whose other machines its files, history and `/etc/hosts` name. They are there for whoever got in, and for nobody else: no listener is needed, nothing leaves the process, and one is only built when somebody first comes to it.
+
+| Machine | What answers there |
+| --- | --- |
+| The other GPU nodes | `ssh`, the exporters, the Slurm daemon and the kubelet, and a model on some |
+| The bastion | `ssh`, and the proxy |
+| The monitor | Prometheus, Alertmanager and Grafana |
+| The head | DNS for every name of the site in both directions, also as a whole zone; the Kubernetes API, etcd, Slurm, MLflow, and the PostgreSQL behind it, which has the database of the LiteLLM proxy too. The run whose checkpoints are on the disk is in both |
+| The file server | NFS exports, for `showmount` and `mount`, and MinIO with the files of MLflow's runs |
+| The git server | GitLab, with its `gitlab-ctl`, and the registry. Repositories can be cloned, and what is pushed stays there for the one who pushed it |
+| The switches and the management controllers | `ssh` with a password, their web pages and APIs, and IPMI. The gateway is one of the switches. A machine that is turned off through its controller is gone for whoever did it, until it is turned on again |
+
+`nc`, `curl`, `nmap`, `/dev/tcp`, `psql`, `git`, `ssh` and tunnels all find the same ports. `ssh` lets nobody guess: only a key that lies about, one the visitor added, or a password they set gets in, and then to a machine with a name, addresses, processes and files of its own, on which the same tools work. `ssh` goes into the background (`-f`, `-N`) and forwards local ports (`-L`); `-D` and `-R` are taken and do nothing. Large files are copied whole without being held in memory. Jobs that are given to Slurm run on the node it picks and leave their output, and a pod runs on the node that it names, with that node's disks, processes and addresses; those of a DaemonSet run on each. What a visitor changes on one of these machines is theirs alone, as everywhere. The events have the machine's name as [`machine`](logs.md#events).
 
 ## Databases, directories and files
 

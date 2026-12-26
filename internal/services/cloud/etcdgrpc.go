@@ -17,7 +17,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/grpc"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
@@ -94,7 +93,7 @@ func (n *etcdNotes) header(r *web.Req) string {
 }
 
 // compacted is the oldest revision that is left: the API server throws the older ones away every five minutes.
-func compacted(r *web.Req) int64 { return compactedAt(world.Home(r.M), r.Now) }
+func compacted(r *web.Req) int64 { return compactedAt(r.M.Front(), r.Now) }
 
 func compactedAt(m *identity.Machine, now time.Time) int64 {
 	return cluster.Rev(m, now.Truncate(5*time.Minute).Add(-5*time.Minute))

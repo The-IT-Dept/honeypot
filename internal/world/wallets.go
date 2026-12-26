@@ -159,7 +159,7 @@ func exchangeOf(m *identity.Machine) Exchange {
 // Has reports whether the owner keeps coins of a kind at home: ethereum, bitcoin, solana, monero, browser, phrase or
 // exchange, or has geth. Each install has some. A node that this install poses as has its owner's wallet too.
 func (w *Wallets) Has(m *identity.Machine, kind string) bool {
-	p := serving(nil)
+	p := serving(m, nil)
 	switch kind {
 	case "ethereum", "phrase":
 		return true
@@ -211,7 +211,7 @@ func (w *Wallets) lay(m *identity.Machine) {
 	}
 	if w.Has(m, "solana") {
 		text(".config/solana/id.json", 0o600, w.raw())
-		text(".config/solana/cli/config.yml", 0o644, "---\njson_rpc_url: "+pick(serving(nil).has("solana"), "http://127.0.0.1:8899", "https://api.mainnet-beta.solana.com")+"\nwebsocket_url: ''\nkeypair_path: "+w.Home+"/.config/solana/id.json\naddress_labels:\n  '11111111111111111111111111111111': System Program\ncommitment: confirmed\n")
+		text(".config/solana/cli/config.yml", 0o644, "---\njson_rpc_url: "+pick(serving(m, nil).has("solana"), "http://127.0.0.1:8899", "https://api.mainnet-beta.solana.com")+"\nwebsocket_url: ''\nkeypair_path: "+w.Home+"/.config/solana/id.json\naddress_labels:\n  '11111111111111111111111111111111': System Program\ncommitment: confirmed\n")
 	}
 	if w.Has(m, "monero") {
 		dir := m.Pick("wallet/monero", "Monero/wallets", "monero", ".monero", "xmr")
@@ -278,7 +278,7 @@ func (w *Wallets) BitcoinConf(m *identity.Machine, server bool) string {
 	if server {
 		return "server=1\nprune=" + strconv.Itoa(w.Prune(m)) + "\n" + s + "rpcallowip=0.0.0.0/0\nrpcbind=0.0.0.0\n"
 	}
-	if h := m.Story.Host("head"); !serving(nil).has("bitcoind") {
+	if h := m.Story.Host("head"); !serving(m, nil).has("bitcoind") {
 		s = "rpcconnect=" + h + "\n" + s
 	}
 	return s

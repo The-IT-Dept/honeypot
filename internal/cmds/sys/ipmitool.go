@@ -11,7 +11,6 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -230,11 +229,7 @@ func ipmiDo(ctx context.Context, p *shell.Proc, c bmc.Controller, args []string)
 		say(p, "\n    Instantaneous power reading:              %8.0f Watts\n    Minimum during sampling period:           %8.0f Watts\n    Maximum during sampling period:           %8.0f Watts\n    Average power reading over sample period: %8.0f Watts\n    IPMI timestamp:                           %s    Sampling period:                          00000001 Seconds.\n    Power reading state is:                   activated\n\n\n", w, w, w, w, now.UTC().Format("01/02/06 15:04:05 MST"))
 	case "fru ", "fru print", "fru list":
 		maker := map[string]string{bmc.NVIDIA: "NVIDIA", bmc.Dell: "DELL", bmc.HPE: "HPE", bmc.Supermicro: "Supermicro", bmc.Lenovo: "Lenovo"}[c.Make]
-		board := c.Serial
-		if c.Make == bmc.NVIDIA {
-			board = world.BoardSerial(board)
-		}
-		put(p, "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Chassis Serial        : "+c.Serial+"\n Board Mfg Date        : Unspecified\n Board Mfg             : "+maker+"\n Board Product         : "+c.Model+"\n Board Serial          : "+board+"\n Product Manufacturer  : "+maker+"\n Product Name          : "+c.Model+"\n Product Part Number   : "+c.SKU+"\n Product Serial        : "+c.Serial+"\n\n")
+		put(p, "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Chassis Serial        : "+c.Serial+"\n Board Mfg Date        : Unspecified\n Board Mfg             : "+maker+"\n Board Product         : "+c.Model+"\n Board Serial          : "+c.Board+"\n Product Manufacturer  : "+maker+"\n Product Name          : "+c.Model+"\n Product Part Number   : "+c.SKU+"\n Product Serial        : "+c.Serial+"\n\n")
 	case "sel ", "sel info":
 		l := c.Log()
 		put(p, fmt.Sprintf("SEL Information\nVersion          : 1.5 (v1.5, v2 compliant)\nEntries          : %d\nFree Space       : 16368 bytes \nPercent Used     : 0%%\nLast Add Time    : %s\nLast Del Time    : Not Available\nOverflow         : false\nSupported Cmds   : 'Reserve' \n", len(l), time.Unix(l[len(l)-1].At, 0).UTC().Format("01/02/06 15:04:05 MST")))

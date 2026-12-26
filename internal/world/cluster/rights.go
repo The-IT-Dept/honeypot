@@ -283,7 +283,7 @@ func (a Ask) Denied(u User) string {
 
 // TokenUser is the user that a token is of. ok is false for one that nobody gave out.
 func (v View) TokenUser(token string) (u User, ok bool) {
-	home := world.Home(v.Machine)
+	home := v.Machine.Front()
 	if token == world.Bait(home).KubeToken {
 		return joiner(home), true
 	}

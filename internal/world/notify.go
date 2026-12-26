@@ -31,7 +31,7 @@ func init() {
 
 // SendersOf are those of an install.
 func SendersOf(m *identity.Machine) Senders {
-	m = Home(m)
+	m = m.Front()
 	k := func(name string, n int) string { return Token(m.Seed, "senders/"+name, alnum, n) }
 	upper := func(name string, n int) string {
 		return Token(m.Seed, "senders/"+name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", n)
@@ -54,6 +54,11 @@ func NotifyFiles(m *identity.Machine) (script, env string) {
 	return base + ".sh", base + m.Pick("senders/env", ".env", ".conf", ".env")
 }
 
+// billing is the directory, in the home of the one who has it, of what the bills are made with.
+func billing(m *identity.Machine) string {
+	return m.Pick("senders/usage", "usage", "billing", "chargeback", "gpu-hours", "credits", "cost-report")
+}
+
 // notify puts them there, and with whoever writes the bills for the hours on the GPUs what those are made with.
 func (b *builder) notify(put func(name string, mode fs.FileMode, at time.Time, data string)) {
 	t, m, at := b.t, b.m, b.m.Installed
@@ -70,7 +75,7 @@ func (b *builder) notify(put func(name string, mode fs.FileMode, at time.Time, d
 		"curl -‹fsS -m 10|sS -m 5|fsS -m 15› -H \"Authorization: Bearer $SLACK_BOT_TOKEN\" -d \"channel=$SLACK_CHANNEL\" --data-urlencode \"text=$‹msg|text|what›\" https://slack.com/api/chat.postMessage >/dev/null\n"+
 		"h=$(date +%H)\nif [ \"$h\" -ge ‹22|21|23› ] || [ \"$h\" -lt ‹07|06|08› ]; then\n  curl -‹fsS -m 10|sS -m 5|fsS -m 15› -u \"$TWILIO_ACCOUNT_SID:$TWILIO_AUTH_TOKEN\" --data-urlencode \"From=$TWILIO_FROM\" --data-urlencode \"To=$ONCALL\" --data-urlencode \"Body=$‹msg|text|what›\" \"https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/Messages.json\" >/dev/null\nfi\n"))
 
-	dir := m.Pick("senders/usage", "usage", "billing", "chargeback", "gpu-hours", "credits", "cost-report")
+	dir := billing(m)
 	put(dir+"/.env", 0o600, at, "STRIPE_SECRET_KEY="+s.Stripe+"\n"+oneOf(m, "‹STRIPE_CURRENCY=usd|CURRENCY=usd|DRY_RUN=1|PRICE_PER_HOUR=2.10|MONTH_CLOSE=1›")+"\nSENDGRID_API_KEY="+s.SendGrid+"\nREPORT_FROM="+s.Mail+"\nREPORT_TO="+m.Pick("senders/finance", "finance", "accounts", "billing")+"@"+m.Domain+"\n")
 	project := m.Story.Names(story.Experiment, 1)[0]
 	put(dir+"/invoice.py", 0o644, at, oneOf(m, "\"\"\"‹Draft invoices for GPU hours, from sacct.|One draft invoice for each outside project, monthly.|GPU hours to Stripe drafts.› ‹Test mode until finance signs it off.|Still in test mode.|Nothing real is charged yet.›\"\"\"\nimport collections\nimport os\nimport subprocess\nimport sys\n\nimport requests\n\n‹RATE|PRICE|CENTS› = ‹210|185|240|275›  # cents an hour\nAPI = \"https://api.stripe.com/v1\"\nauth = (os.environ[\"STRIPE_SECRET_KEY\"], \"\")\n\n\ndef hours(since):\n    out = subprocess.run([\"sacct\", \"-aXnP\", \"-S\", since, \"-o\", \"account,elapsedraw,alloctres\"],\n                         capture_output=True, text=True).stdout\n    total = collections.Counter()\n    for line in out.splitlines():\n        account, secs, tres = line.split(\"|\")\n        gpus = [t.split(\"=\")[1] for t in tres.split(\",\") if t.startswith(\"gres/gpu=\")]\n        if gpus:\n            total[account] += int(secs) * int(gpus[0]) / 3600\n    return total\n\n\n"+

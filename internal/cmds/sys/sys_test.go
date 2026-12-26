@@ -676,7 +676,7 @@ func TestFullScreenProgramsQuit(t *testing.T) {
 
 func TestPasswordsTypedIntoClientsAreKept(t *testing.T) {
 	b := newSeat(t)
-	if s := b.console("hunter2\nhunter3\nhunter4\n", "ssh ops@"+world.Peers(b.d.Machine)[0].Name); strings.Contains(s, "hunter") {
+	if s := b.console("hunter2\n", "ssh -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=no ops@"+world.Peers(b.d.Machine)[0].Name); strings.Contains(s, "hunter") {
 		t.Errorf("the password was echoed: %q", s)
 	}
 	var got []string

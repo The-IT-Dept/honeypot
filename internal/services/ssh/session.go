@@ -363,5 +363,5 @@ func (l *login) remote() string {
 	if l.windows {
 		to = m.WinIP
 	}
-	return strings.Join([]string{l.sess.Src.Addr().String(), itoa(l.sess.Src.Port()), to.String(), itoa(l.sess.DstPort)}, " ")
+	return strings.Join([]string{l.sess.From().String(), itoa(l.sess.Src.Port()), to.String(), itoa(l.sess.DstPort)}, " ")
 }

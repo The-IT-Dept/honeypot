@@ -95,11 +95,12 @@ type Req struct {
 	Body []byte
 	Now  time.Time
 
-	args map[string]string
-	kept *budget.Meter
-	some int // held, and not charged yet
-	in   any
-	read bool
+	args   map[string]string
+	turned bool // it has had its turn at the processor
+	kept   *budget.Meter
+	some   int // held, and not charged yet
+	in     any
+	read   bool
 }
 
 // Arg is what a {name} of the route's path matched.
@@ -172,6 +173,27 @@ func (r *Req) Hold(n int) bool {
 	}
 	n, r.some = r.some, 0
 	return r.kept.Take(r.Context(), n)
+}
+
+// Back gives back what Hold charged for something that is not needed any more.
+func (r *Req) Back(n int) {
+	if r.some -= n; r.some < 0 {
+		r.kept.Back(-r.some)
+		r.some = 0
+	}
+}
+
+// Turn waits for the processor, for a request that means work: a source has only so many at a time. The turn is over when
+// the answer begins to go out, or leave is called.
+func (r *Req) Turn() (leave func()) {
+	if r.turned {
+		return func() {}
+	}
+	r.turned = true
+	ctx, leave := budget.Turn(r.Context())
+	r.W.Before(leave)
+	r.Request = r.WithContext(ctx)
+	return leave
 }
 
 // Passing is for a piece of a stream: what Hold charges from here on is given back when the piece has gone.

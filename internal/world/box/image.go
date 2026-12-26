@@ -483,7 +483,7 @@ func (b *Box) lay() {
 	l := layers.files[b.Layer]
 	layers.Unlock()
 	for _, i := range l {
-		put(b.FS(), i.Path, i)
+		Put(b.FS(), i.Path, i)
 	}
 }
 

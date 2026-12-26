@@ -42,6 +42,8 @@ type ServerConfig struct {
 	// Garbled, if set, is told of a password whose message ends the connection.
 	Garbled func(c *Conn, password string)
 
+	// Banner, if set, is what the client is told before its first attempt is answered.
+	Banner func() string
 	// ClientInit, if set, is told what the client offered in its first key exchange.
 	ClientInit func(ClientInit)
 	// Go starts a goroutine. It must recover from a panic in f.
@@ -310,6 +312,13 @@ func (c *Conn) authenticate() error {
 		}
 		if n == 0 {
 			c.user, c.service = req.User, req.Service
+			if c.config.Banner != nil {
+				if s := c.config.Banner(); s != "" {
+					if err := c.transport.writePacket(gossh.Marshal(&userAuthBannerMsg{Message: s})); err != nil {
+						return err
+					}
+				}
+			}
 		} else if c.user != req.User || c.service != req.Service {
 			return fatal(fmt.Sprintf("Change of username or service not allowed: (%s,%s) -> (%s,%s)", c.user, c.service, req.User, req.Service))
 		}

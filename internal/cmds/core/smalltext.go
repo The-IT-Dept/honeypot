@@ -1428,6 +1428,25 @@ func packedGrep(ctx context.Context, p *shell.Proc) int {
 	}
 	status := 1
 	for _, n := range files {
+		args := opts
+		if len(files) > 1 && names {
+			args = append([]string{"-H", "--label=" + n}, opts...)
+		}
+		ran := func(st int) {
+			if st == 0 && status == 1 {
+				status = 0
+			} else if st > 1 {
+				status = st
+			}
+		}
+		if i, err := p.FS.Stat(loc(p, n)); err == nil && i.Len() > tooBig && family(name) == "gzip" { // as the script does it
+			line := "gzip -cdf -- " + shellQuote(n, true, false, true) + " | grep"
+			for _, a := range append(args, "-") {
+				line += " " + shellQuote(a, true, false, true)
+			}
+			ran(with(p, nil, nil, nil).Script(ctx, line))
+			continue
+		}
 		b, err := unpackFor(ctx, p, n)
 		if err != nil {
 			switch family(name) {
@@ -1441,15 +1460,7 @@ func packedGrep(ctx context.Context, p *shell.Proc) int {
 			status = 2
 			continue
 		}
-		args := opts
-		if len(files) > 1 && names {
-			args = append([]string{"-H", "--label=" + n}, opts...)
-		}
-		if st := with(p, bytes.NewReader(b), nil, nil).Exec(ctx, "grep", append(args, "-")...); st == 0 && status == 1 {
-			status = 0
-		} else if st > 1 {
-			status = st
-		}
+		ran(with(p, bytes.NewReader(b), nil, nil).Exec(ctx, "grep", append(args, "-")...))
 	}
 	return status
 }

@@ -42,6 +42,13 @@ const (
 	End
 )
 
+// Unsettled reports whether Settled has anything left to give for by.
+func (o *Overlay) Unsettled(by any) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.fresh[by]) > 0
+}
+
 // Settled returns the files that by wrote and has finished with, by path, and does not return them again until they
 // change. That is so when a whole line went by without a change, or when it was given a mode or another name.
 func (o *Overlay) Settled(by any, when When) []Written {

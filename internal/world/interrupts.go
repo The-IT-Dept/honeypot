@@ -30,14 +30,14 @@ func interrupts(m *identity.Machine, now time.Time) []byte {
 		fmt.Fprintf(&b, " %s %4d-%-8s  %s\n", chip, vector, kind, name)
 	}
 	device(0, 0, 38, "IR-IO-APIC", 2, "edge", "timer")
-	device(8, m.Body.Int("irq/rtc", m.CPUs), 1, "IR-IO-APIC", 8, "edge", "rtc0")
-	device(9, m.Body.Int("irq/acpi", m.CPUs), 0, "IR-IO-APIC", 9, "fasteoi", "acpi")
-	n := 180 + m.Body.Int("irq/nvme", 200)
+	device(8, m.Own().Int("irq/rtc", m.CPUs), 1, "IR-IO-APIC", 8, "edge", "rtc0")
+	device(9, m.Own().Int("irq/acpi", m.CPUs), 0, "IR-IO-APIC", 9, "fasteoi", "acpi")
+	n := 180 + m.Own().Int("irq/nvme", 200)
 	msi := func(pci string) string { return "IR-PCI-MSIX-0000:" + pci }
 	for i, d := range Disks(m) {
 		for q := range 17 {
 			l := fmt.Sprintf("nvme%dq%d", i, q)
-			device(n, (q*m.CPUs/16+i)%m.CPUs, pick(q == 0, int64(20+m.Body.Int("irq/"+l, 60)), since(l, pick(d.Boot, 0.9, 2.4))), msi(d.PCI), q, "edge", l)
+			device(n, (q*m.CPUs/16+i)%m.CPUs, pick(q == 0, int64(20+m.Own().Int("irq/"+l, 60)), since(l, pick(d.Boot, 0.9, 2.4))), msi(d.PCI), q, "edge", l)
 			n++
 		}
 	}
@@ -49,7 +49,7 @@ func interrupts(m *identity.Machine, now time.Time) []byte {
 		if r.Driver == "mlx5_core" {
 			own, queue = "mlx5_async0@pci:0000:"+r.PCI, "mlx5_comp%d@pci:0000:"+r.PCI
 		}
-		device(n, m.Body.Int(fmt.Sprint("irq/nic/", i), m.CPUs), since(own, 0.3), msi(r.PCI), 0, "edge", own)
+		device(n, m.Own().Int(fmt.Sprint("irq/nic/", i), m.CPUs), since(own, 0.3), msi(r.PCI), 0, "edge", own)
 		n++
 		for q := range 8 {
 			l := fmt.Sprintf(queue, q)
@@ -60,7 +60,7 @@ func interrupts(m *identity.Machine, now time.Time) []byte {
 	for i, g := range m.GPUs {
 		device(irq(m)+i, (i*m.CPUs/16+3)%m.CPUs, since(fmt.Sprint("gpu/", i), 41), msi(strings.ToLower(g.BusID[9:])), 0, "edge", "nvidia")
 	}
-	r := m.Body.Rand("irq/share")
+	r := m.Own().Rand("irq/share")
 	for _, x := range []struct {
 		name, what string
 		rate       float64 // on each processor

@@ -33,12 +33,12 @@ var CaddyBuilt = time.Date(2026, 11, 5, 1, 3, 0, 0, time.UTC)
 // Secured reports whether the machine's site has HTTPS. The process has Go's TLS and no other, and what a server says of
 // itself has to agree with how it shakes hands: so such a site has Caddy in front, which is written in Go, and nginx is
 // only where nobody can compare the two.
-func Secured() bool { return serving(nil).has("https") }
+func Secured() bool { return front(nil).has("https") }
 
 // Answering reports whether something answers on a port, and what: another service here that asks it must be told the same as
 // anybody else.
-func Answering(port uint16) (service string, ok bool) {
-	service, ok = serving(nil).TCP[port]
+func Answering(m *identity.Machine, port uint16) (service string, ok bool) {
+	service, ok = serving(m, nil).TCP[port]
 	return service, ok
 }
 

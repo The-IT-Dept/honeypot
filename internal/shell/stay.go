@@ -134,6 +134,9 @@ func (s *Shell) release() {
 // settleAll tells OnFile of every file that the visitor has not finished with. When hundreds leave at once, that is a
 // lot of work.
 func (s *Sys) settleAll() {
+	if !s.overlay().Unsettled(s.Sess) { // as nearly always, and a turn may take seconds to come
+		return
+	}
 	turn := s.Deps.Budget.Turns().Runner(s.Sess.Src.Addr())
 	turn.Enter(context.Background())
 	defer turn.Leave()

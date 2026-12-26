@@ -39,6 +39,16 @@ func TestWormInTheCluster(t *testing.T) {
 
 	// The kubelet runs a command in every pod that has a shell.
 	k := webtest.With(t, "kubelet", w.Deps)
+	log := ""
+	for range 50 { // it has to get going
+		if _, log = k.Do("GET", "/containerLogs/kube-system/"+here+"/c", ""); log != "" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(log, "on "+testMachine.Hostname) {
+		t.Errorf("its log: %q", log)
+	}
 	ran := 0
 	for _, p := range web.List(k.JSON(200, "GET", "/pods", ""), "items") {
 		_, b := k.Do("POST", "/run/"+web.Str(p, "metadata", "namespace")+"/"+web.Str(p, "metadata", "name")+"/"+web.Str(p, "spec", "containers", "0", "name"), "cmd=id", "Content-Type: application/x-www-form-urlencoded")
@@ -48,9 +58,6 @@ func TestWormInTheCluster(t *testing.T) {
 	}
 	if ran < 2 {
 		t.Errorf("a command ran in %d pods", ran)
-	}
-	if _, b := k.Do("GET", "/containerLogs/kube-system/"+here+"/c", ""); !strings.Contains(b, "on "+testMachine.Hostname) {
-		t.Errorf("its log: %q", b)
 	}
 
 	// Rights that are written to etcd are rights.

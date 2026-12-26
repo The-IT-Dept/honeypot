@@ -108,13 +108,13 @@ func litellm(d svc.Deps) *web.App {
 		web.On("GET", "/model/info", keyed(info)), web.On("GET", "/v1/model/info", keyed(info)),
 		web.On("POST", "/key/generate", keyed(liteKey)), web.On("GET", "/key/info", keyed(liteKeyInfo)),
 		web.On("GET", "/key/list", keyed(func(r *web.Req) {
-			r.JSON(200, web.O{"keys", web.A{r.M.Seed.Hex("litellm/key/1", 64), r.M.Seed.Hex("litellm/key/2", 64)}, "total_count", 2, "current_page", 1, "total_pages", 1})
+			r.JSON(200, web.O{"keys", web.A{world.ProxyKey(r.M, 1), world.ProxyKey(r.M, 2)}, "total_count", 2, "current_page", 1, "total_pages", 1})
 		})),
 		web.On("POST", "/user/new", keyed(liteKey)),
 		web.On("GET", "/user/info", keyed(func(r *web.Req) {
-			r.JSON(200, web.O{"user_id", "default_user_id", "user_info", web.O{"user_role", "proxy_admin", "max_budget", nil, "spend", 412.77}, "keys", web.A{}, "teams", web.A{}})
+			r.JSON(200, web.O{"user_id", "default_user_id", "user_info", web.O{"user_role", "proxy_admin", "max_budget", nil, "spend", world.ProxySpent(r.M)}, "keys", web.A{}, "teams", web.A{}})
 		})),
-		web.On("GET", "/spend/logs", keyed(func(r *web.Req) { r.JSON(200, web.A{}) })), web.On("GET", "/global/spend", keyed(func(r *web.Req) { r.JSON(200, web.O{"spend", 412.77, "max_budget", 0}) })),
+		web.On("GET", "/spend/logs", keyed(func(r *web.Req) { r.JSON(200, web.A{}) })), web.On("GET", "/global/spend", keyed(func(r *web.Req) { r.JSON(200, web.O{"spend", world.ProxySpent(r.M), "max_budget", 0}) })),
 		web.On("POST", "/login", liteLogin), web.On("POST", "/v2/login", liteLogin),
 		web.On("POST", "/mcp-rest/test/connection", keyed(liteMCP)), web.On("POST", "/mcp-rest/test/tools/list", keyed(liteMCP)),
 		web.On("POST", "/guardrails/test_custom_code", keyed(liteGuard)), web.On("POST", "/prompts/test", keyed(func(r *web.Req) { liteTemplate(r, l.chat) })),

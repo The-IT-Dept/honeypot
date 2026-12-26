@@ -75,7 +75,7 @@ func RunsOn(m *identity.Machine, product string, port uint16) string {
 	if javaPorts[product] != 0 {
 		return product
 	}
-	if product == Geth && serving(nil).has(Geth) {
+	if product == Geth && serving(m, nil).has(Geth) {
 		return Geth
 	}
 	return Away
@@ -239,7 +239,7 @@ func siteOf(m *identity.Machine) *Site {
 
 // caddyfile is the configuration of a Caddy that answers as the one on the network does.
 func caddyfile(m *identity.Machine) string {
-	ports, s := serving(nil), siteOf(m)
+	ports, s := serving(m, nil), siteOf(m)
 	var b strings.Builder
 	b.WriteString("{\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n(common) {\n\troot * " + Root + "\n\tlog {\n\t\toutput file " + CaddyLog + "\n\t}\n}\n")
 	// A name that is not this machine's is for the proxy that knows all of them. What that has nothing for is the site.
@@ -303,7 +303,7 @@ func siteBlock(m *identity.Machine, routes []Route, first bool) string {
 func (b *builder) siteFiles(caddyGID int) {
 	t, m, s := b.t, b.m, siteOf(b.m)
 	roots := map[string]bool{Root: false}
-	if slices.ContainsFunc(serving(nil).webPorts(), func(p uint16) bool { return p != 80 && p != 443 }) {
+	if slices.ContainsFunc(serving(m, nil).webPorts(), func(p uint16) bool { return p != 80 && p != 443 }) {
 		roots[SecondRoot(m)] = true
 	}
 	for root, second := range roots {

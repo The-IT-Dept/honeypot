@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"slices"
 	"strconv"
@@ -73,7 +74,7 @@ func (b *builder) homes() {
 	put(".aws/credentials", 0o600, m.Installed, fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", bait.AWSID, bait.AWSSecret))
 	put(".aws/config", 0o600, m.Installed, "[default]\nregion = "+m.Region()+"\noutput = json\n")
 	_, pub := SSHKey(m, "user/"+s[0], s[0]+"@"+m.Story.Host("bastion"))
-	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Hostname) // the one that takes the admin from node to node
+	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Front().Hostname) // the one that takes the admin from node to node
 	put(".ssh/authorized_keys", 0o600, m.Installed, pub+mine)
 	put(".bash_history", 0o600, day(1, ".bash_history"), habit(m, "root", "nvidia-smi", "nvidia-smi topo -m", "‹df -h|df -h /raid|df -hT›", "cat /proc/mdstat", "docker ps -a", "hf download "+Served(m)+" --local-dir "+job.Model, "vim serve-"+short+".sh", "./serve-"+short+".sh", "docker logs -f vllm-"+short, "curl ‹-s localhost:8000/v1/models|localhost:8000/health|-s localhost:8000/version|-s localhost:8000/metrics›", "‹watch -n1 nvidia-smi|watch nvidia-smi|nvtop|nvidia-smi dmon -c 10›",
 		"ibstat | grep -E 'State|Rate'", "nvsm show health", "dcgmi diag -r 1", "systemctl status nvidia-fabricmanager", "journalctl -u docker ‹-n 50|-n 100|-e|--since today›", "aws s3 sync "+pl.Ckpt+"/"+run+" s3://"+CheckpointBucket(m)+"/"+run, "crontab -l", "apt list --upgradable", "ipmitool lan print 1", "scontrol show node "+m.Hostname, "kubectl get nodes", "exit"))
@@ -88,8 +89,7 @@ func (b *builder) homes() {
 	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s\n  User %s\n  StrictHostKeyChecking no\n\nHost "+m.Story.Host("bastion")+"\n  HostName %s\n  User %[2]s\n", m.Story.Nodes(5), s[0], p[5].IP))
 	var known strings.Builder
 	for _, h := range p[:6] {
-		_, k := SSHKey(m, "host/"+h.Name, "")
-		known.WriteString(h.Name + "," + h.IP.String() + " " + strings.TrimSpace(k) + "\n")
+		known.WriteString(h.Name + "," + h.IP.String() + " " + HostKey(m, h.IP) + "\n")
 	}
 	put(".ssh/known_hosts", 0o600, m.Installed, known.String())
 	put(".kube/config", 0o600, m.Installed, KubeConfig(m, "kubernetes-admin"))
@@ -101,7 +101,7 @@ func (b *builder) homes() {
 	skel("/home/"+s[1], 1001, day(2, "home"))
 	put(".netrc", 0o600, m.Installed, "machine api.wandb.ai\n  login user\n  password "+bait.WandB+"\n")
 	put(".cache/huggingface/token", 0o600, m.Installed, bait.HF)
-	put(".gitconfig", 0o644, m.Installed, "[user]\n\tname = "+s[1]+"\n\temail = "+s[1]+"@"+m.Domain+"\n[pull]\n\trebase = true\n")
+	put(".gitconfig", 0o644, m.Installed, "[user]\n\tname = "+s[1]+"\n\temail = "+s[1]+"@"+m.Domain+"\n[pull]\n\trebase = true\n[credential]\n\thelper = store\n")
 	put(".git-credentials", 0o600, m.Installed, "https://"+s[1]+":"+bait.GitLab+"@git."+m.Domain+"\n")
 	put("pretrain/.env", 0o600, m.Installed, fmt.Sprintf("WANDB_API_KEY=%s\nHF_TOKEN=%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nS3_ENDPOINT=http://"+m.Story.Host("storage")+":9000\nMLFLOW_TRACKING_URI=http://mlflow.%s:5000\nDATABASE_URL=postgresql://mlflow:%s@"+m.Story.Host("head")+":5432/mlflow\n", bait.WandB, bait.HF, bait.S3ID, bait.S3Secret, m.Domain, bait.DBPassword))
 	put("pretrain/train.py", 0o644, m.Installed, own(m, trainPy))
@@ -127,14 +127,17 @@ func (b *builder) homes() {
 		put("pretrain/AGENTS.md", 0o644, m.Installed, agentsFile(m))
 	}
 	b.repository(put, home+"/pretrain", begun)
-	usual := append([]string{"cd pretrain", "./launch.sh", "tail ‹-f|-n 50|-F› wandb/latest-run/files/output.log", "nvidia-smi ‹dmon -s pucm -c 5|topo -m|-L|dmon›", "ls -lh " + pl.Ckpt + "/" + run, "du -sh " + pl.Ckpt + "/*", "wandb login", "squeue", "python -c 'import torch; print(torch.cuda.‹device_count()|is_available()|get_device_name(0)›)'", "git ‹pull|status|log --oneline|diff›"}, WalletsOf(m).habits(m)...)
+	usual := []string{"cd pretrain", "./launch.sh", "tail ‹-f|-n 50|-F› wandb/latest-run/files/output.log", "nvidia-smi ‹dmon -s pucm -c 5|topo -m|-L|dmon›", "ls -lh " + pl.Ckpt + "/" + run, "du -sh " + pl.Ckpt + "/*", "wandb login", "squeue", "python -c 'import torch; print(torch.cuda.‹device_count()|is_available()|get_device_name(0)›)'", "git ‹pull|status|log --oneline|diff›"}
+	if m.Role == "" { // the only one that has coins
+		usual = append(usual, WalletsOf(m).habits(m)...)
+	}
 	put(".bash_history", 0o600, day(2, ".bash_history"), habit(m, s[1], append(usual, "export WANDB_API_KEY="+bait.WandB)...))
 	b.assistants(2, home, func(what string) time.Time { return day(2, what) }, put)
 
 	skel("/home/"+s[2], 1002, m.Installed)
 	put(".docker/config.json", 0o600, m.Installed, fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", m.Domain, b64("ci:"+bait.Registry)))
 	_, ci := SSHKey(m, "user/"+s[2], "ci@git")
-	_, deploy := SSHKey(m, "jenkins", "jenkins@"+m.Hostname) // whose private half is in the store of Jenkins
+	_, deploy := SSHKey(m, "jenkins", "jenkins@"+m.Front().Hostname) // whose private half is in the store of Jenkins
 	put(".ssh/authorized_keys", 0o600, m.Installed, ci+deploy)
 	put(".config/gh/hosts.yml", 0o600, m.Installed, GitHubHosts(m))
 	put("deploy.sh", 0o755, m.Installed, oneOf(m, "#!/bin/bash\n‹set -e|set -euo pipefail|# deploy.sh image|# pull an image from our registry›\n‹source|.› "+pl.Registry+"\necho \"$REGISTRY_PASSWORD\" | docker login -u \"$REGISTRY_USER\" --password-stdin \"$REGISTRY\"‹| >/dev/null›\ndocker pull \"$REGISTRY/${1:?‹image|usage: deploy.sh IMAGE|which image|name›}\"\n"))
@@ -210,11 +213,30 @@ if __name__ == "__main__":
 func trainLog(m *identity.Machine) string {
 	var b strings.Builder
 	r, x := m.Seed.Rand("trainlog"), trained(m)
-	loss, end := 2.05+0.5*r.Float64(), int(x.ended.Sub(x.begun)/x.step)/10*10
+	loss, end := lossOf(r), int(x.ended.Sub(x.begun)/x.step)/10*10
 	for i := end - 2900 - 10*r.IntN(90); i <= end; i += 10 {
 		fmt.Fprintf(&b, "step %d loss %.4f %.3fs/it\n", i, loss-float64(i-end)*0.000002+r.Float64()*0.03, x.step.Seconds()-0.005+r.Float64()*0.01)
 	}
 	return b.String()
+}
+
+// lossOf is where the run ended up.
+func lossOf(r *rand.Rand) float64 { return 2.05 + 0.5*r.Float64() }
+
+// Run is a training run as other machines know it.
+type Run struct {
+	Name, Dir, Set string
+	Begun, Ended   time.Time
+	Step           time.Duration // each
+	Last           int           // the step of the newest checkpoint
+	Loss           float64
+}
+
+// Pretraining is the run whose checkpoints are on the first machine.
+func Pretraining(m *identity.Machine) Run {
+	m = m.Front()
+	x := trained(m)
+	return Run{RunOf(m), placesOf(m).Ckpt + "/" + RunOf(m), x.set, x.begun, x.ended, x.step, x.last, lossOf(m.Seed.Rand("trainlog"))}
 }
 
 // blob is a file on /raid too big to hold.
@@ -396,8 +418,45 @@ func (b *builder) raid() {
 	t.Dir("/raid", 0o777, m.Installed)
 	t.Dir(pl.Scratch, 0o777|fs.ModeSticky, m.Installed)
 	t.Dir("/raid/lost+found", 0o700, m.Installed)
-	for _, f := range append(raidFiles(m), shareFiles(m)...) {
-		for d := path.Dir(f.path); d != "/raid" && d != pl.Share; d = path.Dir(d) {
+	b.blobs("/raid", raidFiles(m))
+	has := models(m)
+	for _, name := range shared(m) {
+		if at, ok := has[name]; ok {
+			_, small := published(name)
+			for f, text := range small {
+				t.File(telemetry.ModelsDir(m)+"/"+name+"/"+f, 0o644, at.Add(-time.Minute), text)
+			}
+		}
+	}
+	last := trained(m)
+	t.Add(pl.Data+"/"+last.set+"/meta.json", &vfs.Node{Mode: 0o644, UID: 1001, GID: 1001, MTime: m.Installed, Data: fmt.Appendf(nil, "{\"vocab_size\": 128256, \"dtype\": \"uint32\", \"shards\": %d}\n", last.shards)})
+	t.Link(pl.Ckpt+"/latest", fmt.Sprintf("%s/step-%d", RunOf(m), last.last), last.ended)
+	b.share(m.Front(), pl.Share)
+}
+
+// share puts what the file server has for everybody at a directory. m is the first machine, whose checkpoints are there.
+func (b *builder) share(m *identity.Machine, at string) {
+	was := placesOf(m).Share
+	l := shareFiles(m)
+	for i := range l {
+		l[i].path = at + strings.TrimPrefix(l[i].path, was)
+	}
+	b.blobs(at, l)
+	for _, name := range shared(m) {
+		when := m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200))*time.Hour - time.Minute)
+		_, small := published(name)
+		for f, text := range small {
+			b.t.File(at+"/"+name+"/"+f, 0o644, when.Add(-time.Minute), text)
+		}
+	}
+}
+
+// blobs adds files that are too big to hold, below top. What a read gives depends on the end of the path alone, so that
+// a copy is the same.
+func (b *builder) blobs(top string, l []blob) {
+	t := b.t
+	for _, f := range l {
+		for d := path.Dir(f.path); d != top; d = path.Dir(d) {
 			t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o755, UID: f.uid, GID: f.gid(), MTime: f.at})
 		}
 		n := &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.gid(), MTime: f.at, Data: f.text}
@@ -406,24 +465,6 @@ func (b *builder) raid() {
 		}
 		t.Add(f.path, n)
 	}
-	has := models(m)
-	for _, d := range []string{telemetry.ModelsDir(m) + "/", pl.Share + "/"} {
-		for _, name := range shared(m) {
-			at, ok := has[name]
-			if d == pl.Share+"/" {
-				at = m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200))*time.Hour - time.Minute)
-			} else if !ok {
-				continue
-			}
-			_, small := published(name)
-			for f, text := range small {
-				t.File(d+name+"/"+f, 0o644, at.Add(-time.Minute), text)
-			}
-		}
-	}
-	last := trained(m)
-	t.Add(pl.Data+"/"+last.set+"/meta.json", &vfs.Node{Mode: 0o644, UID: 1001, GID: 1001, MTime: m.Installed, Data: fmt.Appendf(nil, "{\"vocab_size\": 128256, \"dtype\": \"uint32\", \"shards\": %d}\n", last.shards)})
-	t.Link(pl.Ckpt+"/latest", fmt.Sprintf("%s/step-%d", RunOf(m), last.last), last.ended)
 }
 
 const dataPy = `"""Token shards on local disk, one memory map each."""

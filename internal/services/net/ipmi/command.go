@@ -8,7 +8,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
 
@@ -479,12 +478,8 @@ func (s *service) fru() []byte {
 		b[1] = byte((len(b) + 1) / 8)
 		return append(b, sum(b))
 	}
-	board := s.u.Serial
-	if s.u.Make == bmc.NVIDIA {
-		board = world.BoardSerial(board)
-	}
 	c := area([]byte{23}, "", s.u.Serial)
-	bo := area([]byte{25, 0, 0, 0}, maker, s.u.Model, board, "", "")
+	bo := area([]byte{25, 0, 0, 0}, maker, s.u.Model, s.u.Board, "", "")
 	pr := area([]byte{25}, maker, s.u.Model, s.u.SKU, "", s.u.Serial, "", "")
 	h := []byte{1, 0, 1, byte(1 + len(c)/8), byte(1 + (len(c)+len(bo))/8), 0, 0}
 	h = append(h, sum(h))

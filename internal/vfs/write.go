@@ -82,6 +82,14 @@ func (f *FS) WriteFile(p string, data []byte, mode fs.FileMode) error {
 	})
 }
 
+// GiveFile is WriteFile for data that nobody changes any more: it is kept as it is, not copied.
+func (f *FS) GiveFile(p string, data []byte, mode fs.FileMode) error {
+	return f.put(p, mode, false, len(data) > 0, func(n *Node) error {
+		n.Data, n.Size, n.Tail, n.Rest, n.Body, n.used = slices.Clip(data), 0, nil, Made, nil, nil
+		return nil
+	})
+}
+
 // AppendFile adds to the end of a file, creating it if needed.
 func (f *FS) AppendFile(p string, data []byte, mode fs.FileMode) error {
 	return f.put(p, mode, true, len(data) > 0, func(n *Node) error { return f.extend(n, data) })
@@ -144,8 +152,11 @@ func (f *FS) fits(n *Node) error {
 
 // Copy writes the content of one file to another, as cp does. A file that only claims its size is copied as that, and
 // the copy reads the same.
-func (f *FS) Copy(from, to string, mode fs.FileMode) error {
-	src, err := f.Open(from)
+func (f *FS) Copy(from, to string, mode fs.FileMode) error { return f.CopyFrom(f, from, to, mode) }
+
+// CopyFrom is Copy for a file that is on another machine.
+func (f *FS) CopyFrom(other *FS, from, to string, mode fs.FileMode) error {
+	src, err := other.Open(from)
 	if err != nil {
 		return err
 	}

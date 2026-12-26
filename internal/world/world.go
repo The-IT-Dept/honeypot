@@ -34,19 +34,30 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.sys()
 	b.dev()
 	b.logs()
-	b.podFiles()
-	if m.Part == "" {
-		b.homes()
+	if Clustered(m) {
+		b.podFiles()
+	}
+	b.homes()
+	if m.Role == "" { // the only one that has coins
 		b.wallets()
 		b.nodeWallets()
-		b.jenkins(now) // the table's own files give way to these
-		b.daemonFiles()
-	} else {
-		b.nodeHomes()
 	}
-	if m.Part == identity.Control {
-		b.control()
+	b.jenkins(now) // the table's own files give way to these
+	if m.Serves() {
+		b.server()
 	} else {
+		b.t.Drop("/usr/bin/gitlab-ctl")
+		if m.Role == "gpu" {
+			b.idleHomes()
+		}
+	}
+	b.daemonFiles()
+	if m.Role == "git" {
+		b.omnibus()
+	}
+	if m.Role == "storage" {
+		b.exports(now)
+	} else if !m.Serves() {
 		b.raid()
 	}
 	b.restarts()
