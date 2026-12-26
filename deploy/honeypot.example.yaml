@@ -56,8 +56,9 @@ logins:
 #network: "AS64500 Example Networks"
 
 # A directory with the scripts and pictures of the products' own web pages, for a visitor with a browser. The project
-# carries those of Ray, Prometheus, LiteLLM and Jupyter, and has a page of its own for Open WebUI; the others answer that
-# the file is missing, until you have recorded them from a real one with deploy/capture-fronts.sh.
+# carries those of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Crawl4AI and the MCP Inspector, and has a page of its own
+# for Open WebUI; the others answer that the file is missing, until you have recorded them from a real one with
+# deploy/capture-fronts.sh.
 #fronts: /var/lib/honeypot/fronts
 
 # Domains that belong to the honeypot. Every name under them leads here. At the registrar, make name_servers their name
@@ -76,8 +77,8 @@ acme:
                         # where scanners look for new names
 
 # Let the pretend wget and curl really download what attackers point them at, to keep a copy. It is the only connection
-# an attacker can make this machine open: one GET, to public addresses only, within these limits. When it is off the
-# download seems to fail, or the address is only recorded.
+# to a place of an attacker's choice: a plain GET, to public addresses only, without a query but for one random token, and
+# within these limits. When it is off the download seems to fail, or the address is only recorded.
 fetch:
   enabled: false
   max_bytes: 16777216
