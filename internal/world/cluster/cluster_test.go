@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -197,7 +198,7 @@ func TestDaemonSet(t *testing.T) {
 		if !ok || strings.Join(s.Args, " ") != "xmrig -o pool.example:3333" || !slices.Contains(s.Env, "W=1") {
 			t.Errorf("it runs %+v", s)
 		}
-		for range 200 { // the first runs at once, and the others when they are made
+		for end := time.Now().Add(raced.Limit(4 * time.Second)); time.Now().Before(end); { // the first runs at once, and the others when they are made
 			if time.Sleep(20 * time.Millisecond); strings.Contains(box.Open(d, src, s).Log.String(), "3333") {
 				break
 			}

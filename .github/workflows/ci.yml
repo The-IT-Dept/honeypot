@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, sys-0, sys-1, sys-2] # one package takes longer than all others together, and is cut by test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,8 +36,16 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go vet ./...
-      - run: go list ./... | awk 'NR % 4 == ${{ matrix.part }}' | xargs go test -race -timeout 35m
-      - if: matrix.part == 0 # what is not measured with the race detector
+      - if: ${{ !startsWith(matrix.part, 'sys-') }}
+        run: go list ./... | grep -v '/internal/cmds/sys$' | awk 'NR % 4 == ${{ matrix.part }}' | xargs go test -race -timeout 35m
+      - if: startsWith(matrix.part, 'sys-')
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          go test -race -list . ./internal/cmds/sys | grep -E '^(Test|Fuzz|Example)' | awk -v p="${PART#sys-}" 'NR % 3 == p' >names
+          test -s names
+          go test -race -timeout 35m -run "^($(paste -sd '|' names))\$" ./internal/cmds/sys
+      - if: matrix.part == '0' # what is not measured with the race detector
         run: go test -run 'TestRepeatedTokens|TestMatchesUbuntu' ./internal/cmds/core ./test/conformance
       - run: node --test internal/admin/static/term.test.mjs
 

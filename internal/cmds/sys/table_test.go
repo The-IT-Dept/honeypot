@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -49,7 +50,7 @@ func seedsOf() []string {
 // machines and the organisation.
 func TestTheKeysOpenWhatTheyShould(t *testing.T) {
 	l := seedsOf()
-	if testing.Short() {
+	if testing.Short() || raced.On { // the other seeds are of other names, and not of other goroutines
 		l = l[:1]
 	}
 	for _, seed := range l {

@@ -101,9 +101,8 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 			d.Access.Own(x[0], x[1])
 		}
 		svc.Remember(main.Memory, "peer-"+m.Hostname, d.Homes)
-		p.deps = d
 		peers.Lock()
-		p.ready = true
+		p.deps, p.ready = d, true
 		if peers.m[k] == p {
 			peers.in[d.Homes] = p
 		}

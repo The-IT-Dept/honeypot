@@ -677,7 +677,9 @@ func TestFullScreenProgramsQuit(t *testing.T) {
 
 func TestPasswordsTypedIntoClientsAreKept(t *testing.T) {
 	b := newSeat(t)
-	if s := b.console("hunter2\n", "ssh -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=no ops@"+world.Peers(b.d.Machine)[0].Name); strings.Contains(s, "hunter") {
+	next := world.Peers(b.d.Machine)[0]
+	box.Peer(b.d, next.IP) // is made before, or somebody types while it is, and that is echoed as it would be
+	if s := b.console("hunter2\n", "ssh -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=no ops@"+next.Name); strings.Contains(s, "hunter") {
 		t.Errorf("the password was echoed: %q", s)
 	}
 	var got []string

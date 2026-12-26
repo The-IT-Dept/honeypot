@@ -393,7 +393,10 @@ func TestZcatOfADump(t *testing.T) {
 	for _, c := range []string{"zcat d.sql.gz", "gunzip -c d.sql.gz", "gzip -dc < d.sql.gz", "cat d.sql.gz | zcat", "zcat - < d.sql.gz"} {
 		b.want("cd; "+c+" | head -2 | tail -1", "-- PostgreSQL database dump\n")
 	}
-	b.want("cd; zgrep -m1 -o 'PostgreSQL.*' d.sql.gz; zgrep -hm1 nothing.like.it d.sql.gz /etc/hosts; echo $?", "PostgreSQL database dump\n1\n")
+	b.want("cd; zgrep -m1 -o 'PostgreSQL.*' d.sql.gz", "PostgreSQL database dump\n")
+	if !raced.On { // all of it is read, which then takes more than the time that a line may
+		b.want("cd; zgrep -hm1 nothing.like.it d.sql.gz /etc/hosts; echo $?", "1\n")
+	}
 	b.want("cd; cat d.sql.gz | head -c 9000000 | gzip -t", "\ngzip: stdin: unexpected end of file\n")
 }
 
