@@ -247,6 +247,7 @@ func TestInstallsDiffer(t *testing.T) {
 }
 
 func TestDatesFitTogether(t *testing.T) {
+	older := 0
 	for i := range 40 {
 		m := machine(fmt.Sprint("dates", i), "")
 		j := telemetry.JobOf(m)
@@ -262,6 +263,12 @@ func TestDatesFitTogether(t *testing.T) {
 				t.Errorf("seed %d: login %+v", i, l)
 			}
 		}
+		if h[len(h)-1].In.Before(m.Boot) {
+			older++
+		}
+	}
+	if older < 30 {
+		t.Errorf("only %d of 40 machines know of a login from before they were started", older)
 	}
 }
 
