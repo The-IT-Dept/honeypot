@@ -54,6 +54,27 @@ func TestTheSiteIsThere(t *testing.T) {
 	b.has("curl -s http://mlflow."+m.Domain+":5000/version; echo; curl -sk https://"+head.Name+":6443/version", "\"gitVersion\"")
 }
 
+// The head runs the name server of the site, and answers itself too.
+func TestTheNameServerAnswers(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	p := world.Peers(m)
+	head, nas := p[world.Head], p[world.Storage]
+	name := nas.Name + "." + m.Domain
+	b.has("host -l "+m.Domain+" "+head.Name, "Name: "+head.Name+"\n", name+" has address "+nas.IP.String()+"\n", m.Domain+" name server "+head.Name)
+	b.has("host -t axfr "+m.Domain+" "+head.Name, "\tSOA\t")
+	b.has("host "+nas.Name, name+" has address ")
+	b.has("host -l "+m.Domain, "Transfer failed.")
+	b.has("dig @localhost "+name, "connection refused") // only the resolver of systemd is here, at its own address
+	b.wants("dig +short "+name, nas.IP.String()+"\n")
+	on := "ssh -q -o StrictHostKeyChecking=no -i /home/" + world.Staff(m)[0] + "/.ssh/id_ed25519 root@" + head.Name + " "
+	for _, at := range []string{"localhost", "127.0.0.1", head.IP.String()} {
+		b.wants(on+"dig +short @"+at+" "+name, nas.IP.String()+"\n")
+		b.has(on+"dig @"+at+" axfr "+m.Domain, "XFR size:")
+	}
+	b.has(on+"nslookup "+nas.Name+" localhost", "Name:\t"+name)
+}
+
 // Whoever finds a key gets as far as it leads, on a machine of its own, and nobody without one gets in.
 func TestTheKeysLeadToTheOtherMachines(t *testing.T) {
 	b := newSeat(t)

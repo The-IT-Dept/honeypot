@@ -313,6 +313,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	m := p.Deps.Machine
 	name, qtype, server := "", "A", resolver(p)
 	short, stats := false, true
+	addresses := false // of a zone, only those
 	for i := 0; i < len(p.Args); i++ {
 		a := p.Args[i]
 		up := strings.ToUpper(a)
@@ -335,6 +336,15 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		case a == "-v" || a == "-V":
 			warn(p, "%s "+digVersion, pick(tool == "dig", "DiG", tool))
 			return 0
+		case tool == "host" && len(a) > 1 && a[0] == '-' && strings.Trim(a[1:], "aCdilrTvVw46") == "": // it takes them together
+			switch {
+			case strings.Contains(a, "l"):
+				qtype, addresses = "AXFR", !strings.Contains(a, "a")
+			case strings.Contains(a, "a"):
+				qtype = "ANY"
+			case strings.Contains(a, "C"):
+				qtype = "SOA"
+			}
 		case strings.HasPrefix(a, "-type=") || strings.HasPrefix(a, "-query=") || strings.HasPrefix(a, "-q="):
 			_, v, _ := strings.Cut(a, "=")
 			qtype = strings.ToUpper(clip(v, 16))
@@ -397,9 +407,19 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		return 130
 	}
 	if a, ok := lookup(p, server); ok && (locate(p, a) == neighbour && !servicesNet.Contains(a) || locate(p, a) == nobody || locate(p, a) == here && server != resolver(p)) && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
-		return digHere(ctx, p, tool, name, qtype, server, a, short, stats)
+		return digHere(ctx, p, tool, name, qtype, server, a, short || addresses, stats)
+	}
+	if qtype == "AXFR" && tool == "host" { // which the resolver of this machine does not do
+		record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": qtype, "tool": tool}})
+		say(p, "Host %s not found: 4(NOTIMP)\n; Transfer failed.\n", name)
+		return 1
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}}) // attackers use lookups to signal
+	if tool != "dig" && !small && box.Of(p.Deps) == nil && !absolute && !strings.ContainsAny(name, ".:") { // with the search list first
+		if full := name + "." + m.Domain; slices.ContainsFunc(world.Hosts(m.Front()), func(h world.Host) bool { return h.Name == name }) {
+			name, ask = full, full
+		}
+	}
 	question, status := name, "NOERROR"
 	var answers []record3
 	if a, err := netip.ParseAddr(name); err == nil {
@@ -552,14 +572,17 @@ func askDNS(ctx context.Context, p *shell.Proc, a netip.Addr, q []byte, tcp bool
 		_, err := io.ReadFull(c, b)
 		return b, err
 	}
-	if at == here && p.Sess != nil {
+	if at == here && p.Sess != nil && p.Deps.Machine.Role == "" {
 		return svc.PacketLocal(ctx, p.Sess, 53, q)
 	}
 	if at == nobody {
 		pause(ctx, p, 5*time.Second)
 		return nil, syscall.ETIMEDOUT
 	}
-	n := onPeer(ctx, p, a)
+	n := p // a neighbour that asks itself
+	if at != here {
+		n = onPeer(ctx, p, a)
+	}
 	if n == nil || p.Sess == nil {
 		return nil, syscall.ECONNREFUSED
 	}
@@ -584,7 +607,7 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, called strin
 	if r, err := dns.ReverseAddr(name); err == nil {
 		question, kind = r, dns.TypePTR
 	}
-	if tool == "nslookup" && !strings.Contains(question, ".") {
+	if tool != "dig" && !strings.Contains(question, ".") {
 		question += "." + p.Deps.Machine.Domain // the search list, which dig does without
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool, "server": server}})
@@ -636,7 +659,17 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, called strin
 			say(p, "Host %s not found: %d(%s)\n", question, a.Rcode, dns.RcodeToString[a.Rcode])
 			return 1
 		}
+		if kind == dns.TypeAXFR && len(a.Answer) == 0 {
+			put(p, "; Transfer failed.\n")
+			return 1
+		}
 		for _, r := range a.Answer {
+			if t := r.Header().Rrtype; kind == dns.TypeAXFR && !short {
+				put(p, r.String()+"\n")
+				continue
+			} else if kind == dns.TypeAXFR && !slices.Contains([]uint16{dns.TypeA, dns.TypeAAAA, dns.TypeNS, dns.TypePTR}, t) {
+				continue
+			}
 			say(p, "%s %s %s\n", strings.TrimSuffix(r.Header().Name, "."), map[uint16]string{dns.TypeA: "has address", dns.TypeAAAA: "has IPv6 address", dns.TypePTR: "domain name pointer", dns.TypeNS: "name server", dns.TypeMX: "mail is handled by", dns.TypeTXT: "descriptive text"}[r.Header().Rrtype], data(r))
 		}
 		return 0
