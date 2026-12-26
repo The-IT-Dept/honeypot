@@ -146,8 +146,8 @@ func reset(nc net.Conn) {
 // Seen is d for what src sees: the machine may have been restarted since.
 func (d Deps) Seen(src netip.Addr) Deps {
 	if d.Homes != nil && d.Machine != nil {
-		if at := d.Homes.Restarted(source.Key(src)); !at.IsZero() {
-			d.Machine = d.Machine.StartedAgain(at)
+		if down, at := d.Homes.Restarted(source.Key(src)); !at.IsZero() {
+			d.Machine = d.Machine.StartedAgain(down, at)
 		}
 	}
 	return d

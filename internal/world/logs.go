@@ -102,7 +102,11 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	add(14, "bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.")
 	add(0.1, "docker0: port 1(%s) entered blocking state", n[3+1].Name)
 	job := telemetry.JobOf(m).Start.Sub(m.Boot).Seconds()
-	for i, off := range []float64{-41 * 60, 0} {
+	starts := []float64{-41 * 60, 0}
+	if job < 0 { // the machine has been started since, and Docker has started its container again
+		job, starts = dockerSince, starts[1:]
+	}
+	for i, off := range starts {
 		v := n[4+1-i].Name
 		for k, s := range []string{"entered blocking state", "entered disabled state", "entered forwarding state"} {
 			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Own().Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
@@ -111,6 +115,9 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	}
 	return out
 }
+
+// dockerSince is how many seconds after the kernel Docker has its containers running again.
+const dockerSince = 22.0
 
 // LogLine is a line of the journal.
 type LogLine struct {
@@ -258,7 +265,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 	}
 	var out []LogLine
 	add := func(t time.Time, unit, prog string, pid int, f string, a ...any) {
-		if m.Again() && t.After(m.Boot.Add(-RestartTook)) && t.Before(m.Boot.Add(12*time.Second)) {
+		if m.Again() && t.After(m.Down) && t.Before(m.Boot.Add(12*time.Second)) {
 			return // it was not there
 		}
 		if !t.Before(since) && !t.After(now) {
@@ -267,7 +274,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 	}
 	for t := since.Truncate(time.Hour); !t.After(now); t = t.Add(time.Hour) {
 		for _, l := range routine(m, t, pids) {
-			away := m.Again() && l.At.After(m.Boot.Add(-RestartTook)) && l.At.Before(m.Boot.Add(12*time.Second))
+			away := m.Again() && l.At.After(m.Down) && l.At.Before(m.Boot.Add(12*time.Second))
 			if !away && !l.At.Before(since) && !l.At.After(now) {
 				out = append(out, l)
 			}

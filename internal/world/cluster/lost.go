@@ -200,7 +200,7 @@ func (v View) restartedNode(k *Obj) {
 
 // bootOf is the identity of a node's present start.
 func bootOf(v View, node string) string {
-	return world.Sysctls(world.NodeOf(v.Machine, node).StartedAgain(v.outage(node).boot))["kernel.random.boot_id"]
+	return world.Sysctls(world.NodeOf(v.Machine, node).StartedAgain(v.outage(node).down, v.outage(node).boot))["kernel.random.boot_id"]
 }
 
 func (v View) restartedPod(k *Obj) (gone bool) {

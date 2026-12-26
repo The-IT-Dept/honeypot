@@ -126,7 +126,7 @@ func journalctl(ctx context.Context, p *shell.Proc) int {
 			say(p, "%3d %s %s %s\n", n, strings.ReplaceAll(world.Sysctls(m)["kernel.random.boot_id"], "-", ""), m.Boot.UTC().Format(day), last.UTC().Format(day))
 		}
 		if m.Again() {
-			boot(-1, m.StartedAgain(m.First), m.Boot.Add(-world.RestartTook+time.Second))
+			boot(-1, m.StartedAgain(m.First, m.First), m.Down.Add(time.Second))
 		}
 		boot(0, m, now)
 		return 0

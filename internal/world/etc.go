@@ -177,7 +177,7 @@ func onward(m *identity.Machine, x Login, l string, from *identity.Machine, now 
 
 // there reports whether a machine ran all through a login, which is over, and still knows of it.
 func there(m *identity.Machine, x Login, now time.Time) bool {
-	return !x.Out.After(now.Add(-time.Hour)) && x.In.After(m.First.Add(-20*24*time.Hour)) && (!x.In.Before(m.First) || !x.Out.After(m.First)) && (!x.In.Before(m.Boot) || !x.Out.After(m.Boot))
+	return !x.Out.After(now.Add(-time.Hour)) && x.In.After(m.First.Add(-20*24*time.Hour)) && (!x.In.Before(m.First) || !x.Out.After(m.First)) && (!x.In.Before(m.Boot) || !x.Out.After(m.Down))
 }
 
 // Slips are the logins that failed since the last boot, newest first: people inside who mistype, and then get in.

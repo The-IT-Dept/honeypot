@@ -709,7 +709,7 @@ func last(_ context.Context, p *shell.Proc) int {
 	when := func(t time.Time) string { return t.UTC().Format(pick(full, long, "Mon Jan _2 15:04")) }
 	boots := []world.Login{{In: m.Boot}} // newest first, like the rest
 	if m.Again() {
-		boots = append(boots, world.Login{In: m.First, Out: m.Boot.Add(-world.RestartTook)})
+		boots = append(boots, world.Login{In: m.First, Out: m.Down})
 	}
 	booted := func(before time.Time) {
 		for len(boots) > 0 && before.Before(boots[0].In) {

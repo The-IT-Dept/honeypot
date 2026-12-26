@@ -601,8 +601,8 @@ func (b *Box) processes(now time.Time) []shell.Process {
 	one := firstProcess(b.out.Machine, c, false, begun)
 	one.PID = 1
 	m := b.out.Machine
-	if at := b.out.Homes.Restarted(b.src); !at.IsZero() {
-		m = m.StartedAgain(at)
+	if down, at := b.out.Homes.Restarted(b.src); !at.IsZero() {
+		m = m.StartedAgain(down, at)
 	}
 	for _, p := range world.Pods(m) {
 		if b.ID != "pod/"+p.NS+"/"+p.Name {

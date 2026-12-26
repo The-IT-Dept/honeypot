@@ -110,6 +110,11 @@ func TestALostNode(t *testing.T) {
 			t.Errorf("no event says %s: %v", r, said)
 		}
 	}
+	for _, k := range at(7*time.Minute).All(kind(t, "events"), pod.NS) { // the deployment has not been scaled
+		if web.Str(k.Obj, "reason") == "ScalingReplicaSet" {
+			t.Errorf("%s", web.Str(k.Obj, "message"))
+		}
+	}
 	other := cluster.Open(d, nil, netip.MustParseAddr("203.0.113.9"), start.Add(time.Minute))
 	if s := status(other, "nodes//"+node); s != "Ready" {
 		t.Errorf("somebody else sees the node %s", s)

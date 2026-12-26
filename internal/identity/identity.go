@@ -132,6 +132,7 @@ type Machine struct {
 	Gateway   netip.Addr
 	PublicIP  netip.Addr // the address clients dial; may be zero
 	Boot      time.Time  // when it was last started: see StartedAgain
+	Down      time.Time  // when it went down before that
 	First     time.Time  // when it was started before any visitor came, which the dates of what lies about go by
 	Installed time.Time  // when the pretend operating system was installed
 
@@ -254,10 +255,15 @@ func (m *Machine) Server(i int) netip.Addr {
 	return netip.AddrFrom4(a)
 }
 
-// StartedAgain is the machine for a visitor who has had it restarted.
-func (m *Machine) StartedAgain(at time.Time) *Machine {
+// RestartTook is how long before the kernel of a restarted machine begins its last one stopped.
+const RestartTook = 20 * time.Second
+
+// StartedAgain is the machine for a visitor who has had it restarted at boot, and turned off at down if that is not zero.
+func (m *Machine) StartedAgain(down, boot time.Time) *Machine {
 	c := *m
-	c.Boot = at
+	if c.Down, c.Boot = boot.Add(-RestartTook), boot; !down.IsZero() && down.Before(c.Down) {
+		c.Down = down
+	}
 	return &c
 }
 

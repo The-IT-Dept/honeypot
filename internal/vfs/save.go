@@ -79,6 +79,7 @@ type kept struct {
 
 	State map[string][]byte `json:",omitempty"` // of the overlay, in an entry without a path
 	Boot  int64             `json:",omitempty"`
+	Down  int64             `json:",omitempty"`
 	Moved []string          `json:",omitempty"`
 }
 
@@ -133,7 +134,7 @@ func (o *Overlay) export() []byte {
 		list = append(list, k)
 	}
 	if len(o.state) > 0 || !o.boot.IsZero() || len(o.moved) > 0 {
-		list = append(list, kept{State: o.state, Boot: nanos(o.boot), Moved: slices.Sorted(maps.Keys(o.moved))})
+		list = append(list, kept{State: o.state, Boot: nanos(o.boot), Down: nanos(o.down), Moved: slices.Sorted(maps.Keys(o.moved))})
 	}
 	b, err := json.Marshal(list) // under the lock, which State's callers take to change it
 	o.mu.RUnlock()
@@ -169,7 +170,7 @@ func (o *Overlay) restore(b []byte) {
 					o.charge(int64(len(v)))
 				}
 			}
-			o.boot = fromNanos(k.Boot)
+			o.down, o.boot = fromNanos(k.Down), fromNanos(k.Boot)
 			for _, m := range k.Moved[:min(len(k.Moved), maxMoved)] {
 				if len(m) <= 4095 && o.room(0, entryCost+int64(len(m))) {
 					o.remember(m)

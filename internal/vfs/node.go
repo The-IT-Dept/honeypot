@@ -23,8 +23,8 @@ type Node struct {
 	Target string                        // of a symlink; of a device, its "major, minor"
 	Gen    func(now time.Time) []byte    // content made when read: /proc/uptime and the like
 	Wrote  func(now time.Time) time.Time // when a Measured file was last added to, instead of MTime
-	// Again makes the content instead of Gen once the machine has been started again, at boot.
-	Again func(boot, now time.Time) []byte
+	// Again makes the content instead of Gen once the machine has been started again, at boot, after it went down.
+	Again func(down, boot, now time.Time) []byte
 	// Size is a pretend size for a file too big to hold (model weights), which Data only begins and Tail ends. 0 means
 	// that Data is all of it. Measured is for a Gen file outside /proc, a log, that is as long as what Gen makes.
 	Size int64

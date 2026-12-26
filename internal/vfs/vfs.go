@@ -50,6 +50,7 @@ type Overlay struct {
 	grows bool
 	state map[string][]byte // see State
 	boot  time.Time         // when the machine was last started, if that was since the tree was built
+	down  time.Time         // and when it went down before that
 
 	watch []string            // directories that other machines have too: see Moved
 	moved map[string]struct{} // what has changed in them
@@ -82,7 +83,7 @@ func NewOverlay(base *Tree, lim Limits) *Overlay {
 
 func (o *Overlay) empty() {
 	o.files, o.kids = map[string]*inode{}, map[string]map[string]struct{}{}
-	o.fresh, o.state, o.boot = nil, nil, time.Time{}
+	o.fresh, o.state, o.boot, o.down = nil, nil, time.Time{}, time.Time{}
 	o.disk, o.mem = max(o.disk, o.base.last+77), max(o.mem, 1000)
 	o.charge(-o.bytes)
 }

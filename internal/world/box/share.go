@@ -1,6 +1,7 @@
 package box
 
 import (
+	"hash/maphash"
 	"net/netip"
 	"path"
 	"slices"
@@ -31,7 +32,11 @@ type seen map[string]int
 // link is a directory of the file server's on another machine.
 type link struct{ at, of string }
 
-var shareLock sync.Mutex
+// shareLocks let one source's changes be carried at a time, and hardly ever have another wait for that.
+var (
+	shareLocks [64]sync.Mutex
+	shareSeed  = maphash.MakeSeed()
+)
 
 // links are those of a machine, with what the source has mounted and unmounted.
 func links(d svc.Deps, o *vfs.Overlay) (l []link) {
@@ -90,8 +95,9 @@ func Shared(d svc.Deps, src netip.Addr, all bool) {
 	if store == nil {
 		return
 	}
-	shareLock.Lock()
-	defer shareLock.Unlock()
+	turn := &shareLocks[maphash.String(shareSeed, key)%uint64(len(shareLocks))]
+	turn.Lock()
+	defer turn.Unlock()
 	record, there := main.Homes.For(key), store.Homes.For(key)
 	var c carried
 	if Load(record, "exports", &c); c.At == nil {

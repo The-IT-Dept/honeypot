@@ -157,3 +157,33 @@ func TestTheClusterKnowsOfARestart(t *testing.T) {
 	}
 	b.has("kubectl get pods -A -o wide | grep ' "+h.Name+" ' | grep nvidia-device-plugin", " 1 (")
 }
+
+// A machine that was off for a while has nothing to tell of that time, nor of any before its kernel in the kernel's own log.
+func TestNothingIsLoggedWhileItIsOff(t *testing.T) {
+	b := newSeat(t)
+	src, now := netip.MustParseAddr("198.51.100.7"), time.Now().UTC()
+	h, who := world.Peers(b.d.Machine)[2], world.Staff(b.d.Machine)[0]
+	d := box.NodeDeps(b.d, h.Name)
+	off, on := now.Add(-3*time.Hour).Truncate(time.Second), now.Add(-100*time.Second)
+	box.Restart(d, src, off, now.Add(time.Hour))
+	box.Restart(d, src, on.Add(-20*time.Second), on)
+	run := func(cmd string) string {
+		return b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 root@" + h.Name + " '" + cmd + "'")
+	}
+	if s := run("dmesg; cat /var/log/kern.log | tail -5"); strings.Contains(s, "[-") || !strings.Contains(s, "docker0: port") {
+		t.Errorf("dmesg:\n%s", first(t, `(?s)(.{0,600})$`, s))
+	}
+	if s := run("journalctl --list-boots | grep -e \" -1 \""); !strings.Contains(s, off.Add(time.Second).Format("Mon 2006-01-02 15:04:05")) {
+		t.Errorf("it went off at %v: %s", off, s)
+	}
+	since := " --since \"" + off.Add(5*time.Second).Format(time.DateTime) + "\" --until \"" + on.Add(-time.Second).Format(time.DateTime) + "\""
+	if s := run("journalctl -q" + since + " | grep -v -e \"No entries\""); s != "" {
+		t.Errorf("while it was off:\n%s", clip(s, 900))
+	}
+	if s := run("journalctl -q | grep -c ."); len(s) < 4 {
+		t.Errorf("no journal at all: %s", s)
+	}
+	if s := run("last -F reboot"); !strings.Contains(s, " - "+off.Format("Mon Jan _2 15:04:05 2006")) {
+		t.Errorf("last says %s, not %v", s, off)
+	}
+}
