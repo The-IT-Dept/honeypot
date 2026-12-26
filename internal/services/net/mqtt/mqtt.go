@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -439,12 +440,12 @@ func (x *conn) retained() [][2]string {
 	for _, t := range l {
 		mine[t[0]] = true
 	}
-	return append(slices.DeleteFunc(x.topics(), func(t [2]string) bool { return mine[t[0]] }), l...)
+	return append(slices.DeleteFunc(x.topics(x.d.Seen(x.c.Sess.Src.Addr()).Machine), func(t [2]string) bool { return mine[t[0]] }), l...)
 }
 
 // topics are what the broker has retained: its own state, and the machine room's.
-func (s *service) topics() [][2]string {
-	m, now := s.d.Machine, time.Now()
+func (s *service) topics(m *identity.Machine) [][2]string {
+	now := time.Now()
 	g := telemetry.Read(m, now)
 	heat, watts := 0, 0.0
 	for _, x := range g {
@@ -493,7 +494,7 @@ func (x *conn) stream(done <-chan struct{}) {
 		for _, t := range x.all.kept() {
 			left[t[0]] = true
 		}
-		for _, t := range x.topics() {
+		for _, t := range x.topics(x.d.Seen(x.c.Sess.Src.Addr()).Machine) {
 			if !left[t[0]] && x.wants(t[0]) && x.send(x.publish(t[0], t[1], false)) != nil {
 				return
 			}

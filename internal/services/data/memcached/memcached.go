@@ -291,7 +291,7 @@ func (s *service) command(c *svc.Conn, r *wire.Reader, st *store, l string) (out
 	case "verbosity":
 		return "OK\r\n", true
 	case "stats":
-		return s.stats(st, a[1:]), true
+		return s.stats(s.d.Seen(c.Sess.Src.Addr()).Machine, st, a[1:]), true
 	case "lru_crawler":
 		if len(a) > 1 && a[1] == "metadump" {
 			var b strings.Builder
@@ -502,9 +502,9 @@ func chunkSize(class int) (bytes, perPage int) {
 	return bytes, (1 << 20) / bytes
 }
 
-func (s *service) stats(st *store, a []string) string {
+func (s *service) stats(m *identity.Machine, st *store, a []string) string {
 	var b strings.Builder
-	now, m := time.Now(), s.d.Machine
+	now := time.Now()
 	const memory = 1 << 30
 	gets, conns := telemetry.Counter(m, "memcached/gets", 3.9, now), s.open.Load()+int64(2+m.Seed.Int("memcached/open", 60)) // of the programs that use it, and its own two
 	if len(a) > 0 {

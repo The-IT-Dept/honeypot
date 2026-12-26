@@ -395,7 +395,7 @@ func (x *request) node(p []string) {
 			return
 		}
 		if p[2] == "_stats" || p[2] == "_system" {
-			up := int64(x.d.Machine.Uptime(time.Now()).Seconds()) - 38
+			up := int64(x.d.Seen(x.c.Sess.Src.Addr()).Machine.Uptime(time.Now()).Seconds()) - 38
 			x.reply(200, obj("uptime", up, "memory", obj("other", 26500000, "atom", 631977, "processes", 21000000), "run_queue", 0, "os_proc_count", 0, "context_switches", telemetry.Counter(x.d.Machine, "couch/switches", 900, time.Now())))
 			return
 		}

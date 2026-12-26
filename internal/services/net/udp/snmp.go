@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -17,7 +18,7 @@ import (
 // object is one value of the tree, at an encoded OID.
 type object struct {
 	oid []byte
-	get func() []byte // the value, encoded
+	get func(*identity.Machine) []byte // the value, encoded, on the machine as who asks sees it
 	// brief is a shorter one for an answer that there is little room for, so that scanners learn what it is.
 	brief []byte
 }
@@ -36,14 +37,20 @@ func NewSNMP(d svc.Deps) (any, error) {
 	m := d.Machine
 	s := &snmp{d: d}
 	d.Access.Own(communities, "public")
-	add := func(oid string, get func() []byte) { s.tree = append(s.tree, object{oid: wire.OID(oid), get: get}) }
-	text := func(oid, v string) { add(oid, func() []byte { return wire.BER(4, []byte(v)) }) }
-	ticks := func() []byte { return wire.BERInt(0x43, m.Uptime(time.Now()).Milliseconds()/10&0x7fffffff) }
+	add := func(oid string, get func(*identity.Machine) []byte) {
+		s.tree = append(s.tree, object{oid: wire.OID(oid), get: get})
+	}
+	text := func(oid, v string) { add(oid, func(*identity.Machine) []byte { return wire.BER(4, []byte(v)) }) }
+	ticks := func(m *identity.Machine) []byte {
+		return wire.BERInt(0x43, m.Uptime(time.Now()).Milliseconds()/10&0x7fffffff)
+	}
 	procs := sync.OnceValue(func() int { return len(world.Processes(m, time.Now())) }) // as many as ps shows, counted when the first asks
-	number := func(oid string, tag byte, n int64) { add(oid, func() []byte { return wire.BERInt(tag, n) }) }
+	number := func(oid string, tag byte, n int64) {
+		add(oid, func(*identity.Machine) []byte { return wire.BERInt(tag, n) })
+	}
 	text("1.3.6.1.2.1.1.1.0", "Linux "+m.Hostname+" "+m.Versions.Kernel+" "+world.KernelBuild+" x86_64")
 	s.tree[0].brief = wire.BER(4, []byte("Linux "+m.Hostname+" "+m.Versions.Kernel+" x86_64"))
-	add("1.3.6.1.2.1.1.2.0", func() []byte { return wire.BER(6, wire.OID("1.3.6.1.4.1.8072.3.2.10")) })
+	add("1.3.6.1.2.1.1.2.0", func(*identity.Machine) []byte { return wire.BER(6, wire.OID("1.3.6.1.4.1.8072.3.2.10")) })
 	add("1.3.6.1.2.1.1.3.0", ticks)
 	text("1.3.6.1.2.1.1.4.0", world.Contact(m))
 	text("1.3.6.1.2.1.1.5.0", m.Hostname)
@@ -52,7 +59,7 @@ func NewSNMP(d svc.Deps) (any, error) {
 	number("1.3.6.1.2.1.1.7.0", 2, 72)
 	number("1.3.6.1.2.1.1.8.0", 0x43, 2)
 	for i, x := range parts {
-		add(fmt.Sprint("1.3.6.1.2.1.1.9.1.2.", i+1), func() []byte { return wire.BER(6, wire.OID(x[0])) })
+		add(fmt.Sprint("1.3.6.1.2.1.1.9.1.2.", i+1), func(*identity.Machine) []byte { return wire.BER(6, wire.OID(x[0])) })
 	}
 	for i, x := range parts {
 		text(fmt.Sprint("1.3.6.1.2.1.1.9.1.3.", i+1), x[1])
@@ -61,14 +68,14 @@ func NewSNMP(d svc.Deps) (any, error) {
 		number(fmt.Sprint("1.3.6.1.2.1.1.9.1.4.", i+1), 0x43, int64(1+i/8))
 	}
 	add("1.3.6.1.2.1.25.1.1.0", ticks)
-	add("1.3.6.1.2.1.25.1.2.0", func() []byte {
+	add("1.3.6.1.2.1.25.1.2.0", func(*identity.Machine) []byte {
 		t := time.Now().UTC()
 		return wire.BER(4, []byte{byte(t.Year() >> 8), byte(t.Year()), byte(t.Month()), byte(t.Day()), byte(t.Hour()), byte(t.Minute()), byte(t.Second()), 0, '+', 0, 0}) //nolint:gosec // DateAndTime has a byte for each
 	})
 	number("1.3.6.1.2.1.25.1.3.0", 2, 393216)
 	text("1.3.6.1.2.1.25.1.4.0", world.CmdLine(m)+"\n")
 	number("1.3.6.1.2.1.25.1.5.0", 0x42, 0)
-	add("1.3.6.1.2.1.25.1.6.0", func() []byte { return wire.BERInt(0x42, int64(procs())) })
+	add("1.3.6.1.2.1.25.1.6.0", func(*identity.Machine) []byte { return wire.BERInt(0x42, int64(procs())) })
 	number("1.3.6.1.2.1.25.1.7.0", 2, 0)
 	return s, wire.Options(d, "snmp")
 }
@@ -88,7 +95,7 @@ func (s *snmp) engine(p *svc.Packet, top []wire.Element) []byte {
 	if err != nil || len(head) < 1 || head[0].Tag != 2 {
 		return nil
 	}
-	m := s.d.Machine
+	m := s.d.Seen(p.Sess.Src.Addr()).Machine
 	id := wire.BER(4, append([]byte{0x80, 0, 0x1f, 0x88, 0x80}, m.Seed.Hex("snmp/engine", 12)...))
 	none := wire.BER(4, nil)
 	join := func(l ...[]byte) []byte { return bytes.Join(l, nil) }
@@ -111,6 +118,7 @@ func (s *snmp) Over(*svc.Packet) []byte { return nil }
 
 func (s *snmp) Packet(_ context.Context, p *svc.Packet) []byte {
 	bad := func() []byte { wire.Payload(p.Sess, p.Data, "not SNMP"); return nil }
+	seen := s.d.Seen(p.Sess.Src.Addr()).Machine
 	tag, body, _, err := wire.TLV(p.Data)
 	if err != nil || tag != 0x30 {
 		return bad()
@@ -161,7 +169,7 @@ func (s *snmp) Packet(_ context.Context, p *svc.Packet) []byte {
 		}
 		switch {
 		case found:
-			oid, v = s.tree[n].oid, s.tree[n].get()
+			oid, v = s.tree[n].oid, s.tree[n].get(seen)
 			if b := s.tree[n].brief; b != nil && len(p.Data)+len(v) > p.Room {
 				v = b
 			}

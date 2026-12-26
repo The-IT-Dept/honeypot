@@ -88,10 +88,10 @@ func init() {
 		"getpeerinfo":        {0, false, func(o *order) (any, error) { return o.peers(), nil }},
 		"getconnectioncount": {0, false, func(o *order) (any, error) { return len(o.peers()), nil }},
 		"getnettotals": {0, false, func(o *order) (any, error) {
-			up := o.now.Sub(o.b.up()).Seconds()
+			up := o.now.Sub(o.up()).Seconds()
 			return web.O{"totalbytesrecv", int64(up * 21_300), "totalbytessent", int64(up * 9_700), "timemillis", o.now.UnixMilli(), "uploadtarget", web.O{"timeframe", 86400, "target", 0, "target_reached", false, "serve_historical_blocks", true, "bytes_left_in_cycle", 0, "time_left_in_cycle", 0}}, nil
 		}},
-		"uptime": {0, false, func(o *order) (any, error) { return int64(o.now.Sub(o.b.up()).Seconds()), nil }},
+		"uptime": {0, false, func(o *order) (any, error) { return int64(o.now.Sub(o.up()).Seconds()), nil }},
 		"ping":   {0, false, is(nil)}, "addnode": {2, false, is(nil)}, "setban": {2, false, is(nil)}, "listbanned": {0, false, is(web.A{})}, "clearbanned": {0, false, is(nil)}, "getaddednodeinfo": {0, false, is(web.A{})}, "disconnectnode": {0, false, is(nil)},
 		"setnetworkactive": {1, false, func(o *order) (any, error) { return o.yes(0), nil }},
 		"getrpcinfo": {0, false, func(*order) (any, error) {
@@ -290,7 +290,9 @@ func init() {
 func (o *order) walletPath(name string) string { return "/raid/bitcoin/wallets/" + name }
 
 // up is when the node was started.
-func (b *bitcoind) up() time.Time { return b.m.Boot.Add(41 * time.Second) }
+func (o *order) up() time.Time {
+	return o.v.d.Seen(o.v.s.Src.Addr()).Machine.Boot.Add(41 * time.Second)
+}
 
 func (o *order) last() web.O { return web.O{"hash", o.b.c.hash(o.tip), "height", o.tip} }
 
@@ -402,7 +404,7 @@ func (o *order) peers() web.A {
 	for i := range 10 {
 		k := uint64(o.now.Unix()/3600)/uint64(7+3*i) + uint64(1000*i) //nolint:gosec // after 1970
 		r := o.b.m.Seed.Rand(fmt.Sprint("bitcoin/peer/", k))
-		since := max((o.now.Unix()/3600)/int64(7+3*i)*int64(7+3*i)*3600+r.Int64N(1500), o.b.up().Unix()+int64(i))
+		since := max((o.now.Unix()/3600)/int64(7+3*i)*int64(7+3*i)*3600+r.Int64N(1500), o.up().Unix()+int64(i))
 		age := max(o.now.Unix()-since, 5)
 		ping := 0.02 + r.Float64()*0.2
 		v := []string{"32.1.0", "32.0.0", "31.1.0", "31.0.0", "30.2.0", "29.2.0"}[r.IntN(6)]

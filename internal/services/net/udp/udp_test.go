@@ -6,12 +6,14 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func get(version int64, kind byte, oid string, value []byte) []byte {
@@ -46,6 +48,18 @@ func TestSNMP(t *testing.T) {
 	}
 	wiretest.Packet(t, s, get(-128, 0xa5, "1.3.6", null))
 	wiretest.Packet(t, s, get(1, 0xa3, "1.3.6.1.2.1.1.5.0", wire.BER(4, []byte("x"))))
+}
+
+// The agent began when the machine did, also for whoever has started that again.
+func TestSNMPAfterARestart(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	box.Restart(d, netip.MustParseAddr("198.51.100.7"), time.Now().Add(-300*time.Second), time.Now().Add(-240*time.Second))
+	b, _ := wiretest.Packet(t, wiretest.With(t, NewSNMP, d), get(1, 0xa0, "1.3.6.1.2.1.1.3.0", wire.BER(4, make([]byte, 40))))
+	_, ticks, ok := strings.Cut(string(b), string(wire.OID("1.3.6.1.2.1.1.3.0"))+"\x43")
+	if !ok || len(ticks) != 3 || int(ticks[1])<<8|int(ticks[2]) > 30_000 {
+		t.Errorf("%x", b)
+	}
 }
 
 // Those who speak version 3 learn which agent it is.

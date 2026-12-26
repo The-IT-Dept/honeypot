@@ -160,7 +160,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 // word answers one of the four-letter commands. A word it does not know gets nothing, as from a real one.
 func (s *service) word(c *svc.Conn, w string) string {
 	now := time.Now()
-	m := s.d.Machine
+	m := s.d.Seen(c.Sess.Src.Addr()).Machine
 	st := s.sources.For(c.Sess.Src.Addr())
 	st.mu.Lock()
 	count := len(st.nodes)

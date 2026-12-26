@@ -254,7 +254,7 @@ func (x *ircConn) welcome() bool {
 	}
 	x.in = true
 	wire.Login(x.c.Sess, x.nick, x.pass, true, "method", "IRC", "user", x.user)
-	m := x.d.Machine
+	m := x.d.Seen(x.c.Sess.Src.Addr()).Machine
 	host := m.FQDN()
 	return x.num(1, fmt.Sprintf(":Welcome to the Internet Relay Network %s!~%s@%s", x.nick, x.user, x.c.Sess.Src.Addr())) &&
 		x.num(2, fmt.Sprintf(":Your host is %s, running version %s (x86_64/pc/linux-gnu)", host, ircVersion)) &&
@@ -267,7 +267,7 @@ func (x *ircConn) welcome() bool {
 
 // users tells how many there are, and today the message of the day.
 func (x *ircConn) users() bool {
-	m := x.d.Machine
+	m := x.d.Seen(x.c.Sess.Src.Addr()).Machine
 	most := 3 + m.Seed.Int("irc/most", 40)
 	since := time.Since(m.Boot).Seconds()
 	return x.num(251, ":There are 1 users and 0 services on 1 servers") && x.num(254, strconv.Itoa(2+len(x.joined))+" :channels formed") && x.num(255, ":I have 1 users, 0 services and 0 servers") &&

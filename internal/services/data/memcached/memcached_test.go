@@ -6,11 +6,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 // cfg is where the machine that the tests have keeps the address of its database.
@@ -114,4 +116,17 @@ func FuzzServe(f *testing.F) {
 		s, _ := New(d)
 		wiretest.Script(t, s, b)
 	})
+}
+
+// It began when the machine did, also for whoever has started that again.
+func TestUptimeAfterARestart(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	box.Restart(d, netip.MustParseAddr("127.0.0.1"), time.Now().Add(-300*time.Second), time.Now().Add(-241*time.Second))
+	c := wiretest.Dial(t, wiretest.With(t, New, d), "memcached")
+	c.Send("stats\r\n")
+	if got := regexp.MustCompile(`STAT uptime (\d+)`).FindStringSubmatch(c.Until("END\r\n")); len(got) != 2 || len(got[1]) != 3 {
+		t.Errorf("uptime %q", got)
+	}
+	c.End()
 }
