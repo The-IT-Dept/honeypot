@@ -185,16 +185,29 @@ batch*       up   infinite      2   idle cuda-[54-55]
 
 ### The same visit from your side
 
-In the directory where `make run` runs, from another window. An `ssh` to another server, and each connection to a web service, a database or the name server there, is a session of its own:
+In the directory where `make run` runs, from another window. An `ssh` to another server, and each connection to a web service, a database or the name server there, is a session of its own. The last column says on which machine it was and which session it was opened from. A job or a pod is a part of the session that made it, which is then `also on` its machine:
 
 ```console
 $ bin/honeypot sessions -state state
-bfacaae9c74fc921  2026-12-26 04:02:53  ssh            127.0.0.1                                  8 events  squeue -w cuda-51
-b1d09a5bd691984a  2026-12-26 04:03:13  gitlab         127.0.0.1                                  6 events  came with the GitLab token in a login
-12baddfe42c45092  2026-12-26 04:03:14  gitlab         127.0.0.1                                  5 events  GET /search/hosts/info/refs?service=git-upload-pack  host git.ulna.intra  agent git/2.43.0
-984a7931acd62263  2026-12-26 04:03:14  gitlab         127.0.0.1                                  5 events  git clone /search/hosts
-c6398f59bd01490c  2026-12-26 04:02:44  ssh            127.0.0.1                                 38 events  sinfo
+bfacaae9c74fc921  2026-12-26 04:02:53  ssh            127.0.0.1                                  8 events  on cuda-51, from c6398f59bd01490c: squeue -w cuda-51
+b1d09a5bd691984a  2026-12-26 04:03:13  gitlab         127.0.0.1                                  6 events  on gitlab1, from c6398f59bd01490c: came with the GitLab token in a login, from its file: curl -s -H "PRIVATE-TOKEN: $TOKEN" hxxps://git.ulna.intra/api/v4/projects | jq -r '.[].path_with_namespace'
+12baddfe42c45092  2026-12-26 04:03:14  gitlab         127.0.0.1                                  5 events  on gitlab1, from c6398f59bd01490c: GET /search/hosts/info/refs?service=git-upload-pack  host git.ulna.intra  agent git/2.43.0
+984a7931acd62263  2026-12-26 04:03:14  gitlab         127.0.0.1                                  5 events  on gitlab1, from c6398f59bd01490c: git clone /search/hosts
+c6398f59bd01490c  2026-12-26 04:02:44  ssh            127.0.0.1                                 36 events  also on cuda-54, cuda-55: sinfo
 5 of 5 sessions
+```
+
+`-machine cuda-51` picks those that did something there, `-machine first` those on the first machine, and `-machine others` all the rest. One session names those that were opened from it, and the command that shows all of the visit, on every machine and in the order in which it happened:
+
+```console
+$ bin/honeypot sessions -state state c6398f59bd01490c
+Sessions opened from this one
+  bfacaae9c74fc921  2026-12-26 04:02:53  ssh            on cuda-51
+  b1d09a5bd691984a  2026-12-26 04:03:13  gitlab         on gitlab1
+  12baddfe42c45092  2026-12-26 04:03:14  gitlab         on gitlab1
+  984a7931acd62263  2026-12-26 04:03:14  gitlab         on gitlab1
+The whole visit: honeypot sessions -visit c6398f59bd01490c
+...
 ```
 
 The report puts them together again as one visitor:
@@ -203,12 +216,19 @@ The report puts them together again as one visitor:
 $ bin/honeypot report -state state
 ...
  1. 127.0.0.1 got in, changed the machine and took files
-    goal   Most likely it wanted to get from this machine to the others of the site, and to collect credentials. It went over SSH, then gitlab.
+    goal   Most likely it wanted to get from this machine to the others of the site. It went over SSH, then GitLab, and from the first machine to cuda-51, then cuda-54, then cuda-55, then gitlab1.
 ...
     did    04:02:52  was shown credentials that were left as bait: IPMI password
            04:02:53  tried other machines over SSH, 2 times
            04:02:53  looked for credentials, 4 times
            04:02:56  came with a credential that was left as bait: SSH private key of ops, GitLab token, IPMI password
+           04:02:56  went on to other machines of the site: cuda-51, gitlab1
+...
+           04:03:20  turned machines off: cuda-53
+    course 12-26 04:02:44  SSH from 127.0.0.1: was shown credentials that were left as bait, tried other machines over SSH, looked for credentials, gave the cluster jobs to run, looked at what machine it is, looked at the GPUs, made containers, came with a credential that was left as bait, asked web servers of the site, took files, turned machines off: cuda-53
+           12-26 04:02:56  SSH on cuda-51, from the first machine, as root with the SSH private key of ops: came with a credential that was left as bait, looked at the GPUs
+...
+    bait   127.0.0.1 came with the SSH private key of ops in a login over ssh, which it used from its file: ssh -i /home/*/.ssh/id_ed25519 root@cuda-51
 ...
 ```
 
@@ -231,7 +251,7 @@ $ bin/honeypot sessions -state state -json c6398f59bd01490c | jq -c 'select(.eve
 {"event":"system.power","session":"c6398f59bd01490c","user":"root","command":"ipmitool -I lanplus -H cuda-53-bmc -U admin -P Cobalt7952! chassis power off","host":"cuda-53"}
 ```
 
-`machine` is missing for the first machine. What is done to a switch or a controller, by `ssh` or `ipmitool`, stays in the session that it is done from, and has a name in `host`: the switch's, or that of the server whose controller it is. Their web pages and APIs have sessions of their own, without `machine`. The tables of `sessions` and `report` do not show `machine`; `-json` does. [logs.md](logs.md#events) has the kinds of event.
+`machine` is missing for the first machine. What is done to a switch or a controller, by `ssh` or `ipmitool`, stays in the session that it is done from, and has a name in `host`: the switch's, or that of the server whose controller it is. Their web pages and APIs have sessions of their own, with the name of the device in `machine`: `cuda-53-bmc`. [logs.md](logs.md#events) has the kinds of event.
 
 ## What stays
 

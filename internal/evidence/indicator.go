@@ -46,7 +46,7 @@ func (c *Casebook) Indicators(since time.Time, s *Sources) []Indicator {
 			if m.Kind == Script || m.Last.Before(since) || m.Kind == URL && common(hostOf(m.Value)) {
 				continue
 			}
-			if m.Kind == Host && !blockable(m.Value) {
+			if m.Kind == Host && !blockable(m.Value) || c.ours(m.Mark) {
 				continue
 			}
 			out = append(out, Indicator{Kind: m.Kind, Value: m.Value, First: m.First, Last: m.Last, Networks: len(m.Nets), Campaign: id})
@@ -62,6 +62,22 @@ func (c *Casebook) Indicators(since time.Time, s *Sources) []Indicator {
 	}
 	sortIndicators(out)
 	return out
+}
+
+// ours reports whether a mark is a host, a key or a wallet of our own site, or may be: a host whose name is not all there.
+func (c *Casebook) ours(m Mark) bool {
+	switch m.Kind {
+	case Host:
+		return c.Own(m.Value) || unnamed(m.Value)
+	case URL:
+		h := hostOf(m.Value)
+		return c.Own(h) || unnamed(h)
+	case Key:
+		return c.Own(m.Value + OwnKey)
+	case Wallet:
+		return c.Own(strings.ToLower(m.Value) + OwnWallet)
+	}
+	return false
 }
 
 func sortIndicators(l []Indicator) {

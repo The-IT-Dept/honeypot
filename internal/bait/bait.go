@@ -73,9 +73,10 @@ type Ledger struct {
 	items []Item
 	find  matcher
 
-	mu   sync.Mutex
-	by   map[string]*taken // by the name of the credential
-	told map[use]time.Time
+	mu    sync.Mutex
+	by    map[string]*taken // by the name of the credential
+	told  map[use]time.Time
+	typed map[use]bool // who has said which himself
 }
 
 type use struct {
@@ -86,7 +87,7 @@ type use struct {
 // New makes a Ledger for these credentials. Each is also looked for in base 64, the form in which a secret of Kubernetes
 // or a login of a registry has it.
 func New(items []Item) *Ledger {
-	l := &Ledger{by: map[string]*taken{}, told: map[use]time.Time{}}
+	l := &Ledger{by: map[string]*taken{}, told: map[use]time.Time{}, typed: map[use]bool{}}
 	for _, x := range items {
 		if len(x.Value) < shortest || slices.ContainsFunc(l.items, func(y Item) bool { return y.Value == x.Value }) {
 			continue
@@ -165,10 +166,17 @@ const (
 	byNear  = "it is a neighbour of that address"
 	bySame  = "it is the same address"
 	byNone  = "nobody is known to have been shown it"
+	byFile  = "it used it from its file here"
 )
 
 // Used says where a source has a credential from, most likely. ok is false when that was told not long ago.
 func (l *Ledger) Used(name, service string, from netip.Addr, now time.Time) (u Use, ok bool) {
+	return l.used(name, service, from, now, "")
+}
+
+// used is Used for a credential that came of what the visitor was running here: "ssh -i FILE" uses a key that he has
+// never seen, and has from nobody.
+func (l *Ledger) used(name, service string, from netip.Addr, now time.Time, within string) (u Use, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	k := use{name, service, source.Of(from)}
@@ -181,12 +189,22 @@ func (l *Ledger) Used(name, service string, from netip.Addr, now time.Time) (u U
 	l.told[k] = now
 	u = Use{Name: name, How: byNone}
 	x := l.by[name]
+	if within != "" && !l.typed[use{name: name, from: source.Of(from)}] && (x == nil || !x.known[source.Of(from)]) {
+		u.How, u.Where = byFile, within
+		if x != nil {
+			u.N = x.N
+		}
+		return u, true
+	}
 	if x == nil || len(x.Last) == 0 {
 		return u, true
 	}
 	u.N = x.N
 	best := 0
 	for _, t := range x.Last { // the latest of those that fit best
+		if best == 4 && now.Sub(t.At) < echo { // it is what he is typing now, which his terminal shows him
+			continue
+		}
 		fit, how := 1, byLast
 		switch {
 		case source.Of(t.From) == source.Of(from):
@@ -202,6 +220,10 @@ func (l *Ledger) Used(name, service string, from netip.Addr, now time.Time) (u U
 	}
 	return u, true
 }
+
+// echo is how long a line is under way from the keyboard, about, and too short for anybody to read a credential and use
+// it.
+const echo = 3 * time.Second
 
 // near is the network of a from which one party comes with several addresses.
 func near(a netip.Addr) netip.Prefix {

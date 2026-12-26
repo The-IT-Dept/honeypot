@@ -55,6 +55,10 @@ And on the other side:
 
 ```console
 $ sudo honeypot sessions ac91d2cbc0d6a8dc
+Sessions opened from this one
+...
+The whole visit: honeypot sessions -visit ac91d2cbc0d6a8dc
+
 12-26 03:34:44  198.51.100.7     ssh        conn.open      to port 22
 ...
 12-26 03:34:44  198.51.100.7     ssh        login          root / hunter2  accepted

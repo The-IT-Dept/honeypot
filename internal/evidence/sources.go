@@ -31,7 +31,7 @@ func deed(e *event.Event) string {
 		return "credential guessing"
 	case e.Kind == event.Command, e.Kind == event.Payload && len(e.Tags) > 0:
 		return "commands"
-	case e.Kind == event.Forward:
+	case e.Kind == event.Forward && !byAgent(e):
 		return "tunnelling"
 	case e.Kind == "http.attack":
 		return "web attack"

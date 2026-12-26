@@ -3,17 +3,17 @@
 <section class="pane story">
 <h2>the visit</h2>
 <dl class="facts">{{range .D.Rows}}{{if ne .Head "course"}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
-<p class="none">{{range .D.Casts}}<a href="/sessions/{{.}}">recording {{.}}</a> {{end}}{{with .D.Campaign}}<a href="/campaigns/{{.}}">campaign {{.}}</a>{{end}}</p>
+<p class="none">{{range .D.Casts}}<a href="/sessions/{{.}}">recording {{.}}</a> {{end}}{{with .D.Sessions}}<a href="/visits/{{index . 0}}">everything in order of time</a> {{end}}{{with .D.Campaign}}<a href="/campaigns/{{.}}">campaign {{.}}</a>{{end}}</p>
 </section>
 <section class="pane">
-<h2>from service to service</h2>
+<h2>from service to service and machine to machine</h2>
 {{if .D.Trail}}<div class="scroll"><table class="sights"><tbody>
 {{range .D.Trail}}<tr>
 <td><a href="/sessions/{{.Session}}"><time datetime="{{stamp .Start}}">{{date .Start}}</time></a> to {{clock .End}}</td>
 <td class="k">{{show .Over}}</td>
-<td><a href="{{find (print .From)}}">{{.From}}</a></td>
+<td>{{if .Machine}}{{show (place .)}}{{else}}<a href="{{find (print .From)}}">{{.From}}</a>{{end}}</td>
 <td class="n">{{count .N}}</td>
-<td class="v">{{if .What}}{{range $i, $w := .What}}{{if $i}}, {{end}}{{show $w}}{{end}}{{else}}only looked{{end}}</td>
+<td class="v">{{show (did .)}}</td>
 </tr>{{end}}
 </tbody></table></div>{{else}}<p class="none">Its steps are no longer remembered one by one.</p>{{end}}
 </section>

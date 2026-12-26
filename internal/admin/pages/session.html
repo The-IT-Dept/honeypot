@@ -6,10 +6,15 @@
 <dl class="facts">
 <div><dt>service</dt><dd>{{show $s.Service}} on port {{$s.Port}}{{with $s.Persona}}, posing as {{show .}}{{end}}</dd></div>
 <div><dt>source</dt><dd><a href="{{find $s.Source}}">{{$s.Source}}</a>{{if $s.Unverified}}, which may be forged: it came in a datagram{{end}}</dd></div>
+{{with $s.Machine}}<div><dt>machine</dt><dd><a href="/sessions?machine={{.}}">{{show .}}</a></dd></div>{{end}}
+{{if $s.On}}<div><dt>also on</dt><dd>{{range $i, $m := $s.On}}{{if $i}}, {{end}}<a href="/sessions?machine={{$m}}">{{show $m}}</a>{{end}}</dd></div>{{end}}
+{{with $s.From}}<div><dt>opened from</dt><dd><a href="/sessions/{{.}}">session {{show .}}</a></dd></div>{{end}}
 <div><dt>started</dt><dd><time datetime="{{stamp $s.Start}}">{{date $s.Start}}</time> UTC, {{if $s.Open}}still open{{else}}lasted {{.D.Took}}{{end}}</dd></div>
 {{with $s.Client}}<div><dt>client</dt><dd>{{show .}}</dd></div>{{end}}
 {{if $s.Logins}}<div><dt>last login</dt><dd><a href="{{find $s.User}}">{{show $s.User}}</a> / <a href="{{find $s.Password}}">{{show $s.Password}}</a></dd></div>{{end}}
 {{if $s.Suppressed}}<div><dt>not recorded</dt><dd>{{count $s.Suppressed}} events of a flood</dd></div>{{end}}
+{{if .D.Opened}}<div><dt>opened</dt><dd>{{range .D.Opened}}<p><a href="/sessions/{{.ID}}">{{clock .Start}} {{show .Service}}</a>{{with .Machine}} on {{show .}}{{end}}</p>{{end}}{{if .D.MoreOpened}}<p><a href="/sessions?from={{.D.ID}}">all of them</a></p>{{end}}</dd></div>{{end}}
+{{if or $s.From .D.Opened}}<div><dt>in order</dt><dd><a href="/visits/{{.D.ID}}">the whole visit in order of time</a>, on every machine</dd></div>{{end}}
 {{with .D.Party}}<div><dt>visit</dt><dd><a href="/parties/{{.}}">all that this visitor did</a>, over every service</dd></div>{{end}}
 {{with .D.Campaign}}<div><dt>campaign</dt><dd><a href="/campaigns/{{.}}">{{.}}</a>, with other sessions</dd></div>{{end}}
 {{if .D.Judged}}{{with .D.Visit}}<div><dt>who</dt><dd>{{.Who}}{{if ne .Who "unsure"}}, {{.Score}}% of the evidence{{end}}{{with .Tool}}, by its looks {{show .}}{{end}} <details><summary>why</summary><ul>{{range .Reasons}}<li>{{show .}}</li>{{end}}</ul></details></dd></div>{{range .Said}}<div><dt>said</dt><dd>{{said .}}</dd></div>{{end}}{{end}}{{end}}
@@ -30,7 +35,7 @@
 {{range .D.Events}}<tr>
 <td><time datetime="{{stamp .Time}}">{{clock .Time}}</time></td>
 <td class="k">{{show (print .Kind)}}</td>
-<td class="v">{{line .}}{{with .SHA256}} <a href="/samples/{{.}}">sample</a>{{end}}{{with likely .}} <a href="{{find .}}" title="other sessions with this">others</a>{{end}}{{if .Data}} <details><summary>details</summary>{{more .}}</details>{{end}}</td>
+<td class="v">{{if ne .Machine $s.Machine}}<span class="tag">on {{if .Machine}}{{show .Machine}}{{else}}the first machine{{end}}</span> {{end}}{{line .}}{{with .SHA256}} <a href="/samples/{{.}}">sample</a>{{end}}{{with likely .}} <a href="{{find .}}" title="other sessions with this">others</a>{{end}}{{if .Data}} <details><summary>details</summary>{{more .}}</details>{{end}}</td>
 </tr>{{end}}
 </tbody></table></div>
 </section>

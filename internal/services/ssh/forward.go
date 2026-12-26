@@ -70,7 +70,7 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 		_ = nc.Reject(ssh.Prohibited, "open failed")
 		return
 	}
-	ctx, hold := l.s.d.Budget.Open(ctx, l.sess.Src.Addr())
+	ctx, hold := l.s.d.Budget.Open(svc.Tunnel(ctx), l.sess.Src.Addr())
 	defer hold.Close()
 	err := hold.Charge(tunnelCost)
 	if proto == "tcp" && port == 0 { // no program listens there

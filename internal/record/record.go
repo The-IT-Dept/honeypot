@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -98,6 +99,20 @@ func (d *Dir) Of(session string) []string {
 
 const perSession = 100
 
+// Machine is the one on which a recording was made, or "" for the first.
+func (d *Dir) Machine(id string) string {
+	f, err := d.Open(id)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	h, _, err := Read(io.LimitReader(f, 4<<10)) // its first line has it
+	if err != nil {
+		return ""
+	}
+	return h.Machine
+}
+
 // name is the ID of a session's nth recording.
 func name(session string, n int) string {
 	if n > 1 {
@@ -182,13 +197,22 @@ func (d *Dir) left() (uint64, error) {
 
 // Start implements svc.Recorder. If the file cannot be made the session goes unrecorded.
 func (d *Dir) Start(session string, cols, rows int) svc.Recording {
+	return d.StartOn("", session, cols, rows)
+}
+
+// StartOn implements svc.PlacedRecorder. The machine is "" for the first.
+func (d *Dir) StartOn(machine, session string, cols, rows int) svc.Recording {
 	f, id, err := d.create(session)
 	if err != nil {
 		return nothing{}
 	}
 	r := &recording{d: d, id: id, f: f, w: bufio.NewWriterSize(f, 8<<10), start: time.Now(), left: or(d.MaxFile, 10<<20)}
-	r.write(map[string]any{"version": 2, "width": clamp(cols, 80), "height": clamp(rows, 24), "timestamp": r.start.Unix(),
-		"title": session, "env": map[string]string{"SHELL": "/bin/bash", "TERM": "xterm-256color"}})
+	head := map[string]any{"version": 2, "width": clamp(cols, 80), "height": clamp(rows, 24), "timestamp": r.start.Unix(),
+		"title": session, "env": map[string]string{"SHELL": "/bin/bash", "TERM": "xterm-256color"}}
+	if machine != "" {
+		head["machine"] = machine
+	}
+	r.write(head)
 	return r
 }
 

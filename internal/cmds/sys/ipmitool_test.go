@@ -2,10 +2,12 @@ package sys
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
@@ -48,5 +50,24 @@ func TestTheEventLogEndsNow(t *testing.T) {
 	l := c.Log()
 	if last := l[len(l)-1]; last.At > time.Now().Unix() || !strings.Contains(last.Text, "soft-off") {
 		t.Errorf("the last event is %+v", last)
+	}
+}
+
+// The web page of a controller is on that, and not on the machine that it is asked from.
+func TestDevicesHaveSessionsOfTheirOwn(t *testing.T) {
+	b := newSeat(t)
+	u := bmc.All(b.d.Machine)[0]
+	b.run("curl -sk https://" + u.Host + "-bmc/redfish/v1/")
+	b.run("srun hostname")
+	node := world.Peers(b.d.Machine)[0].Name
+	b.run(`kubectl run probe --image=ubuntu:24.04 --restart=Never --overrides='{"spec":{"nodeName":"` + node + `"}}' -- cat /etc/hostname`)
+	if l := b.events(event.ConnOpen); len(l) == 0 || l[len(l)-1].Machine != u.Host+"-bmc" || l[len(l)-1].Data["from_session"] == nil {
+		t.Errorf("%+v", l)
+	}
+	if !slices.ContainsFunc(b.events(event.Command), func(e event.Event) bool { return e.Command == "cat /etc/hostname" && e.Machine == node }) {
+		t.Errorf("the pod: %+v", b.events(event.Command))
+	}
+	if len(b.events(Job)) != 1 || len(b.events(Container)) != 1 {
+		t.Errorf("srun: %+v, %+v", b.events(Job), b.events(Container))
 	}
 }

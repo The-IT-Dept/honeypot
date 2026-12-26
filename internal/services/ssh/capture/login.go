@@ -11,7 +11,7 @@ func Record(d svc.Deps, sess *svc.Session, cols, rows int, in io.Reader, out io.
 	if d.Recorder == nil {
 		return in, out, silent{}
 	}
-	rec := d.Recorder.Start(sess.ID, cols, rows)
+	rec := sess.Record(d.Recorder, cols, rows)
 	return recordIn{in, rec}, recordOut{out, rec}, rec
 }
 

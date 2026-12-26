@@ -44,7 +44,8 @@ These kinds are common to all services:
 | --- | --- |
 | `conn.open`, `conn.close` | A connection began or ended: `duration_s`, `data.bytes_in`, `data.bytes_out`, and `tags` for the whole session. A datagram has no end: its tags are on its own events |
 | `conn.refused` | There was no room for `data.count` connections since the last of these |
-| `login` | Something was offered to get in: `user`, `password` or `key`, `data.accepted` |
+| `login` | Something was offered to get in: `user`, `password` or `key`, `data.accepted`. A key is accepted once the client has signed with it. One that only asked whether the key would do, or whose signature was wrong, is not in, and `data.outcome` says which it was |
+| `ssh.fault` | We cut a client off for a fault in its messages before it had logged in: `data.why`, the login `data.method` it was at, if it had begun with one, and its `client` and `data.hassh`. If many of one client have it, the fault may be ours |
 | `command` | A shell or protocol command: `command` |
 | `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body`, and `data.status`, which is what was answered. `data.odd_headers` holds what nginx would have passed over, and `data.product` which program answered, where the name in the address chose one |
 | `dns.query` | `host`, `data.qtype`. One that a visitor's own command asked has `data.tool`, and `data.outcome` where there was no answer. From a source that asks a lot only some are recorded, and `data.sampled` says how many one stands for |
@@ -66,13 +67,14 @@ These kinds are common to all services:
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `ray.job` | A job they gave Ray: its entry point in `command`. What the job ran comes after it, with `ray job` in `data.via` |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data`, and in `data.tool` by what: Docker, `kubernetes api`, `etcd`, `argo workflows`. A change to the cluster that runs nothing is a `command`, with its `data.manifest` |
+| `slurm.job` | They gave Slurm a job, or ended one: `command`, and `data.tool`: `sbatch`, `srun`, `salloc` or `scancel`. Of `sbatch` also `data.job`, `data.nodes` and `data.script` |
 | `port.open` | A program that they started listens: `command`, `data.port`, `data.address`, and `data.public` if the network reaches it ([`visitor_ports`](install.md#what-visitors-start)). At most some thirty of a source are recorded at once, and then one every half minute |
 | `payload` | Bytes that were not the service's protocol, in `data.raw`. On a web port `data.protocol` says what they were if it is known, and the session has the tag `speaks-` with that name: FastCGI, .NET remoting, ADB, LeakIX's probe |
 | `http.attack` | A request that is an attack of a known kind: `tags` has the name of the hole (`react2shell`) and its number (`CVE-2025-55182`), whether or not the product is here. A `command` that came of it has the same tags |
 | `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that hardly anybody but `data.to` can have. The password is the one it set, which is right now, and which nobody else has come with; the key is one it planted, made there, or took from the machine. It sees the machine as that one left it from now on, with what it had done on its own added |
 | `source.key` | This address signed with the `key` that `data.planted_by` put in authorized_keys for `user`, and which is on so many machines that it says nothing about who has it. It is let in on a machine of its own, where the key is planted too |
 | `bait.taken` | A visitor was shown pretend credentials: which (`data.baits`, by name), and what it had asked for (`data.where`). Once in a session for each. Files that are packed count as well |
-| `bait.used` | One of them came back, from whatever address, in a login, a command, a request, a prompt: `data.bait` and `data.in`; who had been shown it, when, and by what (`data.taken_by`, `taken_session`, `taken_where`, `taken_at`); and how many seconds before (`data.after_s`). Of several who were, it names the same address, else a neighbour, else the last. `data.sure` is false when it is only the last, and `data.why` says which it was. Once an hour for each address, service and credential. The credential itself is in the event it came in, and not here |
+| `bait.used` | One of them came back, from whatever address, in a login, a command, a request, a prompt: `data.bait` and `data.in`; who had been shown it, when, and by what (`data.taken_by`, `taken_session`, `taken_where`, `taken_at`); and how many seconds before (`data.after_s`). Of several who were, it names the same address, else a neighbour, else the last. `data.sure` is false when it is only the last, and `data.why` says which it was. If a program that they ran here read it from its file (`ssh -i FILE`, `$(cat FILE)`) and they were never shown it, that is what `data.why` says, and `data.taken_where` is the command. What their own client brings through a tunnel (`ssh -J`, `-L`, `-D`) comes from them and not from a file here. Once an hour for each address, service and credential. The credential itself is in the event it came in, and not here |
 | `cloud.call` | A key was tried at a cloud or a hub (`data.cloud`): what was asked (`data.action`), what came of it (`data.outcome`), and `data.whose`: `bait` for one that was left here, `made here` for one that a visitor made with it, `unknown` for one from elsewhere. Of a key from elsewhere `data.key` is the name, or as little of the token as tells it from others; what somebody types or puts into a script is in the event of that, as it was typed. A message that was to be sent with the account of a key has `data.to` and `data.text` |
 | `cloud.instances` | They asked for machines there: `data.type`, `data.count`, `data.region`, `data.outcome`, and what the machines were to run in `data.user_data`, which is a sample as well |
 | `persistence.cloud` | They made themselves a way back into such an account: `data.what`, a user, a key, a password, a role or rights |
@@ -82,7 +84,7 @@ These kinds are common to all services:
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
 
-What happened on another machine of [the pretend cluster](cluster.md) than the one that visitors reach first has its name in `machine`: they got further in. `ssh` from one to the next is a connection of its own there, with its `login` and its commands, and `data.from_session` on its `conn.open` is the session it came from. What is done to a switch or a management controller by `ssh` or `ipmitool` stays in the session that it is done from, with the name of the switch, or of the server that the controller belongs to, in `host`. The tables of `sessions` and `report` do not show the machine; `honeypot sessions -json SESSION` does.
+What happened on another machine of [the pretend cluster](cluster.md) than the one that visitors reach first has its name in `machine`: they got further in. `ssh` from one to the next is a connection of its own there, with its `login` and its commands, and `data.from_session` on its `conn.open` is the session it came from. What is done to a switch or a management controller by `ssh` or `ipmitool` stays in the session that it is done from, with the name of the switch, or of the server that the controller belongs to, in `host`. Their web pages and APIs have sessions of their own, with the name of the device in `machine`. A job of Slurm and a pod on another node have the session that made them, and their node in `machine`.
 
 A login that proves the password without sending it has the proof in `data`, as one line that Hashcat and John take: `netntlmv2` (mode 5600), or `netntlmv1` (5500). `password` is there as well if it was a common one.
 
@@ -103,7 +105,7 @@ The hardware round the machine adds these. They have the maker of a management c
 | `event` | Meaning |
 | --- | --- |
 | `persistence.account` | An account was made or changed: `user`, `password`, `data.action`, and by which way in `data.via` |
-| `system.power` | The server was turned off, on or restarted: `command` |
+| `system.power` | A server was turned off, on or restarted: `command`, and `host` if it was not the machine that the event is on |
 | `device.config` | A line of a switch's configuration: `command`, under `data.section` |
 | `file.upload`, `file.download` | Firmware that was sent, and the address of an image to mount or to flash |
 
@@ -127,6 +129,7 @@ sudo honeypot report -since 7d -top 50
 sudo honeypot report -since 2026-12-01 -json > december.json
 sudo honeypot sessions                     # the latest 50 that did something
 sudo honeypot sessions 96da8b409e7c3fe8    # every event of one
+sudo honeypot sessions -visit 96da8b409e7c3fe8   # and of all that its source did in the same visit, in order of time
 sudo honeypot replay 96da8b409e7c3fe8      # its terminal; -speed 4, -idle 1s
 sudo honeypot tail                         # as it happens
 sudo honeypot trace weights.bin            # who took this file, or a piece of it
@@ -139,7 +142,10 @@ sudo honeypot sessions -source 198.51.100.0/24 -since 30d
 sudo honeypot sessions -grep xmrig                 # in a command, path, prompt, user name, password, file name or hash
 sudo honeypot report -service ssh -kind login
 sudo honeypot tail -kind persistence               # and all of persistence.*
+sudo honeypot sessions -machine others             # on any machine of the pretend site but the first, or one by its name
 ```
+
+What was not on the first machine says so at the beginning of its last column: `on cuda-51`, and in the list of sessions which one it was opened from. The list of `replay` has the machine at its end.
 
 `replay` lets through text, colours and cursor movement, and takes out every sequence that could set a title, write to your clipboard or make your terminal type. Players such as asciinema do not, so do not open the recordings with one.
 
@@ -152,18 +158,18 @@ The top lists use a fixed amount of memory. Counts of frequent values are right.
 - what they were after, in one sentence, and over which services they went. Rules make it (`goal.go`) from what was done, so it is a guess, and there is none for those who did too little;
 - whether that was a script, a person or an AI agent, which tool it looks like, and what it said of itself;
 - who: addresses and networks, and what their client is known by. The honeypot asks nobody whose network that is, so it does not name the provider;
-- when, and how they got in;
+- when, and how they got in. That is the first machine: a login from there to another one is a step of their way;
 - what they took: which files, how much of each, with what and in how many connections, first keys, credentials and databases;
 - what they did, a line for each sort of thing in the order in which they began with it. For an entry of many visits it is the one that did most;
-- their course, if they used more than one service or address: Ray, then the cluster, then SSH, then a database, each with when, from where and what for. The same visitor is known at another address by what it brings, and by a password it set or a key it planted here (`source.linked`);
+- their course, if they used more than one service, machine or address: Ray, then the cluster, then SSH, then a database, each with when, from where and what for. For another machine of the site it says from which one they came, as whom and with what, by the name of the credential if it was one of ours. The same visitor is known at another address by what it brings, and by a password it set or a key it planted here (`source.linked`);
 - what they left: keys, accounts, services, cron jobs, and files with their hashes;
 - where it leads: wallets, mining pools, mail addresses and servers, from commands, scripts and demands for money;
-- bait that came back: which, from whom, and how long after;
+- bait that came back: which, from whom, and how long after, or that they used it from its file and never saw it;
 - the commands that show the recordings and the rest.
 
 Some attacks have a name. `internal/evidence/families.go` has a table of what only they leave, and the entry gives the sign it went by. To add one takes a line. What commands are for is a table too, in `steps.go`.
 
-Ten million events take about a minute on two fast processors, and 150 MB. With `-json` the story is in `story`. There is none with `-kind` or `-grep`, which leave out parts of it.
+Ten million events take about a minute on two fast processors, and 150 MB. With `-json` the story is in `story`. There is none with `-kind`, `-machine` or `-grep`, which leave out parts of it.
 
 ## What was taken
 
@@ -249,9 +255,9 @@ It listens on `127.0.0.1:8099`. From your own machine:
 ssh -p 50022 -N -L 8099:127.0.0.1:8099 you@server
 ```
 
-Then open <http://127.0.0.1:8099>. It shows what is new, the counts of the last day, events as they arrive, sessions with their terminals, campaigns, passwords, commands and samples. Every value in a list leads to the sessions that had it. "The whole visit" at an entry of the story, and on the page of a session, leads to all that this visitor did over every service and from every address, in one table.
+Then open <http://127.0.0.1:8099>. It shows what is new, the counts of the last day, events as they arrive, sessions with their terminals, campaigns, passwords, commands and samples. Every value in a list leads to the sessions that had it. "The whole visit" at an entry of the story, and on the page of a session, leads to all that this visitor did over every service and from every address, in one table. "In order of time" is every event of the visit, on whichever machine it was.
 
-The page of sessions searches all that the index holds, by any part of a command, address, path, prompt, user name, password or hash, for one service or only for those who sat at a terminal. Telnet counts as one, so its bots are among them. An old session opens from the index and the log. The page of prompts does the same with what was asked of the models, the system prompt and the conversation included.
+The page of sessions searches all that the index holds, by any part of a command, address, path, prompt, user name, password or hash, for one service, for one machine of the pretend site, or only for those who sat at a terminal. Telnet counts as one, so its bots are among them. An old session opens from the index and the log. The page of prompts does the same with what was asked of the models, the system prompt and the conversation included.
 
 On loopback it needs no token, but then every user of the server can read it, attackers' passwords included. Set `admin.token` to be asked for one. On any other address a token is compulsory, and since the dashboard speaks plain HTTP, whoever is on the way can read that token: use the tunnel.
 

@@ -73,7 +73,9 @@ func ScanDeeds(ctx context.Context, dir string, since time.Time, f func(event.Ev
 		switch kindOf(line) {
 		case event.DNSQuery:
 			return bytes.Contains(line, []byte(`"tool":"`))
-		case event.ConnOpen, event.ConnRefused, "tls.hello", "tls.failed":
+		case event.ConnOpen:
+			return bytes.Contains(line, []byte(`"from_session":"`))
+		case event.ConnRefused, "tls.hello", "tls.failed":
 			return false
 		}
 		return true
@@ -133,14 +135,20 @@ func ScanSession(ctx context.Context, dir, id string, from, to time.Time, f func
 	}
 	for _, noise := range []bool{false, true} {
 		of := slices.DeleteFunc(slices.Clone(files), func(x File) bool { return x.Noise != noise })
-		if err := scanSession(ctx, dir, of, id, from, to, f); err != nil {
+		if err := scanFor(ctx, dir, of, []byte(`"session":"`+id+`"`), from, to, func(e event.Event) error {
+			if e.Session != id {
+				return nil
+			}
+			return f(e)
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func scanSession(ctx context.Context, dir string, files []File, id string, from, to time.Time, f func(event.Event) error) error {
+// scanFor reads the lines that hold want, in the files of a time.
+func scanFor(ctx context.Context, dir string, files []File, want []byte, from, to time.Time, f func(event.Event) error) error {
 	var ahead []File // what a clock ahead of its time began goes on with what was written after it was put right
 	now := today()
 	files = slices.DeleteFunc(files, func(x File) bool {
@@ -165,14 +173,8 @@ func scanSession(ctx context.Context, dir string, files []File, id string, from,
 		files = files[first:end]
 	}
 	files = append(ahead, files...)
-	want := []byte(`"session":"` + id + `"`)
 	for _, x := range files {
-		if _, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, 0, want, func(e event.Event) error {
-			if e.Session != id {
-				return nil
-			}
-			return f(e)
-		}); err != nil {
+		if _, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, 0, want, f); err != nil {
 			return err
 		}
 	}

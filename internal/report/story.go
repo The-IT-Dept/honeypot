@@ -68,6 +68,9 @@ func StepLine(s evidence.Step) string {
 // LeftLine is something that was left behind.
 func LeftLine(l evidence.Left) string {
 	s := l.Kind + " " + l.What
+	if l.Machine != "" {
+		s = l.Kind + " on " + l.Machine + ": " + l.What
+	}
 	if l.Size > 0 {
 		s += fmt.Sprintf("  %d bytes", l.Size)
 	}
@@ -100,6 +103,10 @@ func TakenLines(l []evidence.Haul) (out []string) {
 func BaitLine(b evidence.Bait) string {
 	s := b.By.String() + " came with the " + b.Name + " in " + b.In + " over " + b.Service
 	switch {
+	case b.File && b.Where != "":
+		return store.Show(s + ", which it used from its file: " + b.Where)
+	case b.File:
+		return store.Show(s + ", which it used from its file")
 	case b.TakenBy == "":
 		return store.Show(s + "; nobody is known to have been shown it")
 	case b.TakenBy == b.By.String():
@@ -317,16 +324,16 @@ func SaidLine(s evidence.Said) string {
 
 const maxCourse = 24 // stages in the text
 
-// Course is the way of a party from service to service and address to address. There is nothing to say of one that used
+// Course is the way of a party from service to service, machine to machine and address to address. There is nothing to say of one that used
 // a single service from a single address: that is what it did.
 func Course(x evidence.Party) (l []string) {
 	over, from := map[string]bool{}, map[netip.Addr]bool{}
 	more := 0
 	for _, s := range x.Trail {
-		if len(s.What) == 0 {
+		if len(s.What) == 0 && s.As == "" {
 			continue
 		}
-		if over[s.Service], from[s.From] = true, true; len(l) >= maxCourse {
+		if over[s.Service+" "+s.Machine], from[s.From] = true, true; len(l) >= maxCourse {
 			more++
 			continue
 		}
@@ -343,7 +350,35 @@ func Course(x evidence.Party) (l []string) {
 
 // StageLine is a stage in one line of safe text.
 func StageLine(s evidence.Stage) string {
-	return store.Show(s.Start.UTC().Format("01-02 15:04:05") + "  " + s.Over() + " from " + s.From.String() + ": " + strings.Join(s.What, ", "))
+	return store.Show(s.Start.UTC().Format("01-02 15:04:05") + "  " + s.Over() + StagePlace(s) + ": " + StageDid(s))
+}
+
+// StagePlace says where a stage was and where they came to it from.
+func StagePlace(s evidence.Stage) string {
+	if s.Machine == "" {
+		return " from " + s.From.String()
+	}
+	t := " on " + s.Machine + ", from "
+	if s.Through == "" {
+		t += "the first machine"
+	} else {
+		t += s.Through
+	}
+	if s.As != "" {
+		t += ", " + s.As
+	}
+	return t
+}
+
+// StageDid says what they did in one.
+func StageDid(s evidence.Stage) string {
+	switch {
+	case len(s.What) > 0:
+		return strings.Join(s.What, ", ")
+	case s.As != "":
+		return "logged in"
+	}
+	return "only looked"
 }
 
 // few are some of n things.

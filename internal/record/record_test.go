@@ -316,3 +316,12 @@ func TestOldRecordingsGo(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestARecordingKnowsItsMachine(t *testing.T) {
+	d := &Dir{Path: t.TempDir()}
+	d.Start("a", 80, 24).Close()
+	d.StartOn("gpu-2", "b", 80, 24).Close()
+	if a, b, c := d.Machine("a"), d.Machine("b"), d.Machine("../x"); a != "" || b != "gpu-2" || c != "" {
+		t.Errorf("%q, %q, %q", a, b, c)
+	}
+}

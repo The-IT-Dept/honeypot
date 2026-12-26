@@ -262,6 +262,8 @@ func (x *Index) Close() error {
 type Query struct {
 	Text        string // anything a session holds, or an address or network
 	Service     string
+	Machine     string // as Filter has it
+	From        string // the session that they were opened from
 	Interactive bool
 	Rank        int       // or better
 	Before      time.Time // last heard of before then,
@@ -322,7 +324,7 @@ func (x *Index) Search(q Query) (out []Session, more bool) {
 
 func (s *Session) copied() Session {
 	c := *s
-	c.Tags, c.list = slices.Clone(s.Tags), nil
+	c.Tags, c.On, c.list = slices.Clone(s.Tags), slices.Clone(s.On), nil
 	return c
 }
 
@@ -342,6 +344,7 @@ type search struct {
 	net     netip.Prefix
 	service []byte
 	id      []byte
+	from    []byte
 	found   int
 	hits    map[string]record
 	latest  map[string]record // the last line of sessions that have more than one, whether it matches or not
@@ -360,6 +363,9 @@ func newSearch(q Query) *search {
 	}
 	if q.id != "" {
 		s.id = append(append([]byte(`"id":"`), inside(q.id)...), '"')
+	}
+	if q.From != "" {
+		s.from = append(append([]byte(`"from_session":"`), inside(q.From)...), '"')
 	}
 	if q.Service != "" {
 		s.service = append(append([]byte(`"service":"`), inside(q.Service)...), '"')
@@ -396,6 +402,8 @@ func (s *search) may(line []byte) bool {
 		return false
 	case s.service != nil && !bytes.Contains(line, s.service), s.q.Interactive && !bytes.Contains(line, []byte(`"interactive":true`)):
 		return false
+	case s.q.From != "" && !bytes.Contains(line, s.from), s.q.Machine == Others && !bytes.Contains(line, []byte(`"machine":"`)) && !bytes.Contains(line, []byte(`"also_on":`)):
+		return false
 	case s.net.IsValid():
 		_, rest, _ := bytes.Cut(line, []byte(`"source":"`)) // in what a visitor wrote, a quote has a backslash before it
 		addr, _, _ := bytes.Cut(rest, []byte(`"`))
@@ -413,7 +421,7 @@ func (s *search) look(r record, may bool) {
 			s.latest[r.ID] = record{Part: r.Part, Session: r.Session}
 		}
 	}
-	if !may || s.q.id != "" && r.ID != s.q.id || r.Rank < s.q.Rank || s.q.Interactive && !r.Interactive || s.q.Service != "" && r.Service != s.q.Service || !s.q.Before.IsZero() && !r.Last.Before(s.q.Before) && (s.q.Past == "" || !r.Last.Equal(s.q.Before) || r.ID <= s.q.Past) || !s.holds(&r) {
+	if !may || s.q.id != "" && r.ID != s.q.id || r.Rank < s.q.Rank || s.q.Interactive && !r.Interactive || s.q.Service != "" && r.Service != s.q.Service || s.q.From != "" && r.From != s.q.From || !r.on(s.q.Machine) || !s.q.Before.IsZero() && !r.Last.Before(s.q.Before) && (s.q.Past == "" || !r.Last.Equal(s.q.Before) || r.ID <= s.q.Past) || !s.holds(&r) {
 		return
 	}
 	r.Text = ""

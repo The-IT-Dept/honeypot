@@ -604,12 +604,22 @@ func (b *Box) Shell(o shell.Options) *shell.Shell {
 		o.Bare = append(slices.DeleteFunc(o.Bare, func(s string) bool { return strings.HasPrefix(s, k+"=") }), k+"="+v)
 	}
 	o.Env = nil
+	sess := o.Sess
+	if sess != nil { // a pod may be on another machine than the one that it was asked for on
+		at := ""
+		if Elsewhere(b.out) {
+			at = Outside(b.out).Machine.Hostname
+		}
+		if sess.Machine() != at {
+			o.Sess = sess.On(svc.Place{Machine: at, From: sess.From()})
+		}
+	}
 	sh := shell.New(o)
-	if o.Sess != nil {
-		b.meet(o.Sess)
+	if sess != nil {
+		b.meet(sess)
 	}
 	if b.HostPID { // the host's own table: what is killed here is killed there
-		sh.Sys().Procs = b.HostProcs(o.Sess)
+		sh.Sys().Procs = b.HostProcs(sess)
 	}
 	return sh
 }

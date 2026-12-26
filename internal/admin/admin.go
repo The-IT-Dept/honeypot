@@ -51,6 +51,7 @@ type Options struct {
 	Samples    fs.FS // files named by their SHA-256
 	Quarantine *quarantine.Store
 	Turned     func() (refused, evicted uint64) // connections
+	Machines   []string                         // the names of all of the pretend site but the first
 	Log        *slog.Logger
 }
 
@@ -65,6 +66,7 @@ type Server struct {
 	failed []time.Time // wrong tokens in the last minute
 
 	telling sync.Mutex
+	reading sync.Mutex // of a whole visit
 	story   evidence.Story
 	told    time.Time
 }
@@ -108,6 +110,7 @@ func New(o Options) *Server {
 	page("GET /events", s.events)
 	page("GET /sessions", s.sessions)
 	page("GET /sessions/{id}", s.session)
+	page("GET /visits/{id}", s.visit)
 	page("GET /recordings/{id}", s.recording)
 	page("GET /credentials", s.credentials)
 	page("GET /commands", s.commands)

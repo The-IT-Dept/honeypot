@@ -3,12 +3,14 @@
 <form class="bar" method="get" action="/sessions">
 <label>find <input type="search" name="q" value="{{show .D.Q.Text}}" placeholder="command, address, path, user, hash" autocomplete="off" spellcheck="false"></label>
 <label>service <select name="service"><option value="">any</option>{{$s := .D.Q.Service}}{{range .D.Services}}<option value="{{.}}"{{if eq . $s}} selected{{end}}>{{show .}}</option>{{end}}</select></label>
+{{if .D.Machines}}<label>machine <select name="machine"><option value="">any</option>{{$m := .D.Q.Machine}}<option value="first"{{if eq $m "first"}} selected{{end}}>the first</option><option value="others"{{if eq $m "others"}} selected{{end}}>all others</option>{{range .D.Machines}}<option value="{{.}}"{{if eq . $m}} selected{{end}}>{{show .}}</option>{{end}}</select></label>{{end}}
+{{with .D.Q.From}}<input type="hidden" name="from" value="{{.}}">{{end}}
 <label><input type="checkbox" name="interactive" value="1"{{if .D.Q.Interactive}} checked{{end}}> only those at a terminal</label>
 <label><input type="checkbox" name="all" value="1"{{if .D.All}} checked{{end}}> include those that only connected</label>
 <button>Find</button>
 </form>
 <section class="pane">
-<h2>{{if .D.Older}}the latest {{end}}{{count .D.N}} session{{if ne .D.N 1}}s{{end}}{{if not .D.Q.Before.IsZero}} before {{date .D.Q.Before}}{{end}}</h2>
+<h2>{{if .D.Older}}the latest {{end}}{{count .D.N}} session{{if ne .D.N 1}}s{{end}}{{with .D.Q.From}} opened from session {{show .}}{{end}}{{if not .D.Q.Before.IsZero}} before {{date .D.Q.Before}}{{end}}</h2>
 {{if .D.List}}{{template "sessions" .D.List}}{{else}}<p class="none">No session matches.</p>{{end}}
 {{with .D.Older}}<p class="none"><a href="{{.}}">Older ones</a></p>{{end}}
 </section>

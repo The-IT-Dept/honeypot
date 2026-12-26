@@ -153,7 +153,7 @@ func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, t *target, nam
 			pw = l
 		}
 		in = right(user, pw)
-		record(p, event.Event{Kind: event.Login, User: user, Password: pw, Host: host, Data: map[string]any{"accepted": in, "tool": "ssh", "device": pick(controller, "bmc", "switch")}})
+		record(p, event.Event{Kind: event.Login, User: user, Password: pw, Host: pick(controller, u.Host, w.Name), Data: map[string]any{"accepted": in, "tool": "ssh", "device": pick(controller, "bmc", "switch")}})
 		if in {
 			break
 		}
@@ -264,7 +264,7 @@ func (s *smash) do(l string) (out string, gone bool) {
 		if order != bmc.On && !s.c.Powered() || order == bmc.On && s.c.Powered() {
 			return end(true, pick(s.c.Make == bmc.Dell, "Server is already powered "+pick(order == bmc.On, "ON.\n", "OFF.\n"), "Server power is already "+pick(order == bmc.On, "On.", "Off.")))
 		}
-		record(s.p, event.Event{Kind: Power, Command: l, Host: s.c.Host, Data: map[string]any{"bmc": s.c.Make}})
+		record(s.p, event.Event{Kind: Power, Command: l, Host: s.c.Host, Data: map[string]any{"device": "bmc", "bmc": s.c.Make}})
 		s.c.Power(order)
 		return end(true, pick(s.c.Make == bmc.Dell, "Server power operation successful\n", map[bool]string{true: "Server powering on .......", false: "Server powering off ......."}[order == bmc.On]+pick(hp, "", "\n")))
 	}

@@ -29,6 +29,7 @@ const (
 	Firewall  event.Kind = "firewall.change"     // Command is the line
 	Kill      event.Kind = "process.kill"        // Command is the line, Data["killed"]
 	Module    event.Kind = "kernel.module"       // File is the module
+	Job       event.Kind = "slurm.job"           // Command is the line, Data["tool"]
 	Power     event.Kind = "system.power"        // Command is reboot or the like
 	Jar       event.Kind = "java.run"            // File is the archive that java was told to run, with its SHA256
 	Connect   event.Kind = "connect"             // the attacker tried to reach Host from the shell; Data["tool"], Data["port"]

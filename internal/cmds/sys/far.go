@@ -187,7 +187,13 @@ func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.C
 		return joinCluster(ctx, p, a, port)
 	}
 	if name, x := gearAt(box.Outside(p.Deps), a, port); x != nil {
-		c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), name, x) //nolint:gosec // a port
+		on := svc.Place{From: box.Outside(p.Deps).Machine.PrivateIP}
+		for _, h := range names.Devices(p.Deps.Machine) {
+			if h.IP == a {
+				on.Machine = h.Name
+			}
+		}
+		c, err := svc.JoinLocal(svc.At(ctx, on), p.Sess, uint16(port), name, x) //nolint:gosec // a port
 		return c, pick(err == nil, fine, refused)
 	}
 	q := onPeer(ctx, p, a)

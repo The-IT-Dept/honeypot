@@ -44,11 +44,16 @@ func Line(e event.Event) string {
 			s += "  accepted"
 		case "false":
 			s += "  refused"
+			if why := str("outcome"); why != "" {
+				s += ": " + why
+			}
 		}
 	case event.Command, event.Prompt:
 		s = e.Command
 	case "ssh.kex":
 		s = e.Client + "  hassh " + str("hassh")
+	case "ssh.fault":
+		s = "cut off before a login: " + strings.TrimSuffix(str("why")+", in "+str("method"), ", in ")
 	case "http.attack":
 		s = strings.TrimSpace(e.Method + " " + e.Path)
 		for _, t := range e.Tags {
@@ -85,7 +90,9 @@ func Line(e event.Event) string {
 		s = t.String()
 	case event.BaitUsed:
 		s = "came with the " + str("bait") + " in " + str("in")
-		if by := str("taken_by"); by != "" {
+		if by := str("taken_by"); by == "" && str("taken_where") != "" {
+			s += ", from its file: " + str("taken_where")
+		} else if by != "" {
 			s += ", shown to " + by + " by " + str("taken_where") + " " + event.Span(time.Duration(event.Number(e.Data["after_s"]))*time.Second) + " before"
 		}
 	case event.AgentSaid:

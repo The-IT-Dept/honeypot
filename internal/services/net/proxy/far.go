@@ -65,6 +65,7 @@ func place(d svc.Deps, host string) int {
 func dial(ctx context.Context, d svc.Deps, c *svc.Conn, host string, port uint16) net.Conn {
 	var nc net.Conn
 	err := error(nil)
+	ctx = svc.Tunnel(ctx)
 	switch place(d, host) {
 	case here:
 		nc, err = svc.DialLocal(ctx, c.Sess, port)
