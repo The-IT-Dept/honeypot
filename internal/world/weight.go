@@ -13,7 +13,7 @@ const overlayDir = "/var/lib/docker/overlay2/"
 // layers of the Docker images, most of the distribution, the journal. What df says is used is these and the tree, so du
 // comes to the same.
 func Unlisted(m *identity.Machine) map[string]int64 {
-	n := func(what string, least, more int) int64 { return int64(least+m.Seed.Int("du/"+what, more)) << 10 }
+	n := func(what string, least, more int) int64 { return int64(least+m.Own().Int("du/"+what, more)) << 10 }
 	out := map[string]int64{
 		"/usr/lib/x86_64-linux-gnu": n("lib", 3_100_000, 900_000),
 		"/usr/lib/firmware":         n("firmware", 480_000, 90_000),
@@ -46,9 +46,9 @@ func Unlisted(m *identity.Machine) map[string]int64 {
 // imageLayer is the directory of an image's layer. The last is the one that docker inspect names.
 func imageLayer(m *identity.Machine, i Image, k, of int) string {
 	if k == of-1 {
-		return m.Seed.Hex("layer/"+i.ID, 64)
+		return m.Own().Hex("layer/"+i.ID, 64)
 	}
-	return m.Seed.Hex("layer/"+i.ID+"/"+strconv.Itoa(k), 64)
+	return m.Own().Hex("layer/"+i.ID+"/"+strconv.Itoa(k), 64)
 }
 
 // unlistedBytes is all of it.
@@ -75,7 +75,7 @@ func overlays(t *vfs.Tree, m *identity.Machine) {
 	}
 	for _, c := range Containers(m) {
 		for _, end := range []string{"", "-init"} {
-			at := overlayDir + m.Seed.Hex("layer/"+c.ID, 64) + end
+			at := overlayDir + m.Own().Hex("layer/"+c.ID, 64) + end
 			t.Dir(at, 0o710, c.Created)
 			t.Dir(at+"/diff", 0o755, c.Created)
 			t.Dir(at+"/work", 0o700, c.Created)

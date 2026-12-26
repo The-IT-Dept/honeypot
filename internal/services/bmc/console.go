@@ -18,11 +18,12 @@ import (
 
 // Console is the serial port of the server, where a login waits. It ends with ctx, or when the server goes down.
 func Console(ctx context.Context, c bmc.Controller, sess *svc.Session, rw io.ReadWriter) {
-	d := c.D.Seen(c.Src)
+	d, near := c.Box()
+	d = d.Seen(c.Src)
 	host := c.Host
 	say := func(s string) bool { _, err := io.WriteString(rw, s); return err == nil }
 	for ctx.Err() == nil {
-		if !c.Powered() || c.Own && d.Away(c.Src) { // nothing writes to the port
+		if !c.Powered() || near && d.Away(c.Src) { // nothing writes to the port
 			if !sleep(ctx, time.Second) {
 				return
 			}
@@ -52,7 +53,7 @@ func Console(ctx context.Context, c bmc.Controller, sess *svc.Session, rw io.Rea
 				return
 			}
 			files := d.Homes.For(shell.HomeKey(c.Src))
-			in := c.Own && d.Access.Password(c.Src, user, pass, box.Known(files, user)) // another server has other users
+			in := near && d.Access.Password(c.Src, user, pass, box.Known(files, user)) // one next door has other users
 			sess.Log(event.Event{Kind: event.Login, User: user, Password: pass, Host: host, Data: map[string]any{"accepted": in, "method": "serial console"}})
 			if !in {
 				if !sleep(ctx, 2500*time.Millisecond) || !say("\r\nLogin incorrect\r\n") {

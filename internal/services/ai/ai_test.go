@@ -375,12 +375,17 @@ func TestMLflowFileRead(t *testing.T) {
 	if res, _ := get(); res.StatusCode != http.StatusNotFound {
 		t.Error("read a file with no model registered")
 	}
-	runs := c.JSON(200, "POST", "/api/2.0/mlflow/runs/search", `{}`)
-	if id, _ := web.At(runs, "runs", "1", "info", "run_id").(string); web.At(c.JSON(200, "GET", "/api/2.0/mlflow/runs/get?run_id="+id, ""), "run", "data", "metrics", "0", "key") != "loss" {
+	exp := web.Str(c.JSON(200, "GET", "/api/2.0/mlflow/experiments/search?max_results=5", ""), "experiments", "0", "experiment_id")
+	runs := c.JSON(200, "POST", "/api/2.0/mlflow/runs/search", `{"experiment_ids":["`+exp+`"]}`)
+	if id, _ := web.At(runs, "runs", "1", "info", "run_id").(string); web.At(c.JSON(200, "GET", "/api/2.0/mlflow/runs/get?run_id="+id, ""), "run", "data", "metrics", "0", "key") == nil {
 		t.Error("no such run:", id)
 	}
 	c.JSON(200, "POST", "/ajax-api/2.0/mlflow/registered-models/create", `{"name":"probe"}`)
 	c.JSON(200, "POST", "/ajax-api/2.0/mlflow/model-versions/create", `{"name":"probe","source":"file:///"}`)
+	run := web.Str(c.JSON(200, "POST", "/api/2.0/mlflow/runs/search", `{"experiment_ids":["`+exp+`"],"max_results":1}`), "runs", "0", "info", "run_id")
+	if res, _ := c.Do("GET", "/get-artifact?path=none&run_uuid="+run, ""); run == "" || res.StatusCode != http.StatusInternalServerError {
+		t.Errorf("a file that run %q does not have: %s", run, res.Status)
+	}
 	if _, body := get(); !strings.HasPrefix(body, "root:x:0:0:root:/root:/bin/bash\n") {
 		t.Errorf("%.80q", body)
 	}

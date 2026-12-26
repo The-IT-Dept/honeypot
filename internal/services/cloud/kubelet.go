@@ -154,7 +154,7 @@ func kubelet(d svc.Deps) *web.App {
 
 // podBox is the container of a pod.
 func podBox(r *web.Req, ns, pod, container string) (*box.Box, bool) {
-	s, ok := box.Pod(record(r), world.Home(r.M), ns, pod, container)
+	s, ok := box.Pod(record(r), r.M.Front(), ns, pod, container)
 	if !ok {
 		return nil, false
 	}
@@ -164,7 +164,7 @@ func podBox(r *web.Req, ns, pod, container string) (*box.Box, bool) {
 // kubeLog sends what a pod printed.
 func kubeLog(r *web.Req, ns, name string, o web.O) {
 	const ct = "text/plain"
-	if n := world.NodeOf(world.Home(r.M), web.Str(o, "spec", "nodeName")); n != nil && !box.OpenCluster(record(r)).Has("pods/"+ns+"/"+name) {
+	if n := world.NodeOf(r.M.Front(), web.Str(o, "spec", "nodeName")); n != nil && !box.OpenCluster(record(r)).Has("pods/"+ns+"/"+name) {
 		for _, p := range world.Pods(n) {
 			if p.NS == ns && p.Name == name {
 				kubeTail(r, world.PodText(p))

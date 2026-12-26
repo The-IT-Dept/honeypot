@@ -47,7 +47,7 @@ func jobID(m *identity.Machine, at time.Time, lane int) int {
 // Jobs is the queue at now, newest first: the model served from this node, a long training run on two neighbours, short
 // runs on a third, one that waits for the rest, and what ended in the last day. It depends only on the time.
 func Jobs(m *identity.Machine, now time.Time) []Queued {
-	m = Home(m)
+	m = m.Front()
 	p, who, j := Peers(m), Staff(m), telemetry.JobOf(m)
 	names := m.Story.Names(story.Experiment, 6)
 	since := j.Start

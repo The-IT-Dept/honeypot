@@ -655,6 +655,8 @@ func TestMinIO(t *testing.T) {
 	}
 	_, b = w.Do("GET", "/backups?list-type=2&prefix=env/", "", auth)
 	has(t, "objects", b, "<Key>env/mlflow.env</Key>")
+	_, b = w.Do("GET", "/backups?policy", "", auth)
+	has(t, "a policy", b, "<Code>NoSuchBucketPolicy</Code>")
 	if res, _ := w.Do("PUT", "/models/x/run.sh", "5;chunk-signature=0\r\nhello\r\n0;chunk-signature=0\r\n\r\n", auth, "X-Amz-Content-Sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD"); res.StatusCode != http.StatusOK || res.Header.Get("Etag") != `"5d41402abc4b2a76b9719d911017c592"` {
 		t.Fatal(res.Status, res.Header)
 	}

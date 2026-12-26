@@ -18,7 +18,7 @@ func (b *builder) displayFiles(pid int) {
 	t.File("/tmp/.X0-lock", 0o444, at, fmt.Sprintf("%10d\n", pid))
 	t.Dir("/run/lightdm", 0o711, at)
 	t.Dir("/run/lightdm/root", 0o700, at)
-	cookie, _ := hex.DecodeString(m.Body.Hex("x11/cookie", 32))
+	cookie, _ := hex.DecodeString(m.Own().Hex("x11/cookie", 32))
 	t.File("/run/lightdm/root/:0", 0o600, at, "\x01\x00\x00"+string(rune(len(m.Hostname)))+m.Hostname+"\x00\x010\x00\x12MIT-MAGIC-COOKIE-1\x00\x10"+string(cookie))
 	var log strings.Builder
 	for i, l := range strings.Split(strings.NewReplacer("{kernel}", "Linux "+m.Hostname+" "+m.Versions.Kernel+" "+KernelBuild+" x86_64", "{cmdline}", strings.TrimSpace(CmdLine(m)), "{at}", at.UTC().Format("Mon Jan _2 15:04:05 2006")).Replace(xorgLog), "\n") {

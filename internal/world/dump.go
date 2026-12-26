@@ -22,6 +22,11 @@ const (
 // NightlyDump is the backup that was made of the tracking server's database one night: what each run logged, since the
 // beginning. The dump of the next night has the same and a little more.
 func NightlyDump(m *identity.Machine, at time.Time) *vfs.Body {
+	g := nightly(m.Front(), at)
+	return vfs.NewBody("", g, g.Size())
+}
+
+func nightly(m *identity.Machine, at time.Time) *big.Gzipped {
 	bait := Bait(m)
 	n := dumpParts + m.Seed.Int("dump/parts", 3000) + dumpDaily*max(0, int(at.Sub(m.Installed).Hours()/24))
 	seed := m.Seed.Int("dump/rows", math.MaxInt32)
@@ -36,7 +41,7 @@ func NightlyDump(m *identity.Machine, at time.Time) *vfs.Body {
 	text := func(i int) []byte {
 		var b bytes.Buffer
 		if i == 0 {
-			b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n\n-- postgresql://mlflow:" + bait.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\n\n" +
+			b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)\n\n-- postgresql://mlflow:" + bait.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\n\n" +
 				"SET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\nCREATE TABLE public.metrics (\n    key character varying(250) NOT NULL,\n    value double precision NOT NULL,\n    \"timestamp\" bigint NOT NULL,\n    run_uuid character varying(32) NOT NULL,\n    step bigint DEFAULT '0'::bigint NOT NULL,\n    is_nan boolean DEFAULT false NOT NULL\n);\n\n\nALTER TABLE public.metrics OWNER TO mlflow;\n\n" +
 				"COPY public.metrics (key, value, \"timestamp\", run_uuid, step, is_nan) FROM stdin;\n")
 		}
@@ -65,6 +70,5 @@ func NightlyDump(m *identity.Machine, at time.Time) *vfs.Body {
 		}
 		return b.Bytes()
 	}
-	g := &big.Gzipped{Text: text, N: n, At: at}
-	return vfs.NewBody("", g, g.Size())
+	return &big.Gzipped{Text: text, N: n, At: at}
 }

@@ -87,7 +87,7 @@ func (n *etcdNotes) file(r *web.Req) []byte { return etcdFile(n.all(r), n.rev(r)
 
 func init() { // the file on the disk of the control plane has what the cluster began with
 	world.Etcd = func(m *identity.Machine, now time.Time) []byte {
-		m = world.Home(m)
+		m = m.Front()
 		next := etcdSnapshot("", etcdFile(etcdBase(cluster.View{Machine: m, Now: now}), cluster.Rev(m, now), compactedAt(m, now)), (900+m.Seed.Int("etcd/pages", 500))*boltPage)
 		var out []byte
 		for b := next(); b != nil; b = next() {

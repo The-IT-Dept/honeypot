@@ -40,3 +40,46 @@ func TestTheExponentMustHaveAnInverse(t *testing.T) {
 		t.Fatal("it was taken")
 	}
 }
+
+// What was found before saves the search, and says nothing wrong when it is.
+func TestFirst(t *testing.T) {
+	defer Recall(nil)
+	draw := func() (next func() *big.Int, n *int) {
+		r := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // a test
+		n = new(int)
+		return func() *big.Int {
+			*n++
+			b := make([]byte, 40)
+			for i := range b {
+				b[i] = byte(r.Uint32())
+			}
+			b[39] |= 1
+			return new(big.Int).SetBytes(b)
+		}, n
+	}
+	Recall(nil)
+	next, _ := draw()
+	want, at := First(next, nil)
+	l := Grown()
+	if want == nil || !ForRSA(want) || len(l) != 1 || Grown() != nil {
+		t.Fatal(want, l)
+	}
+	for id := range l {
+		for _, x := range []int{at, at - 1, at + 40, -5} {
+			Recall(map[string]int{id: x})
+			next, n := draw()
+			tried := 0
+			if p, i := First(next, func() bool { tried++; return true }); p.Cmp(want) != 0 || i != at || x == at && (tried > 0 || *n != at+1) {
+				t.Errorf("recalled %d for %d: %v after %d", x, at, p, tried)
+			}
+			if (Grown() != nil) != (x != at) {
+				t.Errorf("%d: what is new is not told", x)
+			}
+		}
+	}
+	Recall(nil)
+	next, _ = draw()
+	if p, _ := First(next, func() bool { return false }); p != nil {
+		t.Error("it did not stop")
+	}
+}

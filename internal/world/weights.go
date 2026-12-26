@@ -148,8 +148,9 @@ type Tuning struct {
 	m              *identity.Machine
 }
 
-// TuningOf is the one on this machine, under the name that the model registry has it by.
+// TuningOf is the one on the first machine, under the name that the model registry has it by.
 func TuningOf(m *identity.Machine) Tuning {
+	m = m.Front()
 	r := m.Seed.Rand("tuning")
 	return Tuning{ID: m.Seed.Hex("tuning/id", 32), Name: m.Story.Model(1), Dir: m.Story.Model(1) + m.Pick("tuning/dir", "-lora", "_lora", "-qlora", "-peft", "-adapter", "-ft", ""), Base: "Qwen/Qwen3-8B", Rank: 8 << r.IntN(2), Steps: 100 * (9 + r.IntN(14)),
 		Rate: []float64{1e-4, 2e-4, 5e-5, 1.5e-4}[r.IntN(4)], Each: time.Duration(1300+r.IntN(2600)) * time.Millisecond, m: m,
@@ -167,15 +168,8 @@ func (t Tuning) Loss(step int) float64 {
 	return math.Round(v*1e4) / 1e4
 }
 
-// Pretrained is what the log of the big run ends with.
-func Pretrained(m *identity.Machine) (begun, ended time.Time, step int, loss float64) {
-	l := strings.Split(strings.TrimSpace(trainLog(m)), "\n")
-	_, _ = fmt.Sscanf(l[len(l)-1], "step %d loss %g", &step, &loss)
-	x := trained(m)
-	return x.begun, x.ended, step, loss
-}
-
-const tuningLog = 10 // steps between two lines of the log
+// TuningLog is how often a run logs.
+const TuningLog = 10 // steps between two lines of the log
 
 func (t Tuning) params() (l []big.Tensor) {
 	r := int64(t.Rank)
@@ -208,7 +202,7 @@ func (t Tuning) state(step int) []byte {
 	}
 	var log []entry
 	epoch := func(s int) float64 { return math.Round(epochs*float64(s)/float64(t.Steps)*1e4) / 1e4 }
-	for s := tuningLog; s <= step; s += tuningLog {
+	for s := TuningLog; s <= step; s += TuningLog {
 		log = append(log, entry{epoch(s), 0.3 + float64(t.m.Seed.Int(fmt.Sprint("tuning/norm/", s), 1<<30))/(1<<31), t.Rated(s - 1), t.Loss(s), s})
 	}
 	return pretty(struct {
@@ -232,7 +226,7 @@ func (t Tuning) state(step int) []byte {
 		Batch      int     `json:"train_batch_size"`
 		Trial      any     `json:"trial_name"`
 		Params     any     `json:"trial_params"`
-	}{Epoch: epoch(step), EvalSteps: 500, Step: step, Local: true, World: true, Log: log, Logging: tuningLog, Max: t.Steps, Epochs: epochs, Save: t.save(),
+	}{Epoch: epoch(step), EvalSteps: 500, Step: step, Local: true, World: true, Log: log, Logging: TuningLog, Max: t.Steps, Epochs: epochs, Save: t.save(),
 		Callbacks: map[string]any{"TrainerControl": map[string]any{"args": map[string]bool{"should_epoch_stop": false, "should_evaluate": false, "should_log": false, "should_save": true, "should_training_stop": step == t.Steps}, "attributes": struct{}{}}},
 		Flos:      math.Round(float64(step) * 3.1e15), Batch: 4})
 }

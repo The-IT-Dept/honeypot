@@ -176,10 +176,10 @@ func (c *chainBody) Fill(b []byte, off int64, mark uint64) {
 
 // chainFiles are the big files of the nodes that run here.
 func chainFiles(m *identity.Machine) (l []blob) {
-	if m.Part != "" { // they run on this machine alone
+	if m.Role != "" { // they run on this machine alone
 		return nil
 	}
-	p := serving(nil)
+	p := serving(m, nil)
 	add := func(file string, size int64, uid int, at time.Time) {
 		c := &chainBody{lazy: lazy{build: func() *big.Blob {
 			return big.Numbers(big.NewKey(m.Seed), big.Tensor{Kind: big.Bits, Dev: 1, Shape: []int64{(size + 3) / 4}}, numbersOf(m, file))
@@ -227,7 +227,7 @@ func chainFiles(m *identity.Machine) (l []blob) {
 
 // nodeWallets puts the keys into the nodes that run here.
 func (b *builder) nodeWallets() {
-	m, w, p := b.m, WalletsOf(b.m), serving(nil)
+	m, w, p := b.m, WalletsOf(b.m), serving(b.m, nil)
 	put := func(name string, id int, mode fs.FileMode, data func() []byte) {
 		top := "/raid"
 		for _, d := range []string{"/etc", "/var/lib"} {

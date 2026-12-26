@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/ecdsa"
@@ -248,7 +249,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			warn(p, "curl: (%d) "+f, append([]any{code}, x...)...)
 		}
 		if w := o.get("w", ""); w != "" {
-			put(p, writeOut(p, w, raw, a, r, a.came(), code, hops, p.Now().Sub(at)))
+			writeOut(p, w, raw, a, r, a.came(), code, hops, p.Now().Sub(at))
 		}
 		return code
 	}
@@ -504,7 +505,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		return complain(22, "The requested URL returned error: %d", a.code)
 	}
 	if w := o.get("w", ""); w != "" {
-		put(p, writeOut(p, w, r.u.String(), a, r, n, 0, hops, p.Now().Sub(at)))
+		writeOut(p, w, r.u.String(), a, r, n, 0, hops, p.Now().Sub(at))
 	}
 	return 0
 }
@@ -647,11 +648,15 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		say("* Server auth using Basic with user '%s'", u)
 	}
 	path := r.u.RequestURI()
+	path, lines := pick(path == "", "/", path), r.lines
+	if r.via != nil && r.u.Scheme != "https" { // the proxy is told all of it
+		path, lines = "http://"+r.u.Host+path, append(slices.Clone(lines), "Proxy-Connection: Keep-Alive")
+	}
 	if a.h2 {
 		say("%s", streamLines(r))
 		bytes("}", 5)
 	}
-	say("> %s %s HTTP/%s\n> %s\n> ", r.method, pick(path == "", "/", path), pick(a.h2, "2", "1.1"), strings.Join(r.lines, "\n> "))
+	say("> %s %s HTTP/%s\n> %s\n> ", r.method, path, pick(a.h2, "2", "1.1"), strings.Join(lines, "\n> "))
 	if r.body != "" {
 		bytes("}", r.length())
 	}
@@ -777,8 +782,8 @@ func (a reply) head(p *shell.Proc, tls bool) string {
 
 var writeVar = regexp.MustCompile(`%\{[a-z_]+\}|%%|\\[ntr]`)
 
-// writeOut expands curl's -w format.
-func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops int, took time.Duration) string {
+// writeOut prints curl's -w format, piece by piece: it may name a long URL hundreds of times.
+func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops int, took time.Duration) {
 	if name, ok := strings.CutPrefix(f, "@"); ok {
 		b, _ := p.FS.ReadFile(p.Path(name))
 		f = string(b)
@@ -803,5 +808,14 @@ func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops in
 		"%{exitcode}": strconv.Itoa(status), "%{errormsg}": "", "%{time_total}": secs(1), "%{time_connect}": secs(0.2), "%{time_appconnect}": pick(scheme == "https", secs(0.6), "0.000000"), "%{time_namelookup}": secs(0.04), "%{time_pretransfer}": secs(0.21), "%{time_starttransfer}": secs(0.98), "%{time_redirect}": "0.000000",
 		"%{speed_download}": strconv.Itoa(int(float64(n) / max(took.Seconds(), 0.0003))), "%{speed_upload}": "0", "%{num_redirects}": strconv.Itoa(hops), "%{num_connects}": "1", "%{http_version}": pick(a.code == 0, "0", pick(a.h2, "2", "1.1")), "%{redirect_url}": to, "%{ssl_verify_result}": "0",
 		"%{remote_ip}": ip, "%{remote_port}": port, "%{local_ip}": pick(a.at.IsLoopback(), ip, pick(ip == "", "", p.Deps.Machine.PrivateIP.String())), "%{method}": r.method, "%{scheme}": strings.ToLower(scheme), "%{size_header}": strconv.Itoa(len(a.head(p, false))), "%{size_request}": strconv.Itoa(len(strings.Join(r.lines, "\r\n")) + 40), "%{size_upload}": strconv.Itoa(r.length())}
-	return writeVar.ReplaceAllStringFunc(clip(f, 4096), func(s string) string { return m[s] })
+	f = clip(f, 4096)
+	w, at := bufio.NewWriterSize(p.Stdout, 4096), 0 // a line goes at once, or those of many at work together would mix
+	for _, x := range writeVar.FindAllStringIndex(f, -1) {
+		if _, err := w.WriteString(f[at:x[0]] + m[f[x[0]:x[1]]]); err != nil {
+			return
+		}
+		at = x[1]
+	}
+	_, _ = w.WriteString(f[at:])
+	_ = w.Flush()
 }

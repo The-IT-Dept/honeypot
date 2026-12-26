@@ -43,6 +43,9 @@ func Users(m *identity.Machine, d Dialect) []wire.Account {
 		for i, n := range slices.Compact([]string{world.AppDB(m), "gateway", "mlflow", "scheduler", "grafana"}) { // the first may be the second
 			out = append(out, role(n, 16384+i, "login"))
 		}
+		if m.Role == "head" {
+			out = append(out, role("litellm", 16389, "login"))
+		}
 		for i := range out {
 			out[i].Hash = wire.Raw(scramHash(m.Seed, string(out[i].Name), m.Seed.Hex("pg/noise/"+string(out[i].Name), 16)))
 		}

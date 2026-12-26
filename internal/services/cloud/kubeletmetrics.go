@@ -21,9 +21,17 @@ func kubeletMetrics(r *web.Req, pods []kobj) string {
 	}
 	var b web.Metrics
 	b.One("apiserver_audit_event_total", "counter", "[ALPHA] Counter of audit events generated and sent to the audit backend.", 0)
-	b.One("go_goroutines", "gauge", "Number of goroutines that currently exist.", float64(380+m.Body.Int("kubelet/go", 90)))
+	b.One("go_goroutines", "gauge", "Number of goroutines that currently exist.", float64(380+m.Own().Int("kubelet/go", 90)))
 	b.One("go_info", "gauge", "Information about the Go environment.", 1, "version", "go1.24.11")
-	b.One("kubelet_active_pods", "gauge", "[ALPHA] The number of pods the kubelet considers active and which are being considered when admitting new pods.", float64(len(pods)), "static", pick(m.Part != "", "", "true"))
+	static := 0
+	for _, k := range pods {
+		if web.Str(k.Obj, "metadata", "ownerReferences", "0", "kind") == "Node" {
+			static++
+		}
+	}
+	b.Head("kubelet_active_pods", "gauge", "[ALPHA] The number of pods the kubelet considers active and which are being considered when admitting new pods.")
+	b.Add("kubelet_active_pods", float64(len(pods)-static), "static", "")
+	b.Add("kubelet_active_pods", float64(static), "static", "true")
 	b.One("kubelet_certificate_manager_client_ttl_seconds", "gauge", "[ALPHA] Gauge of the TTL (time-to-live) of the Kubelet's client certificate.", float64(m.Installed.AddDate(1, 0, 0).Add(26*time.Hour).Unix()-r.Now.Unix()))
 	b.One("kubelet_http_requests_total", "counter", "[ALPHA] Number of the http requests received since the server started", grown("http", 0.066), "long_running", "false", "method", "GET", "path", "metrics", "server_type", "readwrite")
 	b.One("kubelet_managed_ephemeral_containers", "gauge", "[ALPHA] Current number of ephemeral containers in pods managed by this kubelet.", 0)
@@ -49,7 +57,7 @@ func kubeletMetrics(r *web.Req, pods []kobj) string {
 		"build_date", "2025-12-09T14:59:13Z", "compiler", "gc", "git_commit", "df11db1c0f08fab3c0baee1e5ce6efbf816af7f1", "git_tree_state", "clean", "git_version", kubeVersion, "go_version", "go1.24.11", "major", "1", "minor", "34", "platform", "linux/amd64")
 	b.One("process_cpu_seconds_total", "counter", "Total user and system CPU time spent in seconds.", grown("cpu", 0.031))
 	b.One("process_open_fds", "gauge", "Number of open file descriptors.", float64(24+n))
-	b.One("process_resident_memory_bytes", "gauge", "Resident memory size in bytes.", float64(118<<20+m.Body.Int("kubelet/rss", 9000)<<12))
+	b.One("process_resident_memory_bytes", "gauge", "Resident memory size in bytes.", float64(118<<20+m.Own().Int("kubelet/rss", 9000)<<12))
 	b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(m.Boot.Unix()+21))
 	return b.String()
 }

@@ -40,6 +40,8 @@ func (o Object) Key() string { return o.Kind + "/" + o.NS + "/" + o.Name }
 type Cluster struct {
 	Made []Object // oldest first
 	Gone []string // keys of the cluster's own objects that were deleted
+	// Boots says of each node that the source restarted when it went down and when it began again, in Unix seconds.
+	Boots map[string][2]int64 `json:",omitempty"`
 }
 
 // OpenCluster reads the record of the source whose files o has.
@@ -305,6 +307,13 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 		if runs {
 			return x.Name
 		}
+		if o.Kind == "daemonsets" { // each has a node of its own to do its work on
+			sess.Go(func() {
+				for _, y := range made[1:] {
+					launch(d, sess, files, y)
+				}
+			})
+		}
 	}
 	Close(d, src, "pod/"+x.NS+"/"+x.Name) // one of that name may be there
 	if over := launch(d, sess, files, x); over != nil {
@@ -316,7 +325,8 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 	return x.Name
 }
 
-// launch runs what a pod's containers run. The channel is closed at its end; it is nil for one that waits for somebody.
+// launch runs what a pod's containers run. The channel is closed at its end; it is nil for one that waits for somebody,
+// and one that runs already.
 func launch(d svc.Deps, sess *svc.Session, files *vfs.Overlay, x Object) chan struct{} {
 	p, _ := read(x.Body).pod()
 	s, ok := Pod(files, d.Machine, x.NS, x.Name, "")
@@ -324,7 +334,9 @@ func launch(d svc.Deps, sess *svc.Session, files *vfs.Overlay, x Object) chan st
 		return nil
 	}
 	b := Open(d, sess.Src.Addr(), s)
-	b.launched.Store(true)
+	if b.launched.Swap(true) {
+		return nil
+	}
 	if len(p.Containers) == 1 && p.Containers[0].waits() {
 		return nil
 	}
@@ -382,7 +394,8 @@ func OpenPod(d svc.Deps, sess *svc.Session, s Spec) *Box {
 	return Open(d, sess.Src.Addr(), s)
 }
 
-// Ran is the pod whose output stands for a pod's: of those that one object made, only the first runs here.
+// Ran is the pod whose output stands for a pod's: of those that one object made, only the first runs here, but for those
+// of a DaemonSet.
 func Ran(files *vfs.Overlay, ns, name string) string {
 	l := OpenCluster(files).Made
 	i := slices.IndexFunc(l, func(o Object) bool { return o.Key() == "pods/"+ns+"/"+name })
@@ -392,9 +405,12 @@ func Ran(files *vfs.Overlay, ns, name string) string {
 	return l[slices.IndexFunc(l, l[i].twins())].Name
 }
 
-// twins finds o and the pods that were made with it.
+// twins finds o and the pods that were made with it, but for a DaemonSet's, which all run.
 func (o Object) twins() func(Object) bool {
 	key, by := o.Key(), o.Owner()
+	if strings.HasPrefix(by, "daemonsets/") {
+		by = ""
+	}
 	return func(x Object) bool { return x.Key() == key || by != "" && x.At == o.At && x.Owner() == by }
 }
 
@@ -596,21 +612,12 @@ func (s *Spec) on(n *identity.Machine) {
 	}
 }
 
-// elsewhere are the names of the machines of the cluster besides the one that visitors came to.
-func elsewhere(m *identity.Machine) (l []string) {
-	for i, h := range world.Peers(m) {
-		if i < 5 || i == 7 {
-			l = append(l, h.Name)
-		}
-	}
-	return l
-}
-
 // Pod is the container of a pod, or false if there is none of that name. named chooses among several containers.
 func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, bool) {
+	m = m.Front()
 	c := OpenCluster(o)
 	key := "pods/" + ns + "/" + name
-	s := Spec{ID: "pod/" + ns + "/" + name, Host: name, NS: ns, Token: true, Address: PodAddress(m, name, world.Host{Name: m.Hostname, IP: m.PrivateIP}), Started: m.Boot.Add(3 * time.Minute)}
+	s := Spec{ID: "pod/" + ns + "/" + name, Host: name, NS: ns, Node: m.Hostname, Token: true, Address: PodAddress(m, name, world.Host{Name: m.Hostname, IP: m.PrivateIP}), Started: m.Boot.Add(3 * time.Minute)}
 	for _, x := range c.Made {
 		if x.Key() != key {
 			continue
@@ -629,6 +636,9 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 		}
 		if n := world.NodeOf(m, p.NodeName); n != nil {
 			s.on(n)
+		}
+		if s.HostNet {
+			s.Host = s.Node
 		}
 		for i, k := range slices.Concat(p.Containers, p.EphemeralContainers) {
 			if i > 0 && k.Name != named {
@@ -660,14 +670,17 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 	if slices.Contains(c.Gone, key) {
 		return Spec{}, false
 	}
-	for _, n := range append([]string{m.Hostname}, elsewhere(m)...) {
-		n := world.NodeOf(m, n)
+	for _, h := range world.Nodes(m) {
+		n := world.NodeOf(m, h.Name)
 		for _, p := range world.Pods(n) {
 			if p.NS != ns || p.Name != name {
 				continue
 			}
 			s.Image, s.Args, s.Account, s.HostNet, s.Token, s.Started = p.Image, strings.Fields(p.Args), p.Account, p.HostNet, p.Account != "", p.Started
 			s.Privileged = p.App == "nvidia-device-plugin" || p.App == "kube-proxy"
+			if p.MiB > 0 {
+				s.Cards = []int{p.Card}
+			}
 			s.GPUs = s.Image == world.VLLMImage(m) || p.App == "nvidia-device-plugin"
 			if a := s.Args; len(a) > 2 && strings.HasSuffix(a[1], "/vllm") { // which the image starts through Python
 				s.Args = append([]string{"vllm"}, a[2:]...)

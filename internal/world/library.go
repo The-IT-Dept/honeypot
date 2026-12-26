@@ -244,10 +244,10 @@ func Checkpoints(m *identity.Machine) []Checkpoint {
 
 // libraryBytes is the room that downloaded models take on the system's disk.
 func libraryBytes(m *identity.Machine) (n int64) {
-	if serving(nil).has("ollama") {
+	if serving(m, nil).has("ollama") {
 		n += ollamaBytes(m)
 	}
-	if serving(nil).has("sdwebui") {
+	if serving(m, nil).has("sdwebui") {
 		for _, x := range Checkpoints(m) {
 			n += x.Size
 		}

@@ -2,6 +2,7 @@ package sys
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -39,22 +42,21 @@ func init() {
 	}
 }
 
-// hasPort reports whether a machine or a device on our networks listens on a port.
-func hasPort(m *identity.Machine, a netip.Addr, port int) bool {
+// gearPorts are what a switch or a management controller at a listens on over TCP. ok is false if there is none at a.
+func gearPorts(m *identity.Machine, a netip.Addr) (l []int, ok bool) {
 	if u, ok := bmc.At(m, a); ok {
-		return slices.Contains(u.Ports(), port)
+		return u.Ports(), true
 	}
 	if w, ok := eos.At(m, a); ok {
-		return slices.Contains(w.Ports(), port)
+		return w.Ports(), true
 	}
-	return world.Open(m, a, port)
+	return nil, false
 }
 
 // isDevice reports whether a is a switch or a management controller, which are behind the gateway.
 func isDevice(m *identity.Machine, a netip.Addr) bool {
-	_, one := bmc.At(m, a)
-	_, other := eos.At(m, a)
-	return one || other
+	_, ok := gearPorts(m, a)
+	return ok
 }
 
 // gated reports whether a is a device that the gateway has to pass packets on to.
@@ -63,73 +65,40 @@ func gated(p *shell.Proc, a netip.Addr) bool {
 	return a != m.Gateway && isDevice(m, a)
 }
 
-// surveyed is what nmap finds of a machine or a device on our networks: that it is there, and, unless that was all it asked, its ports.
-func surveyed(p *shell.Proc, name string, a netip.Addr, sweep bool, tried int) {
-	say(p, "Nmap scan report for %s (%s)\nHost is up (%.5fs latency).\n", name, a, rtt(p, a, 0)/1000)
-	mac, near := "", world.Neighbours(p.Deps.Machine)
-	if i := slices.IndexFunc(near, func(h world.Host) bool { return h.IP == a }); i >= 0 && apart(p) == nil {
-		mac = strings.ToUpper(near[i].MAC)
-		mac = "MAC Address: " + mac + " (" + pick(strings.HasPrefix(mac, "00:1C:73"), "Arista Networks", "NVIDIA") + ")\n"
-	}
-	if sweep {
-		put(p, mac)
-		return
-	}
-	m, known := box.Outside(p.Deps).Machine, map[int]string{22: "ssh", 80: "http", 443: "https", 5900: "vnc"}
-	var ports []int
+// gearSSH is what the SSH server of a device calls itself.
+func gearSSH(m *identity.Machine, a netip.Addr) string {
 	if u, ok := bmc.At(m, a); ok {
-		ports = u.Ports()
-	} else if w, ok := eos.At(m, a); ok {
-		ports = w.Ports()
-	} else {
-		known = map[int]string{22: "ssh", 53: "domain", 80: "http", 111: "rpcbind", 443: "https", 1883: "mqtt", 2049: "nfs", 2379: "etcd-client", 3128: "squid-http", 5432: "postgresql", 5555: "freeciv", 6379: "redis", 6443: "sun-sr-https", 8000: "http-alt", 9100: "jetdirect"}
-		if locate(p, a) == here {
-			for _, s := range listening(p) {
-				if n := int(s.Local.Port()); !s.UDP && !slices.Contains(ports, n) {
-					ports = append(ports, n)
-				}
-			}
-			slices.Sort(ports)
-		} else {
-			for _, n := range []int{22, 53, 80, 111, 443, 2049, 2379, 3128, 5432, 6379, 6443, 6817, 6818, 9100, 10250} {
-				if peerOpen(p, a, n) {
-					ports = append(ports, n)
-				}
-			}
-		}
+		return cmp.Or(map[string]string{bmc.HPE: "mpSSH_0.2.1", bmc.Dell: "OpenSSH_7.9"}[u.Make], "OpenSSH_8.8")
 	}
-	if len(ports) == 0 {
-		say(p, "All %d scanned ports on %s (%s) are in ignored states.\nNot shown: %[1]d closed tcp ports (reset)\n%[4]s\n", tried, name, a, mac)
-		return
-	}
-	say(p, "Not shown: %d closed tcp ports (reset)\nPORT      STATE SERVICE\n", tried-len(ports))
-	for _, n := range ports {
-		say(p, "%-9s open  %s\n", fmt.Sprintf("%d/tcp", n), cmpOr(known[n], "unknown"))
-	}
-	put(p, mac+"\n")
+	return "OpenSSH_8.7"
 }
 
 // gearAt is what a switch or a management controller has on a port, or nil if there is none at a.
 func gearAt(d svc.Deps, a netip.Addr, port int) (string, svc.Service) {
+	d = box.Home(d)
 	d.Options = nil
+	l, _ := gearPorts(d.Machine, a)
+	if !slices.Contains(l, port) {
+		return "", nil
+	}
+	if port == 22 {
+		return "ssh", greeter(gearSSH(d.Machine, a))
+	}
 	if u, ok := bmc.At(d.Machine, a); ok {
 		switch {
 		case port == 443 && bmc.Web != nil:
 			return "bmc", bmc.Web(d, u)
 		case port == 80:
 			return "bmc", elsewhere("https://" + u.Addr.String() + "/")
-		case port == 22:
-			return "ssh", greeter(map[string]string{bmc.HPE: "mpSSH_0.2.1", bmc.Dell: "OpenSSH_7.9"}[u.Make] + pick(u.Make == bmc.HPE || u.Make == bmc.Dell, "", "OpenSSH_8.8"))
 		}
 		return "peer", mute{}
 	}
 	if w, ok := eos.At(d.Machine, a); ok {
-		if port == 443 && eos.Web != nil {
+		if eos.Web != nil {
 			return "eapi", eos.Web(d, w)
 		}
-		return "ssh", greeter("OpenSSH_8.7")
 	}
-	return "", nil
+	return "peer", mute{}
 }
 
 // elsewhere is a web server that only says where to go instead.
@@ -142,22 +111,18 @@ func (e elsewhere) Serve(_ context.Context, c *svc.Conn) {
 	}
 }
 
-type passKey struct{}
-
-// answered gives the password that sshpass has for the ssh it starts.
-func answered(ctx context.Context, pass string) context.Context {
-	return context.WithValue(ctx, passKey{}, pass)
-}
-
-// ontoDevice is ssh to a device. There is no key of anybody's on it, so it asks for a password.
-func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, user, host, command string, batch bool) int {
+// ontoDevice is ssh to a device. There is no key of anybody's on it, so it asks for a password. Of the programs that go
+// over ssh only ssh itself gets any further.
+func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, t *target, name, command string) int {
 	m := box.Outside(p.Deps).Machine
+	user, host := t.user, t.host
 	u, controller := bmc.At(m, a)
 	w, _ := eos.At(m, a)
 	sw, c := cli.See(p.Deps, sourceOf(p), w), bmc.See(p.Deps, sourceOf(p), u)
 	right := sw.Login
 	refusal := "Permission denied (publickey,keyboard-interactive)."
 	if controller {
+		bmc.Unlock(m, c.D.Access)
 		right = func(user, pass string) bool { _, ok := c.Login(user, pass); return ok }
 		refusal = "Permission denied (publickey,password)."
 	}
@@ -166,7 +131,10 @@ func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, user, host, co
 		warn(p, "ssh: connect to host %s port 22: Connection refused", host)
 		return 255
 	}
-	if batch || !has && !p.IsTTY(0) {
+	if k, _, _, _, err := gossh.ParseAuthorizedKey([]byte(gearKey(m, a))); err != nil || t.trust(p, a, k) != nil {
+		return 255
+	}
+	if t.batch || t.noPass || !has && !p.IsTTY(0) {
 		warn(p, "%s@%s: %s", user, host, refusal)
 		return 255
 	}
@@ -199,6 +167,10 @@ func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, user, host, co
 		if controller {
 			warn(p, "Permission denied, please try again.")
 		}
+	}
+	if name != "ssh" {
+		warn(p, "subsystem request failed on channel 0")
+		return 255
 	}
 	var do func(l string) (out string, gone bool)
 	var prompt func() string
@@ -237,6 +209,16 @@ func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, user, host, co
 		warn(p, "Connection to %s closed.", host)
 	}
 	return 0
+}
+
+// gearKey is the host key of a device, as authorized_keys has it.
+func gearKey(m *identity.Machine, a netip.Addr) string {
+	m = m.Front()
+	_, pub := world.SSHKey(m, "device/"+a.String(), "")
+	if a == m.Gateway { // by its other address it is the same
+		_, pub = world.SSHKey(m, "device/"+eos.All(m)[0].Addr.String(), "")
+	}
+	return pub
 }
 
 // smash is the command line of a management controller: racadm on Dell's, HPE's own on theirs and the standard's words

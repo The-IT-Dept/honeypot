@@ -468,6 +468,13 @@ func TestHomesHoldNoMoreThanTheirLimit(t *testing.T) {
 			t.Errorf("%s: %v", k, err)
 		}
 	}
+	// What others hold can count too: these give way to them.
+	in := NewHomes(b, 100)
+	in.Within(h)
+	ok(t, in.For("other").As(0, 0).WriteFile("/tmp/x", make([]byte, 6<<20), 0o644))
+	if n := h.Bytes(); n > 10<<20 || n < 6<<20 || in.Bytes() < 6<<20 {
+		t.Errorf("%d bytes held, %d of them in the others", n, in.Bytes())
+	}
 	// Too many: the oldest goes, and a session that still has it can go on but no longer counts.
 	h = NewHomes(b, 2)
 	old := h.For("a").As(0, 0)

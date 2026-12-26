@@ -3,9 +3,11 @@ package world
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,97 +18,51 @@ import (
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// Home is the machine that visitors came to, for any of its cluster.
-func Home(m *identity.Machine) *identity.Machine {
-	if m.Beside != nil {
-		return m.Beside
-	}
-	return m
+// Clustered reports whether a machine is a node of the Kubernetes cluster: those with GPUs are, and the head node, which
+// is its control plane.
+func Clustered(m *identity.Machine) bool { return !m.Serves() || m.Role == "head" }
+
+// Nodes are the machines of the cluster, the one that visitors reach first before the others and the control plane last.
+func Nodes(m *identity.Machine) []Host {
+	l := Hosts(m)
+	return append(l[:1+Bastion:1+Bastion], l[1+Head])
 }
 
-// NodeOf is another machine of the cluster: one with GPUs, or the control plane. It is m's own for its own name, and nil
-// for a machine that is not in the cluster.
+// NodeOf is the node of the cluster with a name, or nil if none has it.
 func NodeOf(m *identity.Machine, name string) *identity.Machine {
-	if m.Hostname == name {
-		return m
+	n := m
+	if m.Hostname != name {
+		i := slices.IndexFunc(Hosts(m), func(h Host) bool { return h.Name == name })
+		if i < 0 {
+			return nil
+		}
+		n = Neighbour(m, Hosts(m)[i].IP)
 	}
-	m = Home(m)
-	i := slices.IndexFunc(Peers(m), func(h Host) bool { return h.Name == name })
-	switch {
-	case m.Hostname == name:
-		return m
-	case i < 0 || i > 4 && i != 7:
+	if n == nil || !Clustered(n) {
 		return nil
 	}
-	h := Peers(m)[i]
-	n := *m
-	n.Beside, n.Body, n.Part = m, m.Seed.Of("node/"+name), pick(i == 7, identity.Control, identity.Worker)
-	n.Hostname, n.PrivateIP, n.MAC, n.PublicIP = h.Name, h.IP, h.MAC, netip.Addr{}
-	n.MachineID = n.Body.Hex("machine-id", 32)
-	n.Serial = "166" + n.Body.Digits("serial", 10)
-	n.First = m.First.Add(-time.Duration(n.Body.Int("uptime", 50*60)) * time.Second)
-	n.Boot = n.First
-	if n.GPUs = nil; n.Part == identity.Control {
-		n.Serial, n.Model = Token(n.Body, "serial", base32[:26]+"0123456789", 7), "PowerEdge R660"
-		n.CPUModel, n.CPUs = "INTEL(R) XEON(R) GOLD 6544Y", 64
-		return &n
-	}
-	for i, g := range m.GPUs {
-		h, l := n.Body.Hex(fmt.Sprint("gpu/", i), 32), fmt.Sprintf("gpu/%d/serial", i)
-		g.UUID, g.Serial = "GPU-"+h[:8]+"-"+h[8:12]+"-"+h[12:16]+"-"+h[16:20]+"-"+h[20:], "165"+n.Body.Digits(l, 10)
-		n.GPUs = append(n.GPUs, g)
-	}
-	return &n
+	return n
 }
 
-// trains reports whether a job of the scheduler has the GPUs of a node, rather than a model server.
-func trains(m *identity.Machine) bool {
-	return slices.ContainsFunc(Peers(Home(m))[:3], func(h Host) bool { return h.Name == m.Hostname })
-}
-
-// partUnits are the services of another machine of the cluster, given those of this one.
-func partUnits(m *identity.Machine, l []Unit) []Unit {
-	switch m.Part {
-	case identity.Worker:
-		return slices.DeleteFunc(l, func(u Unit) bool { return u.Name == "mosquitto" }) //nolint:misspell // the broker
-	case identity.Control:
-		l = slices.DeleteFunc(l, func(u Unit) bool {
-			return strings.HasPrefix(u.Name, "nv") || slices.Contains([]string{"mosquitto", "rshim", "docker", "slurmd"}, u.Name) //nolint:misspell // as above
-		})
-		return append(l, Unit{Name: "named", Desc: "BIND Domain Name Server", User: "bind", Args: "/usr/sbin/named -f -u bind", VSZ: 1238440, RSS: 64120, Stat: "Ssl", CPU: 0.04, Tasks: 98, Ports: []uint16{53}, Docs: "man:named(8)"},
-			Unit{Name: "postgresql@16-main", Desc: "PostgreSQL Cluster 16-main", User: "postgres", Args: "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main -c config_file=/etc/postgresql/16/main/postgresql.conf", VSZ: 221844, RSS: 31232, CPU: 0.02, Tasks: 7, Ports: []uint16{5432}},
-			Unit{Name: "slurmctld", Desc: "Slurm controller daemon", User: "slurm", Args: "/usr/sbin/slurmctld --systemd", VSZ: 1423580, RSS: 21504, Stat: "Ssl", CPU: 0.1, Tasks: 17, Ports: []uint16{6817}, Docs: "man:slurmctld(8)"})
+// podProcesses are those of the cluster's own pods on a machine.
+func podProcesses(m *identity.Machine) (l []shell.Process) {
+	for _, p := range Pods(m) {
+		l = append(l, p.Processes(m)...)
 	}
 	return l
 }
 
-// partProcesses are the pods' processes, and what else runs on another machine of the cluster and not on this one.
-func partProcesses(m *identity.Machine) (l []shell.Process) {
-	for _, p := range Pods(m) {
-		a, _ := addonOf(p.NS, p.App)
-		l = append(l, shell.Process{PID: p.PID - 34, Start: p.Started, Stat: "Sl", VSZ: 1238976, RSS: 13824, CPU: rate(m, "shim/"+p.App, 0.03), Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + p.Sandbox + " -address /run/containerd/containerd.sock"},
-			shell.Process{PID: p.Pause(), PPID: p.PID - 34, User: "65535", Start: p.Started, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"},
-			shell.Process{PID: p.PID, PPID: p.PID - 34, User: a.User, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
+// Processes are those of the pod on its machine: what holds it, its first and, for a model server, the engine below that.
+func (p Pod) Processes(m *identity.Machine) (l []shell.Process) {
+	a, _ := addonOf(p.NS, p.App)
+	if m.Again() { // the kubelet starts what it had
+		p.Started = m.Boot.Add(p.Started.Sub(m.First) / 4)
 	}
-	if m.Part == identity.Worker && trains(m) {
-		j := telemetry.JobOf(m)
-		s := Staff(m)[1]
-		add := func(off, up int, user, stat, args string, vsz, rss int64, cpu float64) {
-			l = append(l, shell.Process{PID: j.PID + off, PPID: up, User: user, Start: j.Start.Add(time.Duration(max(0, off)) * time.Second), Stat: stat, VSZ: vsz, RSS: rss, CPU: cpu, Args: args})
-		}
-		id := jobID(Home(m), j.Start, 1)
-		add(-14, 1, "root", "Sl", fmt.Sprintf("slurmstepd: [%d.batch]", id), 288404, 9856, 0)
-		add(-9, j.PID-14, s, "S", fmt.Sprintf("/bin/bash /var/spool/slurmd/job%d/slurm_script", id), 7740, 3584, 0)
-		add(0, j.PID-9, s, "Sl", "/usr/bin/python3 /home/"+s+"/pretrain/.venv/bin/torchrun --nproc-per-node=8 train.py --config configs/8b.yaml", 9820116, 412880, 0.4)
-		for i := range m.GPUs {
-			add(1+i, j.PID, s, "Rl", "/usr/bin/python3 -u train.py --config configs/8b.yaml", 96201440+int64(m.Body.Int(fmt.Sprint("train/", i), 900))*4, 6190212, 101+float64(i%3))
-		}
-	}
-	if m.Part == identity.Control {
-		pid := lookup(m, "postgresql@16-main")
-		for i, n := range []string{"checkpointer", "background writer", "walwriter", "autovacuum launcher", "logical replication launcher"} {
-			l = append(l, shell.Process{PID: pid + 1 + i, PPID: pid, User: "postgres", Stat: "Ss", VSZ: 221968, RSS: 7212, Args: "postgres: 16/main: " + n})
-		}
+	l = append(l, shell.Process{PID: p.PID - 34, Start: p.Started, Stat: "Sl", VSZ: 1238976, RSS: 13824, CPU: rate(m, "shim/"+p.App, 0.03), Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + p.Sandbox + " -address /run/containerd/containerd.sock"},
+		shell.Process{PID: p.Pause(), PPID: p.PID - 34, User: "65535", Start: p.Started, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"},
+		shell.Process{PID: p.PID, PPID: p.PID - 34, User: a.User, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
+	if p.MiB > 0 {
+		l = append(l, shell.Process{PID: p.Engine(), PPID: p.PID, User: a.User, Start: p.Started.Add(3 * time.Second), Stat: "Sl", VSZ: 31230188, RSS: 3410336, CPU: rate(m, "engine/"+p.App, 2.1), Args: "VLLM::EngineCore"})
 	}
 	return l
 }
@@ -121,7 +77,11 @@ type Pod struct {
 	PID                        int
 	VSZ, RSS                   int64
 	CPU                        float64
+	Card, MiB                  int // the GPU that it has and what it holds of it, for one that has any
 }
+
+// Engine is the process of a model server that has the GPU.
+func (p Pod) Engine() int { return p.PID + 17 }
 
 // Pause is the process that keeps the pod's network.
 func (p Pod) Pause() int { return p.PID - 21 }
@@ -147,10 +107,9 @@ const HashDigits = "456789bcdf"
 
 // PodRoutes are the networks of the pods on the other machines of the cluster.
 func PodRoutes(m *identity.Machine) (l []netip.Prefix) {
-	h := Home(m)
-	for i, x := range append(slices.Clone(Peers(h)[:5]), Peers(h)[7], Host{IP: h.PrivateIP}) {
-		if x.IP != m.PrivateIP && (i > 4 || x.IP != h.PrivateIP) {
-			l = append(l, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, byte(PodNet(x.IP)), 0}), 24)) //nolint:gosec // below 101
+	for _, h := range Nodes(m) {
+		if h.IP != m.PrivateIP {
+			l = append(l, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, byte(PodNet(h.IP)), 0}), 24)) //nolint:gosec // below 101
 		}
 	}
 	slices.SortFunc(l, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
@@ -165,13 +124,16 @@ const MetricsServer = "v0.8.0"
 
 // Pods are those that run on m from the start.
 func Pods(m *identity.Machine) (l []Pod) {
-	home, own, host := Home(m), ServingOf(m), m.Hostname
+	if m == nil || !Clustered(m) {
+		return nil
+	}
+	home, own, host := m.Front(), ServingOf(m), m.Hostname
 	hash := func(what string, n int) string { return PodHash(home, what, n) }
 	add := func(ns, name, app, image, account, args string, net bool, vsz, rss int64, cpu float64) {
 		l = append(l, Pod{NS: ns, Name: name, App: app, Image: image, Account: account, Args: args, HostNet: net, UID: home.Seed.UUID("kube/uid/pods/" + ns + "/" + name), ID: home.Seed.Hex("kube/container/"+name, 64), Sandbox: home.Seed.Hex("kube/sandbox/"+name, 64), VSZ: vsz, RSS: rss, CPU: cpu})
 	}
 	const static = "/etc/kubernetes/"
-	if m.Part == identity.Control {
+	if m.Role == "head" {
 		add("kube-system", "etcd-"+host, "etcd", "registry.k8s.io/etcd:3.5.21-0", "", "etcd --advertise-client-urls=http://0.0.0.0:2379 --data-dir=/var/lib/etcd --experimental-initial-corrupt-check=true --experimental-watch-progress-notify-interval=5s --initial-advertise-peer-urls=http://localhost:2380 --initial-cluster=default=http://localhost:2380 --listen-client-urls=http://0.0.0.0:2379 --listen-metrics-urls=http://127.0.0.1:2381 --listen-peer-urls=http://localhost:2380 --name=default --snapshot-count=10000", true, 11824504, 121344, 2.1)
 		add("kube-system", "kube-apiserver-"+host, "kube-apiserver", "registry.k8s.io/kube-apiserver:v1.34.3", "", APIServer(m), true, 1518340, 402176, 4.2)
 		add("kube-system", "kube-controller-manager-"+host, "kube-controller-manager", "registry.k8s.io/kube-controller-manager:v1.34.3", "", "kube-controller-manager --allocate-node-cidrs=true --authentication-kubeconfig="+static+"controller-manager.conf --authorization-kubeconfig="+static+"controller-manager.conf --bind-address=127.0.0.1 --client-ca-file="+static+"pki/ca.crt --cluster-cidr=10.244.0.0/16 --cluster-name=kubernetes --cluster-signing-cert-file="+static+"pki/ca.crt --cluster-signing-key-file="+static+"pki/ca.key --controllers=*,bootstrapsigner,tokencleaner --kubeconfig="+static+"controller-manager.conf --leader-elect=true --requestheader-client-ca-file="+static+"pki/front-proxy-ca.crt --root-ca-file="+static+"pki/ca.crt --service-account-private-key-file="+static+"pki/sa.key --service-cluster-ip-range=10.96.0.0/12 --use-service-account-credentials=true", true, 1322904, 121856, 1.2)
@@ -182,7 +144,7 @@ func Pods(m *identity.Machine) (l []Pod) {
 	}
 	add("kube-flannel", "kube-flannel-ds-"+hash("flannel"+host, 5), "kube-flannel", "ghcr.io/flannel-io/flannel:"+Flannel, "flannel", "/opt/bin/flanneld --ip-masq --kube-subnet-mgr", true, 1279580, 32512, 0.2)
 	add("kube-system", "kube-proxy-"+hash("proxy"+host, 5), "kube-proxy", "registry.k8s.io/kube-proxy:v1.34.3", "kube-proxy", "/usr/local/bin/kube-proxy --config=/var/lib/kube-proxy/config.conf --hostname-override="+host, true, 1298880, 54912, 0.05)
-	if m.Part != identity.Control {
+	if m.Role != "head" {
 		const image = "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"
 		add("gpu-operator", "gpu-feature-discovery-"+hash("gfd"+host, 5), "gpu-feature-discovery", image, "nvidia-gpu-feature-discovery", "/usr/bin/gpu-feature-discovery", false, 1901472, 41216, 0.02)
 		add("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+host, 5), "nvidia-device-plugin", image, "nvidia-device-plugin", "/usr/bin/nvidia-device-plugin", false, 1903276, 44032, 0.03)
@@ -190,7 +152,7 @@ func Pods(m *identity.Machine) (l []Pod) {
 	if host == Peers(home)[4].Name {
 		add("kube-system", "metrics-server-"+hash("metrics", 10)+"-"+hash("metrics/pod", 5), "metrics-server", "registry.k8s.io/metrics-server/metrics-server:"+MetricsServer, "metrics-server", "/metrics-server --cert-dir=/tmp --secure-port=10250 --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname --kubelet-use-node-status-port --metric-resolution=15s --kubelet-insecure-tls", false, 1289480, 71424, 0.4)
 	}
-	if m.Part == "" {
+	if m.Role == "" {
 		for _, a := range Addons {
 			set, _ := a.Set(home)
 			add(a.NS, set+"-"+hash(a.Name+"/pod", 5), a.App, a.Image, a.Account, a.Args, false, a.VSZ, a.RSS, 0.3)
@@ -199,14 +161,26 @@ func Pods(m *identity.Machine) (l []Pod) {
 	for i, h := range Peers(home)[1:4] {
 		if h.Name == host {
 			add(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), own.App, VLLMImage(m), "default", "/usr/bin/python3 /usr/local/bin/vllm serve "+own.Model+" --port 8080", false, 28412904, 2120448, 2.8)
+			l[len(l)-1].Card, l[len(l)-1].MiB = len(m.GPUs)-1, embedderMiB(own.Model)
 		}
 	}
 	pid := lookup(m, "kubelet") + 5200
 	for i := range l {
-		pid += 60 + m.Body.Int(fmt.Sprint("pid/pod/", i), 90)
+		pid += 60 + m.Own().Int(fmt.Sprint("pid/pod/", i), 90)
 		l[i].PID, l[i].Started = pid, m.First.Add(time.Duration(70+7*i)*time.Second)
 	}
 	return l
+}
+
+// embedderMiB is what a model takes on its GPU.
+func embedderMiB(model string) int {
+	switch {
+	case strings.Contains(model, "7B") || strings.Contains(model, "7b") || strings.Contains(model, "8B"):
+		return 16420
+	case strings.Contains(model, "4B"):
+		return 8730
+	}
+	return 2914
 }
 
 // APIServer is the command line of the control plane's kube-apiserver. It talks to etcd without certificates, as somebody
@@ -222,15 +196,15 @@ func PodNet(a netip.Addr) int { return 1 + int(a.As4()[3]) }
 // overlayNICs are the interfaces of the pods' network.
 func overlayNICs(m *identity.Machine) []NIC {
 	n := byte(PodNet(m.PrivateIP)) //nolint:gosec // below 101
-	bridge := fmt.Sprintf("%02x:%02x:%02x", m.Body.Int("mac/cni/a", 64)<<2|2, m.Body.Int("mac/cni/b", 256), m.Body.Int("mac/cni/c", 256))
-	return []NIC{{Name: "flannel.1", MAC: m.Body.MAC("mac/flannel", bridge[:3]+m.Body.Hex("mac/flannel/b", 2)+":"+m.Body.Hex("mac/flannel/c", 2)), Driver: "vxlan", MTU: 1450, Addr: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, n, 0}), 32), Up: true, Rx: 910, Tx: 1204},
-		{Name: "cni0", MAC: m.Body.MAC("mac/cni", bridge), Driver: "bridge", MTU: 1450, Addr: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, n, 1}), 24), Up: true, Rx: 1311, Tx: 2210}}
+	bridge := fmt.Sprintf("%02x:%02x:%02x", m.Own().Int("mac/cni/a", 64)<<2|2, m.Own().Int("mac/cni/b", 256), m.Own().Int("mac/cni/c", 256))
+	return []NIC{{Name: "flannel.1", MAC: m.Own().MAC("mac/flannel", bridge[:3]+m.Own().Hex("mac/flannel/b", 2)+":"+m.Own().Hex("mac/flannel/c", 2)), Driver: "vxlan", MTU: 1450, Addr: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, n, 0}), 32), Up: true, Rx: 910, Tx: 1204},
+		{Name: "cni0", MAC: m.Own().MAC("mac/cni", bridge), Driver: "bridge", MTU: 1450, Addr: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, n, 1}), 24), Up: true, Rx: 1311, Tx: 2210}}
 }
 
 // podFiles is what the kubelet keeps on the disk of its pods: their logs, and the tokens of their service accounts.
 func (b *builder) podFiles() {
 	t, m := b.t, b.m
-	home := Home(m)
+	home := m.Front()
 	ca := certs.PKIOf(m).CertFile("ca")
 	at := func(p Pod) time.Time { return p.Started }
 	t.Dir("/var/lib/kubelet/pki", 0o755, m.Installed)
@@ -343,24 +317,9 @@ func staticLines(app string) []string {
 	return []string{"I0000 serving.go:386] Generated self-signed cert in-memory", "I0000 controllermanager.go:191] \"Starting\" version=\"v1.34.3\"", "I0000 secure_serving.go:211] Serving securely on 127.0.0.1:10257", "I0000 leaderelection.go:271] successfully acquired lease kube-system/kube-controller-manager", "I0000 shared_informer.go:356] \"Caches are synced\" controller=\"garbage collector\""}
 }
 
-// control turns the disk of a machine with GPUs into the control plane's.
+// control is what kubeadm and the scheduler leave on the control plane, besides what the table of daemons has.
 func (b *builder) control() {
 	t, m := b.t, b.m
-	pl := placesOf(m)
-	t.Drop(NotifyFiles(m))
-	t.Drop("/raid", pl.Share, "/var/lib/docker", "/etc/docker", "/run/docker.pid", "/run/docker.sock", "/etc/dgx-release", "/usr/local/cuda-13.0", "/usr/local/cuda", "/etc/alternatives/cuda", "/opt/nvidia", "/proc/driver/nvidia", "/dev/infiniband", "/etc/infiniband",
-		"/etc/nvidia-container-runtime", "/run/nvidia-fabricmanager", "/vllm-workspace", "/etc/ld.so.conf.d/cuda-13-0.conf", "/etc/profile.d/cuda.sh", "/etc/slurm/gres.conf", "/etc/mosquitto", "/etc/cron.d/"+pl.Check, "/etc/cron.d/"+pl.Sync, pl.Health, "/var/log/"+pl.Check+".log", //nolint:misspell // the broker
-		"/etc/apt/sources.list.d/dgx.sources", "/etc/apt/sources.list.d/docker.list", "/var/log/nvidia-installer.log", "/var/log/fabricmanager.log", "/etc/sysctl.d/90-dgx.conf", "/etc/modules-load.d/dgx.conf", "/etc/modprobe.d/nvidia-graphics-drivers-kms.conf", "/usr/share/nvidia", "/usr/lib/firmware/nvidia", "/sys/module/nvidia", pl.Registry, "/dev/md1", "/sys/block/md1", "/sys/class/block/md1")
-	var gone []string
-	t.Each(func(p string, _ *vfs.Node) {
-		base := path.Base(p)
-		for _, s := range []string{"nvidia", "nvsm", "nv-", "dcgm", "docker", "cuda", "slurmd", "mlnx", "mst"} {
-			if strings.HasPrefix(base, s) && !strings.HasPrefix(p, "/proc/") && (strings.Contains(p, "/bin/") || strings.Contains(p, "/sbin/") || strings.HasPrefix(p, "/dev/") || strings.HasPrefix(p, "/usr/lib/")) || strings.HasPrefix(base, "lib"+s) {
-				gone = append(gone, p)
-			}
-		}
-	})
-	t.Drop(gone...)
 	at := m.Installed.Add(26 * time.Hour)
 	pki := certs.PKIOf(m)
 	conf := func(name string) func(time.Time) []byte { // each key takes a moment to make, so none is before somebody looks
@@ -397,9 +356,9 @@ func (b *builder) control() {
 		t.Add(fmt.Sprintf("/var/lib/etcd/member/snap/%016x-%016x.snap", term, n), &vfs.Node{Mode: 0o644, MTime: m.Boot.Add(-time.Duration(i) * 79 * time.Minute), Size: 14_208 + n%977})
 		t.Add(fmt.Sprintf("/var/lib/etcd/member/wal/%016x-%016x.wal", 40-i, n), &vfs.Node{Mode: 0o600, MTime: m.Boot.Add(-time.Duration(i) * 79 * time.Minute), Size: 64_000_000, Rest: vfs.Zeros})
 	}
-	t.Add("/var/lib/etcd/member/snap/db", &vfs.Node{Mode: 0o600, MTime: m.Boot, Size: 61_440_000 + 4096*int64(m.Body.Int("etcd/db", 4000)), Gen: func(now time.Time) []byte {
+	t.Add("/var/lib/etcd/member/snap/db", &vfs.Node{Mode: 0o600, MTime: m.Boot, Size: 61_440_000 + 4096*int64(m.Own().Int("etcd/db", 4000)), Gen: func(now time.Time) []byte {
 		if Etcd == nil {
-			return nil
+			return make([]byte, 4096)
 		}
 		return Etcd(m, now)
 	}, Rest: vfs.Zeros})
@@ -408,23 +367,41 @@ func (b *builder) control() {
 	}
 	t.Add("/var/spool/slurmctld", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: 989, GID: 989, MTime: m.Boot})
 	for _, n := range []string{"job_state", "node_state", "part_state", "resv_state", "trigger_state", "assoc_mgr_state", "fed_mgr_state", "last_config_lite", "qos_usage"} {
-		slurm(n, 0o600, "\x00\x00\x00\x0ePROTOCOL_VERSION\x00\x28\x00"+m.Body.Hex("slurm/"+n, 40))
+		slurm(n, 0o600, "\x00\x00\x00\x0ePROTOCOL_VERSION\x00\x28\x00"+m.Own().Hex("slurm/"+n, 40))
 	}
 	slurm("clustername", 0o600, "gpu-"+strings.SplitN(m.Domain, ".", 2)[0])
-	slurm("heartbeat", 0o600, m.Body.Hex("slurm/beat", 16))
-	t.File("/var/log/slurmctld.log", 0o640, m.Boot, fmt.Sprintf("[%s] slurmctld version 23.11.4 started on cluster gpu-%s\n", m.Boot.UTC().Format("2006-01-02T15:04:05.000"), strings.SplitN(m.Domain, ".", 2)[0]))
-	zone := "; the machines of this site\n$TTL 3600\n@ IN SOA " + m.FQDN() + ". root." + m.Domain + ". ( " + at.Format("20060102") + "01 7200 900 1209600 3600 )\n  IN NS " + m.FQDN() + ".\n"
-	for _, h := range append([]Host{{Name: m.Beside.Hostname, IP: m.Beside.PrivateIP}}, Peers(m)...) {
+	slurm("heartbeat", 0o600, m.Own().Hex("slurm/beat", 16))
+	t.File("/var/log/slurm/slurmctld.log", 0o640, m.Boot, fmt.Sprintf("[%s] slurmctld version 23.11.4 started on cluster gpu-%s\n", m.Boot.UTC().Format("2006-01-02T15:04:05.000"), strings.SplitN(m.Domain, ".", 2)[0]))
+	zone := fmt.Sprintf("; the machines of this site\n$TTL %d\n@ IN SOA %s. hostmaster.%s. ( %d %d %d %d %[1]d )\n  IN NS %[2]s.\n", ZoneTTL, m.FQDN(), m.Domain, ZoneSerial(m), ZoneRefresh, ZoneRetry, ZoneExpire)
+	for _, h := range Hosts(m) {
 		zone += h.Name + " IN A " + h.IP.String() + "\n"
+	}
+	all := Aliases(m)
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		zone += n + " IN A " + all[n].String() + "\n"
 	}
 	t.File("/etc/bind/db."+m.Domain, 0o644, at, zone)
 	t.File("/etc/bind/named.conf.local", 0o644, at, "zone \""+m.Domain+"\" {\n\ttype master;\n\tfile \"/etc/bind/db."+m.Domain+"\";\n};\n")
 	t.Dir("/var/lib/postgresql/16/main/base", 0o700, at)
 	t.File("/etc/postgresql/16/main/pg_hba.conf", 0o640, at, "local   all             postgres                                peer\nlocal   all             all                                     peer\nhost    all             all             127.0.0.1/32            scram-sha-256\nhost    all             all             "+netip.PrefixFrom(m.PrivateIP, 24).Masked().String()+"            scram-sha-256\n")
 	t.File("/etc/postgresql/16/main/postgresql.conf", 0o644, at, "data_directory = '/var/lib/postgresql/16/main'\nhba_file = '/etc/postgresql/16/main/pg_hba.conf'\nlisten_addresses = '*'\nport = 5432\nmax_connections = 200\nshared_buffers = 8GB\n")
-	for _, p := range []string{"/usr/sbin/named", "/usr/sbin/slurmctld", "/usr/lib/postgresql/16/bin/postgres", "/usr/bin/crictl"} {
+	for _, p := range []string{"/usr/sbin/named", "/usr/sbin/slurmctld", "/usr/lib/postgresql/16/bin/postgres"} {
 		t.Add(p, Binary(m, path.Base(p)))
 	}
+}
+
+// What the site's own zone says of itself.
+const (
+	ZoneTTL     = 3600
+	ZoneRefresh = 7200
+	ZoneRetry   = 900
+	ZoneExpire  = 1209600
+)
+
+// ZoneSerial is the number of the zone's last change.
+func ZoneSerial(m *identity.Machine) uint32 {
+	n, _ := strconv.ParseUint(m.Installed.Add(26*time.Hour).Format("20060102")+"01", 10, 32)
+	return uint32(n)
 }
 
 // Etcd gives the beginning of the control plane's database, which whoever knows the cluster's objects sets.
@@ -464,42 +441,26 @@ func StaticPod(p Pod) string {
 	return o.String()
 }
 
-// nodeHomes are the homes on the other machines, where nobody works much: they come in with their keys.
-func (b *builder) nodeHomes() {
+// idleHomes is what people did on the GPU nodes that the scheduler has, where nobody works much, in place of what they
+// did on the first machine.
+func (b *builder) idleHomes() {
 	t, m := b.t, b.m
-	s := Staff(m)
-	t.Dir("/home", 0o755, m.Installed)
-	_, admin := SSHKey(m, "user/"+s[0], s[0]+"@"+m.Story.Host("bastion"))
-	_, node := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Beside.Hostname)
-	_, ci := SSHKey(m, "user/"+s[2], "ci@git")
-	last := b.atWork(telemetry.JobOf(m).Start.AddDate(0, 0, -1), m.Body.Int("home/at", 7*3600))
-	for i, u := range []string{"root", s[0], s[1], s[2]} {
-		home, id := "/home/"+u, 999+i
-		if i == 0 {
-			home, id = "/root", 0
+	last := b.atWork(telemetry.JobOf(m).Start.AddDate(0, 0, -1), m.Own().Int("home/at", 7*3600))
+	for i, u := range []string{"root", Staff(m)[0]} {
+		home, id := "/root", 0
+		if i == 1 {
+			home, id = "/home/"+u, 1000
 		}
-		put := func(name string, mode fs.FileMode, at time.Time, data string) {
-			t.Add(home+"/"+name, &vfs.Node{Mode: mode, UID: id, GID: id, MTime: at, Data: []byte(data)})
-		}
-		t.Add(home, &vfs.Node{Mode: fs.ModeDir | pick(id == 0, fs.FileMode(0o700), 0o750), UID: id, GID: id, MTime: last})
-		put(".bashrc", 0o644, m.Installed, bashrc)
-		put(".profile", 0o644, m.Installed, profile)
-		put(".ssh", fs.ModeDir|0o700, m.Installed, "")
-		put(".ssh/authorized_keys", 0o600, m.Installed, []string{admin, admin + node, "", ci}[i])
-		switch {
-		case i > 1:
-		case m.Part == identity.Control:
-			put(".bash_history", 0o600, last, habit(m, u+"/"+m.Hostname, "kubectl get nodes", "‹kubectl get pods -A|kubectl get pods -A -o wide|kubectl top nodes›", "kubeadm certs check-expiration", "‹sinfo|squeue|scontrol show nodes›", "kubectl get events -A", "journalctl -u kubelet ‹-n 50|-e›", "‹df -h|free -h|uptime›", "systemctl status slurmctld"))
-		default:
-			put(".bash_history", 0o600, last, habit(m, u+"/"+m.Hostname, "nvidia-smi", "‹df -h|uptime|free -g›", "‹systemctl status kubelet|systemctl status slurmd|docker ps›", "‹dmesg -T|journalctl -k -e|nvidia-smi -q -d ECC›", "‹exit|logout›"))
-		}
+		t.Add(home+"/.bash_history", &vfs.Node{Mode: 0o600, UID: id, GID: id, MTime: last, Data: []byte(habit(m, u+"/"+m.Hostname,
+			"nvidia-smi", "‹df -h|uptime|free -g›", "‹systemctl status kubelet|systemctl status slurmd|docker ps›", "‹dmesg -T|journalctl -k -e|nvidia-smi -q -d ECC›", "‹exit|logout›"))})
 	}
-	if m.Part == identity.Worker {
-		t.File("/root/.docker/config.json", 0o600, m.Installed, fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", m.Domain, b64("ci:"+Bait(m).Registry)))
-	}
-	_, key := SSHKey(m, "host/"+m.Hostname, "root@"+m.Hostname) // the one that the others know it by
-	t.File("/etc/ssh/ssh_host_ed25519_key.pub", 0o644, m.Installed, key)
-	t.File("/etc/ssh/ssh_host_ed25519_key", 0o600, m.Installed, hostPrivate(m, key))
+	var gone []string
+	t.Each(func(p string, _ *vfs.Node) {
+		if strings.HasPrefix(p, "/root/serve-") {
+			gone = append(gone, p)
+		}
+	})
+	t.Drop(gone...)
 }
 
 // Bound says whom a service account's token is for, and what it was made for if that was a pod.
@@ -509,5 +470,5 @@ type Bound struct {
 }
 
 func podUID(m *identity.Machine, ns, name string) string {
-	return Home(m).Seed.UUID("kube/uid/pods/" + ns + "/" + name)
+	return m.Seed.UUID("kube/uid/pods/" + ns + "/" + name)
 }

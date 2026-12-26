@@ -7,7 +7,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
-// kept remembers what was made of the last few machines. There is one in a running honeypot, and the few beside it.
+// kept remembers what was made of the last few machines. A running honeypot has eleven, with the neighbours.
 type kept[K comparable, V any] struct {
 	mu sync.Mutex
 	l  []*made[K, V]
@@ -19,7 +19,7 @@ type made[K comparable, V any] struct {
 	v    V
 }
 
-const machinesKept = 8
+const machinesKept = 12
 
 // of is what make gives for k. Whoever asks for the same meanwhile waits for it, and gets the same one: it is to be read
 // only.
@@ -42,12 +42,12 @@ func (c *kept[K, V]) of(k K, make func() V) V {
 
 // which says which machine it is, for what does not change when a visitor has it start again.
 type which struct {
-	seed, body, part, model, hostname, domain string
-	first, installed                          int64
+	seed, own, role, model, hostname, domain string
+	first, installed                         int64
 }
 
 func whichOf(m *identity.Machine) which {
-	return which{string(m.Seed), string(m.Body), m.Part, m.Model, m.Hostname, m.Domain, m.First.UnixNano(), m.Installed.UnixNano()}
+	return which{string(m.Seed), string(m.Own()), m.Role, m.Model, m.Hostname, m.Domain, m.First.UnixNano(), m.Installed.UnixNano()}
 }
 
 // unrestarted is m as it was before any visitor had it start again.

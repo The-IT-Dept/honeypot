@@ -27,7 +27,12 @@ type Tenant struct {
 // Hog reports whether x is a busy program that the visitor brought: the machine's own are those of its job.
 func Hog(m *identity.Machine, x shell.Process) bool {
 	n := x.PID - telemetry.JobOf(m).PID
-	return x.CPU > 50 && (n < 0 || n > len(m.GPUs)) && !strings.HasPrefix(x.Args, "VLLM")
+	return x.CPU > 50 && (n < 0 || n > len(m.GPUs)) && !strings.HasPrefix(x.Args, "VLLM") && !trains(m, x)
+}
+
+// trains reports whether x is one of the workers of a machine that trains.
+func trains(m *identity.Machine, x shell.Process) bool {
+	return m.Role != "" && strings.HasPrefix(x.Args, trainer)
 }
 
 // tenants are the visitor's programs on the GPUs of the machine that ps is the process table of.
@@ -142,7 +147,7 @@ func (j Job) Cards(m *identity.Machine, now time.Time) []Card {
 		if j.Phase != Down && pid == 0 { // only this one was killed
 			c.GPU = idle[i]
 		} else if j.Phase != Down && g.MemUsedMiB > 12 {
-			c.Users = []Tenant{{GPU: i, PID: pid, MiB: g.MemUsedMiB - 12, Name: worker(m, i)}}
+			c.Users = []Tenant{{GPU: i, PID: pid, MiB: g.MemUsedMiB - 12, Name: j.worker(m, i)}}
 		}
 		for _, t := range j.guests {
 			if t.GPU == i && t.lay(m, &c.GPU, now) {
@@ -167,8 +172,8 @@ func (j Job) GPUs(m *identity.Machine, now time.Time) []telemetry.GPU {
 // trainer is how the workers begin of a machine that trains.
 const trainer = "/usr/bin/python3 -u train.py"
 
-func worker(m *identity.Machine, i int) string {
-	if m.Part != "" {
+func (j Job) worker(m *identity.Machine, i int) string {
+	if m.Role != "" && j.Container.ID == "" {
 		return strings.Fields(trainer)[0]
 	}
 	return "VLLM::Worker_TP" + strconv.Itoa(i)
@@ -176,12 +181,17 @@ func worker(m *identity.Machine, i int) string {
 
 // look adds to the job what the process table of the source says: which workers there are, and who else is on the GPUs.
 func (j *Job) look(m *identity.Machine, ps *shell.Procs, now time.Time) {
+	for _, p := range world.Pods(m) {
+		if p.MiB > 0 && (ps == nil || slices.ContainsFunc(ps.List(), func(x shell.Process) bool { return x.PID == p.Engine() })) {
+			j.guests = append(j.guests, Tenant{GPU: p.Card, PID: p.Engine(), MiB: p.MiB, Name: "VLLM::EngineCore"})
+		}
+	}
 	if ps == nil {
 		return
 	}
 	j.workers = map[int]int{}
 	for _, x := range ps.List() {
-		if m.Part != "" && strings.HasPrefix(x.Args, trainer) {
+		if trains(m, x) {
 			j.workers[len(j.workers)] = x.PID
 		}
 		if n, ok := strings.CutPrefix(x.Args, "VLLM::Worker_TP"); ok {
@@ -190,7 +200,7 @@ func (j *Job) look(m *identity.Machine, ps *shell.Procs, now time.Time) {
 			}
 		}
 	}
-	j.guests = tenants(m, ps, now)
+	j.guests = append(j.guests, tenants(m, ps, now)...)
 }
 
 // Hold says what a program that runs here has of the GPUs, wherever in the machine it is, in place of what it had. All

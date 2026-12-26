@@ -28,6 +28,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func TestMain(m *testing.M) {
@@ -47,7 +48,7 @@ type seat struct {
 func newSeat(t testing.TB) *seat {
 	b := &seat{t: t, user: "root"}
 	b.d, b.mem, b.stop = testkit.Deps()
-	t.Cleanup(b.stop) // or its world stays in memory for the rest of the tests
+	t.Cleanup(func() { b.stop(); box.Forget(b.d) }) // or its world stays in memory for the rest of the tests
 	return b
 }
 
@@ -676,7 +677,7 @@ func TestFullScreenProgramsQuit(t *testing.T) {
 
 func TestPasswordsTypedIntoClientsAreKept(t *testing.T) {
 	b := newSeat(t)
-	if s := b.console("hunter2\nhunter3\nhunter4\n", "ssh ops@"+world.Peers(b.d.Machine)[0].Name); strings.Contains(s, "hunter") {
+	if s := b.console("hunter2\n", "ssh -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=no ops@"+world.Peers(b.d.Machine)[0].Name); strings.Contains(s, "hunter") {
 		t.Errorf("the password was echoed: %q", s)
 	}
 	var got []string

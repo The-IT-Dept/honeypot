@@ -33,6 +33,7 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"large.go":      counted,
 		"lex.go":        source,
 		"meta.go":       names + ", or " + rows,
+		"mlflow.go":     ours,
 		"mysql.go":      names + "; the values of functions " + counted,
 		"note.go":       "one word",
 		"parse.go":      source,

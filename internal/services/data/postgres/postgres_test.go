@@ -217,3 +217,26 @@ func FuzzServe(f *testing.F) {
 		wiretest.Script(t, s.(svc.Service), b)
 	})
 }
+
+// The proxy's settings say where its database is, and with which password. It is there, with the keys that its API lists.
+func TestTheProxysDatabase(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	first := d.Machine
+	d.Machine = world.Neighbour(first, world.Peers(first)[world.Head].IP)
+	s, err := New(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := client{wiretest.Dial(t, s, "postgres")}
+	c.Ask(start("litellm", "litellm"), "R\x00\x00\x00\x08\x00\x00\x00\x03")
+	c.Send(msg('p', world.ProxyDB(first)+"\x00"))
+	if k, _, _ := c.until(); !strings.HasSuffix(k, "KZ") {
+		t.Fatalf("after the password: %s", k)
+	}
+	c.Send(msg('Q', `select current_database(), token from "LiteLLM_VerificationToken"`+"\x00"))
+	_, rows, last := c.until()
+	if len(rows) != 2 || !strings.Contains(rows[0], "litellm") || !strings.Contains(rows[0], world.ProxyKey(first, 1)) {
+		t.Errorf("%q %q", rows, last)
+	}
+}

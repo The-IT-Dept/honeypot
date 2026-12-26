@@ -282,7 +282,9 @@ func (r *request) parts() (l [][3]string) {
 	case bmc.Dell:
 		add("Installed-25227-"+u.Firmware, "Integrated Dell Remote Access Controller", u.Firmware)
 		add("Installed-159-"+u.BIOS, "BIOS", u.BIOS)
-		add("Installed-101560-25.5.5.0005", "PERC H730 Mini", "25.5.5.0005")
+		if !u.Late() {
+			add("Installed-101560-25.5.5.0005", "PERC H730 Mini", "25.5.5.0005")
+		}
 	case bmc.HPE:
 		add("SystemBMC", "iLO", u.Firmware+" pass "+v("ilo", 60)[3:])
 		add("SystemRomActive", "System ROM", u.BIOS)
@@ -548,7 +550,7 @@ func (r *request) systems(at string, p []string) object {
 			"MemorySummary", object{"Status", ok("Enabled"), "TotalSystemMemoryGiB", u.MemGiB}, "Model", u.Model, "PartNumber", nil, "PowerRestorePolicy", "AlwaysOn", "PowerState", power,
 			"ProcessorSummary", object{"Count", 2, "LogicalProcessorCount", u.CPUs, "Model", u.CPU, "Status", ok("Enabled")}, "Processors", link(at+"/Processors"), "SKU", u.SKU, "SerialNumber", u.Serial, "Status", ok("Enabled"), "Storage", link(at+"/Storage"), "SystemType", "Physical", "UUID", u.UUID)
 		if u.Make == bmc.Dell {
-			o = o.Set("SKU", u.Serial).Set("SerialNumber", "CN"+r.M.Seed.Digits(u.Site("board"), 12))
+			o = o.Set("SKU", u.Serial).Set("SerialNumber", u.Board)
 		}
 		return o
 	}
@@ -642,9 +644,9 @@ func (r *request) disks() (l []func(at string) object) {
 			return r.of(at, "Drive.v1_9_1", id, "Disk "+id, "CapacityBytes", bytes, "FailurePredicted", false, "Manufacturer", maker, "MediaType", kind, "Model", model, "Protocol", protocol, "Revision", firmware, "SerialNumber", serial, "Status", ok("Enabled"))
 		})
 	}
-	if r.h.u.Make == bmc.NVIDIA {
-		for _, d := range world.Disks(r.M) {
-			add("Micron", d.Model, d.Serial, d.FW, "NVMe", "SSD", d.Bytes)
+	if m := r.c.Machine(); m != nil {
+		for _, d := range world.Disks(m) {
+			add(d.Model[:strings.IndexAny(d.Model, " _")], d.Model, d.Serial, d.FW, "NVMe", "SSD", d.Bytes)
 		}
 		return l
 	}

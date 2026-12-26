@@ -16,7 +16,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
@@ -209,7 +208,7 @@ func (n *etcdNotes) del(r *web.Req, keys []etcdKey) {
 	n.n++
 }
 
-func etcdRev(r *web.Req) int64 { return cluster.Rev(world.Home(r.M), r.Now) }
+func etcdRev(r *web.Req) int64 { return cluster.Rev(r.M.Front(), r.Now) }
 
 func etcd(svc.Deps) *web.App {
 	notes := &web.PerSource[etcdNotes]{Max: 64}

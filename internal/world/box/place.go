@@ -12,7 +12,7 @@ import (
 // labels are those of a node that people choose by.
 func labels(m *identity.Machine, node string) map[string]string {
 	l := map[string]string{"kubernetes.io/arch": "amd64", "kubernetes.io/os": "linux", "kubernetes.io/hostname": node, "beta.kubernetes.io/arch": "amd64", "beta.kubernetes.io/os": "linux"}
-	if node == world.Peers(m)[7].Name {
+	if tainted(m, node) {
 		l["node-role.kubernetes.io/control-plane"] = ""
 		return l
 	}
@@ -51,15 +51,28 @@ func (w wish) fits(v string, there bool) bool {
 	return there
 }
 
+// nodes are the names of the machines of the cluster, the one that visitors came to first.
+func nodes(m *identity.Machine) (l []string) {
+	for _, h := range world.Nodes(m) {
+		l = append(l, h.Name)
+	}
+	return l
+}
+
+// tainted reports whether a node is the control plane, which takes only what tolerates that.
+func tainted(m *identity.Machine, name string) bool {
+	n := world.NodeOf(m, name)
+	return n != nil && n.Role == "head"
+}
+
 // Places are the nodes that a pod with this specification may go to, the one that visitors came to first if it is among them. One that fits
 // nowhere goes there all the same.
 func Places(m *identity.Machine, spec json.RawMessage) (l []string) {
 	var s scheduled
 	_ = json.Unmarshal(spec, &s)
-	head := world.Peers(m)[7].Name
-	for _, n := range append([]string{m.Hostname}, elsewhere(m)...) {
+	for _, n := range nodes(m) {
 		has := labels(m, n)
-		ok := n != head || Tolerates(s.Tolerations)
+		ok := !tainted(m, n) || Tolerates(s.Tolerations)
 		for k, v := range s.NodeSelector {
 			w, there := has[k]
 			ok = ok && there && w == v

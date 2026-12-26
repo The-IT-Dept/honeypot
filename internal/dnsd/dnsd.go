@@ -38,12 +38,16 @@ type server struct {
 	any     bool
 	txt     func(name string) []string
 	sampler sampler
+	inner   bool // the site's own, on the control node
 	over    atomic.Uint32
 }
 
 // New is the factory. Options: name_servers, a list for NS records; public_ipv6, the AAAA answer; any, "true" to
 // answer for every name there is and not only those in the zones.
 func New(d svc.Deps) (any, error) {
+	if d.Machine.Serves() {
+		return &server{d: d, inner: true}, nil
+	}
 	s := &server{d: d, v4: d.Machine.PublicIP.Unmap(), any: d.Options["any"] == "true", txt: func(string) []string { return nil }}
 	if s.v4.Is6() {
 		s.v4, s.v6 = netip.Addr{}, s.v4
@@ -160,7 +164,7 @@ func (s *server) reply(sess *svc.Session, data []byte, most int) []byte {
 	case opt != nil && opt.Version() != 0:
 		m.Rcode = dns.RcodeBadVers // Pack puts its high bits in the OPT record
 	default:
-		s.answer(m, q.Question[0])
+		s.answer(m, q.Question[0], tcp)
 	}
 	s.log(sess, q, m, tcp)
 	if opt != nil {
@@ -197,10 +201,14 @@ func (s *server) zoneOf(name string) (string, bool) {
 	return zone, zone != ""
 }
 
-func (s *server) answer(m *dns.Msg, q dns.Question) {
+func (s *server) answer(m *dns.Msg, q dns.Question, tcp bool) {
 	name := dns.CanonicalName(q.Name)
 	if q.Qclass == dns.ClassCHAOS {
 		s.chaos(m, q, name)
+		return
+	}
+	if s.inner {
+		s.inside(m, q, strings.TrimSuffix(name, "."), tcp)
 		return
 	}
 	zone, ok := s.zoneOf(name)

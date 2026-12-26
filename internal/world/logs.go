@@ -29,11 +29,11 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	var out []KernelLine
 	at := 0.0
 	add := func(step float64, f string, a ...any) {
-		at += step * (0.8 + float64(m.Body.Int(fmt.Sprint("dmesg/", len(out)), 400))/1000)
-		if m.Part == identity.Control && (strings.HasPrefix(f, "nvidia") || strings.HasPrefix(f, "NVRM") || strings.HasPrefix(f, "md1") || strings.HasPrefix(f, "EXT4-fs (md1")) {
-			return
-		}
+		at += step * (0.8 + float64(m.Own().Int(fmt.Sprint("dmesg/", len(out)), 400))/1000)
 		out = append(out, KernelLine{at, fmt.Sprintf(f, a...)})
+	}
+	if m.Serves() {
+		return serverDmesg(m)
 	}
 	fw := FirmwareOf(m)
 	mem := telemetry.MemoryAt(m, m.Boot).Total
@@ -97,9 +97,6 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	}
 	add(6.3, "nvidia-uvm: Loaded the UVM driver, major device number 504.")
 	add(1.2, "%s 0000:%s %s: NIC Link is Up %s Full Duplex", n[0].Driver, n[0].PCI, n[0].Name, pick(B300(m), "1000 Mbps", "10 Gbps"))
-	if m.Part == identity.Control {
-		return out
-	}
 	add(2.1, "mlx5_core 0000:%s %s: Link up", n[2].PCI, n[2].Name)
 	add(9, "nvidia-nvlink: nvlink driver open")
 	add(14, "bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.")
@@ -108,7 +105,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	for i, off := range []float64{-41 * 60, 0} {
 		v := n[4+1-i].Name
 		for k, s := range []string{"entered blocking state", "entered disabled state", "entered forwarding state"} {
-			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Body.Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
+			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Own().Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
 			out = append(out, KernelLine{at, fmt.Sprintf("docker0: port %d(%s) %s", i+1, v, s)})
 		}
 	}
@@ -167,7 +164,7 @@ type routineOf struct {
 	boot, hour int64
 }
 
-const maxRoutines = 128 // two days of a machine and more
+const maxRoutines = 256 // two days of five machines
 
 // routine is what the timers and the daemons write to the journal in the hour that begins at t, whoever is there. It is to
 // be read only.
@@ -184,14 +181,18 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 		out = append(out, journalled(m, t, unit, prog, pid, fmt.Sprintf(f, a...)))
 	}
 	jit := func(t time.Time, k string, n int) time.Duration {
-		return time.Duration(m.Body.Int(fmt.Sprintf("log/%s/%d", k, t.Unix()), n*1000)) * time.Millisecond
+		return time.Duration(m.Own().Int(fmt.Sprintf("log/%s/%d", k, t.Unix()), n*1000)) * time.Millisecond
 	}
 	for t := hour; t.Before(hour.Add(time.Hour)); t = t.Add(5 * time.Minute) {
 		p := telemetry.PIDAt(m, t)
 		at := t.Add(time.Second + jit(t, "cron", 1))
-		add(at, "cron", "CRON", p, "pam_unix(cron:session): session opened for user root(uid=0) by root(uid=0)")
-		add(at.Add(time.Millisecond), "cron", "CRON", p+1, "(root) CMD (%s >> /var/log/%s.log 2>&1)", pl.Health, pl.Check)
-		add(at.Add(700*time.Millisecond+jit(t, "health", 4)), "cron", "CRON", p, "pam_unix(cron:session): session closed for user root")
+		if !m.Serves() || t.Minute() == 15 { // the others have nothing to watch
+			add(at, "cron", "CRON", p, "pam_unix(cron:session): session opened for user root(uid=0) by root(uid=0)")
+			if !m.Serves() {
+				add(at.Add(time.Millisecond), "cron", "CRON", p+1, "(root) CMD (%s >> /var/log/%s.log 2>&1)", pl.Health, pl.Check)
+			}
+			add(at.Add(700*time.Millisecond+jit(t, "health", 4)), "cron", "CRON", p, "pam_unix(cron:session): session closed for user root")
+		}
 		switch t.Minute() {
 		case 15:
 			add(at, "cron", "CRON", p+4, "(root) CMD (cd / && run-parts --report /etc/cron.hourly)")
@@ -201,12 +202,21 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 			add(s.Add(40*time.Millisecond), "init", "systemd", 1, "sysstat-collect.service: Deactivated successfully.")
 			add(s.Add(41*time.Millisecond), "init", "systemd", 1, "Finished sysstat-collect.service - system activity accounting tool.")
 		case 25:
+			if m.Serves() {
+				break
+			}
 			add(t.Add(jit(t, "nvsm", 200)), "nvsm-core", "nvsm_core", pids["nvsm-core"], "level=info msg=\"health poll complete\" critical=0 warning=0")
 		case 35:
+			if m.Serves() {
+				break
+			}
 			add(t.Add(jit(t, "slurm", 200)), "slurmd", "slurmd", pids["slurmd"], "slurmd: CPUs=%d Boards=1 Sockets=2 Cores=%d Threads=2 Memory=%d Uptime=%d", m.CPUs, m.CPUs/4, telemetry.MemoryAt(m, t).Total/1024, int(t.Sub(StartedAt(m, t)).Seconds()))
 		case 50:
+			if pids["kubelet"] == 0 {
+				break
+			}
 			at = t.Add(jit(t, "kubelet", 200))
-			add(at, "kubelet", "kubelet", pids["kubelet"], "I%s %7d kubelet_node_status.go:502] \"Fast updating node status as it just became ready\"", at.Add(-time.Duration(40+m.Seed.Int(fmt.Sprint("klog/", t.Unix()), 700))*time.Microsecond).Format("0102 15:04:05.000000"), pids["kubelet"])
+			add(at, "kubelet", "kubelet", pids["kubelet"], "I%s %7d kubelet_node_status.go:502] \"Fast updating node status as it just became ready\"", at.Add(-time.Duration(40+m.Own().Int(fmt.Sprint("klog/", t.Unix()), 700))*time.Microsecond).Format("0102 15:04:05.000000"), pids["kubelet"])
 		}
 		if t.Minute() == 0 && t.Hour()%6 == 0 {
 			add(t.Add(time.Second+jit(t, "rotate", 6)), "init", "systemd", 1, "logrotate.service: Deactivated successfully.")
@@ -224,7 +234,7 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 
 // journalled is a line as the journal has it, which counts microseconds.
 func journalled(m *identity.Machine, t time.Time, unit, prog string, pid int, text string) LogLine {
-	t = t.Add(time.Duration(m.Body.Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
+	t = t.Add(time.Duration(m.Own().Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
 	return LogLine{At: t, Unit: unit, Prog: prog, PID: pid, Text: text}
 }
 
@@ -263,13 +273,13 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 	for _, l := range Slips(m, now) {
 		p := fork(l.In)
 		add(l.In, "ssh", "sshd", p, "pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=%s  user=%s", l.From, l.User)
-		add(l.In.Add(1900*time.Millisecond), "ssh", "sshd", p, "Failed password for %s from %s port %d ssh2", l.User, l.From, 40000+m.Seed.Int(fmt.Sprint("port/", l.In.Unix()), 20000))
-		add(l.In.Add(6*time.Second), "ssh", "sshd", p, "Connection closed by authenticating user %s %s port %d [preauth]", l.User, l.From, 40000+m.Seed.Int(fmt.Sprint("port/", l.In.Unix()), 20000))
+		add(l.In.Add(1900*time.Millisecond), "ssh", "sshd", p, "Failed password for %s from %s port %d ssh2", l.User, l.From, 40000+m.Own().Int(fmt.Sprint("port/", l.In.Unix()), 20000))
+		add(l.In.Add(6*time.Second), "ssh", "sshd", p, "Connection closed by authenticating user %s %s port %d [preauth]", l.User, l.From, 40000+m.Own().Int(fmt.Sprint("port/", l.In.Unix()), 20000))
 	}
 	for _, l := range hist {
 		p := fork(l.In)
 		n := SessionAt(m, l.In)
-		add(l.In, "ssh", "sshd", p, "Accepted publickey for %s from %s port %d ssh2: %s", l.User, l.From, 40000+m.Seed.Int(fmt.Sprint("port/", l.In.Unix()), 20000), KeyOf(m, l.User))
+		add(l.In, "ssh", "sshd", p, "Accepted publickey for %s from %s port %d ssh2: %s", l.User, l.From, 40000+m.Own().Int(fmt.Sprint("port/", l.In.Unix()), 20000), KeyOf(m, l.User))
 		add(l.In.Add(12*time.Millisecond), "ssh", "sshd", p, "pam_unix(sshd:session): session opened for user %s(uid=%d) by %[1]s(uid=0)", l.User, pick(l.User == Staff(m)[0], 1000, 1001))
 		add(l.In.Add(40*time.Millisecond), "systemd-logind", "systemd-logind", pids["systemd-logind"], "New session %d of user %s.", n, l.User)
 		add(l.Out, "ssh", "sshd", p, "pam_unix(sshd:session): session closed for user %s", l.User)
@@ -326,8 +336,8 @@ func (b *builder) setup() {
 	base := strings.Fields("apt base-files bash bsdutils coreutils dash diffutils dpkg findutils grep gzip libc6 login passwd sed sysvinit-utils tar util-linux zlib1g")
 	for _, x := range pkgs {
 		if slices.Contains(base, x.Name) {
-			line = line.Add(time.Duration(200+m.Seed.Int("bootstrap/"+x.Name, 1900)) * time.Millisecond)
-			n, file := 9000+m.Seed.Int("bootstrap/size/"+x.Name, 1_300_000), x.Name+"_"+x.Version[strings.IndexByte(x.Version, ':')+1:]+"_"+x.Arch+".deb"
+			line = line.Add(time.Duration(200+m.Own().Int("bootstrap/"+x.Name, 1900)) * time.Millisecond)
+			n, file := 9000+m.Own().Int("bootstrap/size/"+x.Name, 1_300_000), x.Name+"_"+x.Version[strings.IndexByte(x.Version, ':')+1:]+"_"+x.Arch+".deb"
 			fmt.Fprintf(&boot, "%s URL:http://ftpmaster.internal/ubuntu/pool/main/%c/%s/%s [%d/%[5]d] -> \"/build/chroot//var/cache/apt/archives/partial/%[4]s\" [1]\n", line.Format("2006-01-02 15:04:05"), x.Name[0], x.Name, file, n)
 		}
 	}
@@ -352,7 +362,7 @@ func (b *builder) setup() {
 		{"/usr/bin/pager", "pager", "/bin/more", "50 --slave /usr/share/man/man1/pager.1.gz pager.1.gz /usr/share/man/man1/more.1.gz"}, {"/usr/bin/pager", "pager", "/usr/bin/less", "77 --slave /usr/share/man/man1/pager.1.gz pager.1.gz /usr/share/man/man1/less.1.gz"},
 		{"/usr/bin/editor", "editor", "/bin/nano", "40 --slave /usr/share/man/man1/editor.1.gz editor.1.gz /usr/share/man/man1/nano.1.gz"}, {"/usr/sbin/iptables", "iptables", "/usr/sbin/iptables-nft", "20 --slave /usr/sbin/iptables-restore iptables-restore /usr/sbin/iptables-nft-restore --slave /usr/sbin/iptables-save iptables-save /usr/sbin/iptables-nft-save"},
 		{"/usr/local/cuda", "cuda", "/usr/local/cuda-13.0", "130"}} {
-		if line = line.Add(time.Duration(1+m.Seed.Int(fmt.Sprint("alternatives/", i), 40)) * time.Second); x[1] == "cuda" {
+		if line = line.Add(time.Duration(1+m.Own().Int(fmt.Sprint("alternatives/", i), 40)) * time.Second); x[1] == "cuda" {
 			line = InstalledOTA(m).Add(-8 * time.Minute)
 		}
 		s := line.Format("2006-01-02 15:04:05")
@@ -364,7 +374,7 @@ func (b *builder) setup() {
 	for i, x := range []string{"util.py[DEBUG]: Cloud-init v. 25.2-0ubuntu1~24.04.1 running 'init-local' at %s. Up 21.14 seconds.", "main.py[DEBUG]: No kernel command line url found.", "main.py[DEBUG]: Closing stdin.", "util.py[DEBUG]: Writing to /var/log/cloud-init.log - ab: [644] 0 bytes",
 		"DataSourceNoCloud.py[DEBUG]: Using seeded data from /var/lib/cloud/seed/nocloud", "handlers.py[DEBUG]: start: init-local/search-NoCloud: searching for local data from DataSourceNoCloud", "handlers.py[DEBUG]: finish: init-local/search-NoCloud: SUCCESS: found local data from DataSourceNoCloud",
 		"util.py[DEBUG]: Running command ['hostnamectl', 'set-hostname', '" + m.Hostname + "'] with allowed return codes [0] (shell=False, capture=True)", "cc_ssh.py[DEBUG]: Host keys are in place", "util.py[DEBUG]: Cloud-init v. 25.2-0ubuntu1~24.04.1 finished at %s. Datasource DataSourceNoCloud [seed=/var/lib/cloud/seed/nocloud]. Up 49.80 seconds"} {
-		line = line.Add(time.Duration(3+m.Seed.Int(fmt.Sprint("cloud-init/", i), 2600)) * time.Millisecond)
+		line = line.Add(time.Duration(3+m.Own().Int(fmt.Sprint("cloud-init/", i), 2600)) * time.Millisecond)
 		cloud.WriteString(line.Format("2006-01-02 15:04:05,000") + " - " + strings.Replace(x, "%s", line.Format(time.RFC1123Z), 1) + "\n")
 	}
 	t.Add("/var/log/cloud-init.log", &vfs.Node{Mode: 0o640, UID: 102, GID: 4, MTime: line, Data: []byte(cloud.String())})

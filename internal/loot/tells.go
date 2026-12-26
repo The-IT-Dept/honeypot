@@ -36,7 +36,7 @@ func aboutOf(m *identity.Machine) *about {
 	a := &about{words: map[string]bool{"www-data": true}, runs: strings.ToLower(m.Versions.Kernel)}
 	self := []string{m.Hostname, m.WinHostname, m.Domain, m.WinDNSDomain, m.MachineID, m.Serial, m.MAC, m.Versions.Kernel}
 	for _, x := range world.Peers(m) {
-		if a.self = append(a.self, x.IP.String()); world.NodeOf(m, x.Name) != nil {
+		if a.self = append(a.self, x.IP.String()); world.Neighbour(m, x.IP) != nil {
 			self = append(self, x.Name)
 			a.words[strings.ToLower(x.Name)] = true
 		}

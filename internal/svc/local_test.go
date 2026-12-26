@@ -88,3 +88,39 @@ func TestLocal(t *testing.T) {
 		t.Errorf("%d local sessions opened, %d closed with their tag", open, closed)
 	}
 }
+
+// When there are many, whoever has his part of them gets no more, and somebody new still gets one.
+func TestConversationsAreShared(t *testing.T) {
+	bus := event.NewBus("test", &event.Memory{})
+	defer bus.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	begun := 0
+	open := func(i, n int) (got int) {
+		from := NewSession(bus, "ssh", netip.MustParseAddrPort(fmt.Sprintf("198.51.%d.7:40000", i)), 22)
+		for range n {
+			if _, err := JoinLocal(ctx, from, 22, "silent", silent{}); err == nil {
+				got++
+			}
+		}
+		begun += got
+		return got
+	}
+	for i := range 80 {
+		open(i, localPerSource)
+	}
+	if begun > 2*localCrowd {
+		t.Errorf("%d conversations at once", begun)
+	}
+	if n := open(200, 3); n != 3 {
+		t.Errorf("somebody new gets %d", n)
+	}
+	if n := open(0, 1); n != 0 {
+		t.Error("somebody who has many gets another")
+	}
+	stop()
+	for busy := 1; busy > 0; time.Sleep(time.Millisecond) {
+		local.Lock()
+		busy = local.all
+		local.Unlock()
+	}
+}

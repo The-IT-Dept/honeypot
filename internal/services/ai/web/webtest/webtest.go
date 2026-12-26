@@ -59,6 +59,9 @@ func With(t *testing.T, name string, d svc.Deps) *Client {
 	return &Client{T: t, Name: name, Deps: d, svc: s.(svc.Service), tls: a != nil && a.TLS != nil}
 }
 
+// OverTLS is for a service that is more than one web.App, whose first speaks TLS.
+func (c *Client) OverTLS() *Client { c.tls = true; return c }
+
 // Dial opens a connection. Call done to end it and collect the events.
 func (c *Client) Dial() (conn net.Conn, done func()) {
 	nc, log, wait := svc.ServeTest(c.svc, c.Name)

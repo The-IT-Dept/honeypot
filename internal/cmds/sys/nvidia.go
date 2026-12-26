@@ -485,7 +485,7 @@ func init() {
 	add(fixed("Enabled"), "", "gsp.mode.default")
 	add(fixed("Completed"), "", "fabric.state")
 	add(fixed("Success"), "", "fabric.status")
-	add(func(p *shell.Proc, _ gpu) string { return p.Deps.Machine.Seed.UUID("fabric") }, "", "fabric.cluster_uuid")
+	add(func(p *shell.Proc, _ gpu) string { return p.Deps.Machine.Own().UUID("fabric") }, "", "fabric.cluster_uuid")
 	add(num(func(_ *shell.Proc, g gpu) int { return g.Index + 1 }), "", "platform.module_id")
 	add(fixed("Switch Connected"), "", "platform.peer_type")
 }

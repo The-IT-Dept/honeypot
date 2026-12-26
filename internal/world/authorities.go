@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	_ "embed"
 	"io"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -55,4 +56,7 @@ func (b *builder) authorities() {
 		}
 		return []byte(s.String())
 	}})
+	own := SiteCAFile(b.m) // and the organisation's own
+	b.t.Gen(own, 0o644, b.m.Installed, func(time.Time) []byte { return []byte(SiteCA(b.m)) })
+	b.t.Link(to+strings.TrimSuffix(path.Base(own), ".crt")+".pem", own, b.m.Installed)
 }

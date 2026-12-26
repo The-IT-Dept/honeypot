@@ -65,7 +65,7 @@ type State struct {
 	Tasks    []Task           `json:",omitempty"`
 	Boot     Boot
 	Order    []string          `json:",omitempty"`
-	Off      bool              `json:",omitempty"` // of another server than this
+	Off      bool              `json:",omitempty"` // of a server that is not Near
 	Again    int64             `json:",omitempty"` // when it was last started by hand
 	Reset    int64             `json:",omitempty"` // when the controller itself was restarted
 	Marks    map[string]string `json:",omitempty"` // settings that are only kept to be shown again
@@ -211,7 +211,7 @@ func (c Controller) Secret(user string) (pass string, ok bool) {
 	if p, ok := c.D.Access.Current(c.Src, c.account(user)); ok {
 		return p, true
 	}
-	if c.Own && user == c.Name {
+	if c.Make == NVIDIA && user == c.Name {
 		return world.Bait(c.D.Machine).IPMI, true
 	}
 	return world.Token(c.D.Machine.Seed, c.label+"/pass/"+user, access64, 12), true
@@ -312,12 +312,26 @@ func (s *State) say(sensor, text, message, severity string) {
 	s.Log = append(s.Log, Entry{At: time.Now().Unix(), Sensor: sensor, Text: text, Message: cut(message), Severity: severity})
 }
 
-// server is the machine that it sits in, or nil if that has no more to it than its ports.
-func (c Controller) server() *identity.Machine {
-	if c.Own {
-		return c.D.Seen(c.Src).Machine
+// Box is the machine that it sits in, for whoever goes on there. ok is false if that has no more to it than its ports.
+func (c Controller) Box() (d svc.Deps, ok bool) {
+	if c.Near {
+		if p := box.Peer(c.D, c.Server); p != nil {
+			return *p, true
+		}
 	}
-	return world.NodeOf(c.D.Machine, c.Host)
+	return c.D, false
+}
+
+// Machine is the same machine as the source sees it, or nil. It does not have to be made for that.
+func (c Controller) Machine() *identity.Machine {
+	switch {
+	case !c.Near:
+		return nil
+	case box.Made(c.D, c.Server):
+		d, _ := c.Box()
+		return d.Seen(c.Src).Machine
+	}
+	return world.Neighbour(c.D.Machine, c.Server)
 }
 
 // Log is the event log: what the machine did of itself, and what came of the source's doing.
@@ -330,7 +344,7 @@ func (c Controller) Log() []Entry {
 		}
 		l = append(l, Entry{At: at.Unix(), Sensor: "System Boot Initiated #0x01", Text: "Initiated by power up", Message: "System boot initiated: power up", Severity: "OK"})
 	}
-	if x := c.server(); x != nil {
+	if x := c.Machine(); x != nil {
 		boot(x.Installed.Add(-9 * time.Minute))
 		boot(x.First)
 		if x.Boot.After(x.First) {
@@ -376,7 +390,7 @@ func (c Controller) Power(order string) bool {
 				s.Boot = Boot{}
 			}
 		}
-		s.Off, s.Again = order == Off || order == Soft, time.Now().Unix()
+		s.Off, s.Again = !c.Near && (order == Off || order == Soft), time.Now().Unix()
 		switch order {
 		case Off, Soft:
 			s.say("System ACPI Power State ACPI_STATE", "S4/S5: soft-off", "System power state: off", "OK")
@@ -388,21 +402,21 @@ func (c Controller) Power(order string) bool {
 			s.say("System ACPI Power State ACPI_STATE", "S0/G0: working", "System power state: on", "OK")
 		}
 	})
-	if !c.Own {
-		return true
-	}
-	if order == On {
-		box.TurnOn(c.D, c.Src)
-	} else {
-		box.TakeDown(c.D, c.Src, order == Off || order == Soft)
+	d, ok := c.Box()
+	switch {
+	case !ok:
+	case order == On:
+		box.TurnOn(d, c.Src)
+	default:
+		box.TakeDown(d, c.Src, order == Off || order == Soft)
 	}
 	return true
 }
 
 // Powered reports whether the server has power.
 func (c Controller) Powered() bool {
-	if c.Own {
-		return box.Powered(c.D, c.Src, time.Now())
+	if c.Near {
+		return box.Powered(svc.Deps{Bus: c.D.Bus, Machine: world.Neighbour(c.D.Machine, c.Server)}, c.Src, time.Now())
 	}
 	s := c.State()
 	return !s.Off || time.Since(time.Unix(s.Again, 0)) > 15*time.Minute
@@ -410,16 +424,13 @@ func (c Controller) Powered() bool {
 
 // Started is when the server was.
 func (c Controller) Started() time.Time {
-	m := c.D.Seen(c.Src).Machine
-	if c.Own {
-		return m.Boot
+	if x := c.Machine(); x != nil {
+		return x.Boot
 	}
 	if s := c.State(); s.Again > 0 {
 		return time.Unix(s.Again, 0)
 	}
-	if x := c.server(); x != nil {
-		return x.Boot
-	}
+	m := c.D.Machine
 	return m.First.Add(-time.Duration(m.Seed.Int(c.Site("boot"), 600)) * 13 * time.Hour)
 }
 

@@ -35,11 +35,13 @@ func (w *Watch) log(name string, data []byte, size int64, sum, via string) {
 		Data: map[string]any{"via": via, "saved": saved && stored == sum}})
 }
 
-// Uploaded puts a finished upload in the file system and records it once.
+// Uploaded puts a finished upload in the file system and records it once. The file has what b held from then on, and b is
+// closed.
 func (w *Watch) Uploaded(f *vfs.FS, name string, b *Buffer, mode fs.FileMode, via string) error {
 	sum, size := b.Sum()
 	data := b.Bytes()
-	err := f.WriteFile(name, data, mode)
+	defer b.Close()
+	err := f.GiveFile(name, data, mode)
 	if r, rerr := f.Resolve(name); rerr == nil {
 		name = r
 	}

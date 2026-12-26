@@ -128,6 +128,9 @@ func started(p *shell.Proc, have []world.Socket) (out []world.Socket) {
 		own[s.PID] = true
 	}
 	first := p.Deps.Machine.Boot.Add(24 * time.Hour)
+	if p.Deps.Machine.Again() { // the visitor was here before that, and what he left starts with the machine
+		first = p.Deps.Machine.Boot
+	}
 	for _, x := range p.Procs.List() {
 		if own[x.PID] || x.PID == p.PID || x.Start.Before(first) || strings.HasPrefix(x.Args, "[") {
 			continue

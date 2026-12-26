@@ -140,8 +140,10 @@ type ledger struct {
 	busy    map[*Hold]struct{} // and the connections
 	nobody  tally              // the honeypot itself
 	who     []*Hold            // for give
+	turns   *Turns
 
 	watched           bool  // there is a Watch
+	borne             int64 // see bear
 	limit, most, brim int64 // of the process; how much may be alive; the size at which memory is very tight
 
 	times  int64         // that memory was tight
@@ -152,8 +154,8 @@ type ledger struct {
 	short  map[netip.Prefix]time.Time // sources with less room, until when
 }
 
-func newLedger(limit int64) *ledger {
-	l := &ledger{limit: limit, most: limit / 4 * 3, brim: limit / 16 * 15, parties: map[*Hold]struct{}{}, on: map[*Hold]struct{}{}, busy: map[*Hold]struct{}{}, stir: make(chan struct{}, 1), short: map[netip.Prefix]time.Time{}}
+func newLedger(limit int64, turns *Turns) *ledger {
+	l := &ledger{turns: turns, limit: limit, most: limit / 4 * 3, brim: limit / 16 * 15, parties: map[*Hold]struct{}{}, on: map[*Hold]struct{}{}, busy: map[*Hold]struct{}{}, stir: make(chan struct{}, 1), short: map[netip.Prefix]time.Time{}}
 	for _, n := range []string{"/gc/heap/allocs:bytes", "/gc/cycles/total:gc-cycles", "/gc/heap/live:bytes", "/memory/classes/heap/objects:bytes",
 		"/memory/classes/total:bytes", "/memory/classes/heap/released:bytes", "/memory/classes/heap/free:bytes", "/memory/classes/heap/unused:bytes"} {
 		l.s = append(l.s, metrics.Sample{Name: n})
@@ -409,6 +411,7 @@ func (l *ledger) close() {
 		l.shut = make(chan struct{})
 		l.times++
 		l.tight.Store(true)
+		l.turns.hold()
 		shut.Add(1)
 	}
 }
@@ -417,7 +420,7 @@ func (l *ledger) close() {
 // computes looks more often than Watch gets to run, so it calls this too. The caller holds the lock.
 func (l *ledger) near() bool {
 	now := l.objects + l.other
-	if !l.watched || now < min(max(l.most, l.live+l.other+l.limit/8), l.brim) {
+	if !l.watched || now < max(min(max(l.most, l.live+l.other+l.limit/8), l.brim), l.borne) {
 		return false
 	}
 	l.close()
@@ -441,6 +444,7 @@ func (l *ledger) wake() {
 
 func (l *ledger) open() {
 	l.tight.Store(false)
+	l.turns.resume()
 	shut.Add(-1)
 	l.mu.Lock()
 	close(l.shut)
@@ -527,12 +531,20 @@ func (a *Account) Watch(ctx context.Context, told func(Stopped)) {
 				told(Stopped{All: blameless})
 			}
 			if blameless > 0 { // to look again at once would only take the processor from everybody
-				l.watch(false)
-				select {
-				case <-time.After(max(4*time.Since(start), quietAfter)):
-				case <-ctx.Done():
+				l.bear(blameless + l.limit/16)
+				for end := time.Now().Add(max(4*time.Since(start), quietAfter)); time.Now().Before(end) && !l.tight.Load(); {
+					select {
+					case <-time.After(samplePause):
+						l.mu.Lock()
+						l.settle(nil)
+						l.near()
+						l.mu.Unlock()
+					case <-l.stir:
+					case <-ctx.Done():
+						return
+					}
 				}
-				l.watch(true)
+				l.bear(0)
 			}
 			t.Reset(samplePause)
 			last = time.Now()
@@ -558,6 +570,9 @@ func (a *Account) Watch(ctx context.Context, told func(Stopped)) {
 }
 
 func (l *ledger) watch(on bool) { l.mu.Lock(); l.watched = on; l.mu.Unlock() }
+
+// bear has near let the process have n bytes for now, when there was nobody to stop.
+func (l *ledger) bear(n int64) { l.mu.Lock(); l.borne = n; l.mu.Unlock() }
 
 // relieve stops whoever is to blame until no more is alive than may be. blameless is how much is, if it is too much and
 // there is nobody left to stop.
@@ -633,17 +648,22 @@ func (l *ledger) blame(n int64) (ends []*Hold) {
 	}
 	slices.SortFunc(all, func(x, y *Hold) int { return cmp.Compare(weight(y), weight(x)) })
 	least, rest, too := max(n/16, 4<<20), n/8, n-n/4
-	for _, h := range all {
-		if n <= rest || h.grew < least { // it is an estimate: if it was not enough, the next collection says so
-			break
-		}
-		ends = append(ends, h)
-		n -= h.grew
-	}
-	if n > too { // even all of them are not what fills it
+	for _, least := range []int64{least, small} { // the second for connections, forty of which can fill it with a file each
+		n := n
 		ends = nil
+		for _, h := range all {
+			if n <= rest || h.grew < least { // it is an estimate: if it was not enough, the next collection says so
+				break
+			}
+			ends = append(ends, h)
+			n -= h.grew
+		}
+		if n <= too {
+			return ends
+		}
+		ends = nil // even all of them are not what fills it
 	}
-	if n > 0 && len(ends) == 0 {
+	if n > 0 {
 		all = slices.DeleteFunc(all, func(h *Hold) bool { return !h.program || h.grew < 32<<10 })
 		if len(all) >= crowd {
 			return all[:len(all)/2]

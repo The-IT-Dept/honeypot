@@ -59,7 +59,7 @@ var guessed = strings.Fields(`root root root root root root root root root root 
 // Guesses are the failed logins by strangers from since to now, oldest first: a few bots an hour that each go through a
 // list. They depend only on the time, so two reads agree. There are none where the network cannot reach SSH.
 func Guesses(m *identity.Machine, since, now time.Time) (out []Guess) {
-	if p := exposed.Load(); p != nil && !p.has("ssh") {
+	if p := exposed.Load(); p != nil && !p.has("ssh") || m.Role != "" {
 		return nil
 	}
 	if since.Before(m.First) {

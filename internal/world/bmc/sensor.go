@@ -34,7 +34,7 @@ func (s Sensor) Unit() string {
 
 // Sensors are the readings of this machine, whose GPUs read as they do for nvidia-smi.
 func Sensors(m *identity.Machine, gpus []telemetry.GPU, now time.Time) []Sensor {
-	s := m.Seed
+	s := m.Own()
 	t := now.Unix()
 	l := []Sensor{{Name: "TEMP_AMBIENT", Kind: Temperature, Where: "Intake", Value: float64(20 + s.Int("bmc/room", 6) + now.Hour()%3), High: 40, Critical: 45}}
 	for i := range 2 {
@@ -99,21 +99,18 @@ func Watts(l []Sensor) float64 {
 
 // GPUs are the readings of the GPUs in the server, or nil if it has none.
 func (c Controller) GPUs(now time.Time) []telemetry.GPU {
-	switch {
-	case c.Own:
-		return box.JobOf(c.D, c.Src, now).GPUs(c.D.Seen(c.Src).Machine, now)
-	case c.Make == NVIDIA:
-		d := box.NodeDeps(c.D, c.Host)
-		return box.JobOf(d, c.Src, now).GPUs(d.Machine, now)
+	if c.Make != NVIDIA {
+		return nil
 	}
-	return nil
+	d, _ := c.Box()
+	return box.JobOf(d, c.Src, now).GPUs(d.Seen(c.Src).Machine, now)
 }
 
 // Sensors are the readings of the server.
 func (c Controller) Sensors(now time.Time) []Sensor {
 	var l []Sensor
 	if c.Make == NVIDIA {
-		l = Sensors(c.server(), c.GPUs(now), now)
+		l = Sensors(c.Machine(), c.GPUs(now), now)
 	} else {
 		l = c.small(now)
 	}
@@ -147,8 +144,13 @@ func (c Controller) small(now time.Time) []Sensor {
 		first = 2
 	}
 	l := []Sensor{{Name: name[0], Kind: Temperature, Where: "Intake", Value: at("in", 19, 6, 2), High: 42, Critical: 47}, {Name: name[5], Kind: Temperature, Where: "Exhaust", Value: at("out", 31, 8, 3), High: 70, Critical: 75}}
+	m := c.Machine()
 	for i := range 2 {
-		l = append(l, Sensor{Name: fmt.Sprintf(name[1], i+first), Kind: Temperature, Where: "CPU", Value: at(fmt.Sprint("cpu", i), 38, 14, 5), High: 83, Critical: 88})
+		hot := at(fmt.Sprint("cpu", i), 38, 14, 5)
+		if m != nil {
+			hot = float64(world.CPUTemp(m, i, now))
+		}
+		l = append(l, Sensor{Name: fmt.Sprintf(name[1], i+first), Kind: Temperature, Where: "CPU", Value: hot, High: 83, Critical: 88})
 	}
 	for i := range 6 {
 		l = append(l, Sensor{Name: fmt.Sprintf(name[2], i+1), Kind: Fan, Where: "SystemBoard", Value: at("fan", 40, 30, 3)*120 + float64(int(t/9+int64(i)*7)%3*120)})

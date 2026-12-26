@@ -46,17 +46,17 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 		}
 		all.Wait()
 	}
-	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", "Permission denied (publickey,password)")
+	b.has("ssh -o BatchMode=yes -o StrictHostKeyChecking=no "+node.String()+" id 2>&1", "Permission denied (publickey,password)")
 	b.has("ssh -o BatchMode=yes -p 23 "+node.String()+" id 2>&1", "port 23: Connection refused")
 	b.has("echo x | nc -w1 "+node.String()+" 22", "SSH-2.0-OpenSSH_9.6p1 Ubuntu", "Invalid SSH identification string.")
 	banner := world.SignOf(b.d.Machine).Rule // ssh shows it unless it is to be quiet
-	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", banner)
+	b.has("ssh -o BatchMode=yes -o StrictHostKeyChecking=no "+node.String()+" id 2>&1", banner)
 	for _, o := range []string{"-q", "-o LogLevel=ERROR", "-oLogLevel=quiet"} {
-		if out := b.run("ssh -o BatchMode=yes " + o + " " + node.String() + " id 2>&1"); strings.Contains(out, banner) {
+		if out := b.run("ssh -o BatchMode=yes -o StrictHostKeyChecking=no " + o + " " + node.String() + " id 2>&1"); strings.Contains(out, banner) || !strings.Contains(out, "Permission denied") {
 			t.Errorf("ssh %s says %s", o, out)
 		}
 	}
-	b.has("rsync -a /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
+	b.has("rsync -a -e 'ssh -o StrictHostKeyChecking=no' /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
 	b.has("rsync /etc/hosts rsync://"+node.String()+"/x/ 2>&1", "Connection refused (111)", "code 10")
 	b.has("python3 -c 'import urllib.request; urllib.request.urlopen(\"http://203.0.113.9/\")' 2>&1", "[Errno 110] Connection timed out")
 	b.has("git clone git@github.com:a/b.git 2>&1", "ssh: connect to host github.com port 22: Connection timed out", "Could not read from remote repository")
@@ -135,10 +135,10 @@ func TestNmapFindsTheNeighbours(t *testing.T) {
 	b := newSeat(t)
 	m := b.d.Machine
 	peers := world.Peers(m)
-	b.has("nmap -p 22,6443 "+peers[7].IP.String(), "Host is up", "22/tcp    open  ssh\n", "6443/tcp  open", "MAC Address: "+strings.ToUpper(peers[7].MAC), "(1 host up)")
+	b.has("nmap -p 22,6443 "+peers[7].IP.String(), "Host is up", "22/tcp   open  ssh\n", "6443/tcp open", "MAC Address: "+strings.ToUpper(peers[7].MAC), "(1 host up)")
 	b.has("nmap -sn "+m.Gateway.String(), "Host is up", "(Arista Networks)", "(1 host up)")
 	net := fmt.Sprintf("%s/22", m.PrivateIP)
 	b.has("nmap -sn "+net, "("+m.Gateway.String()+")", "("+peers[0].IP.String()+")", "("+m.PrivateIP.String()+")")
-	b.has("nmap "+net+" | grep -A9 '("+peers[5].IP.String()+")'", "3128/tcp  open  squid-http")
-	b.has("nmap 127.0.0.1", "22/tcp    open  ssh\n", "(1 host up)")
+	b.has("nmap "+net+" | grep -A9 '("+peers[5].IP.String()+")'", "3128/tcp open  squid-http")
+	b.has("nmap 127.0.0.1", "22/tcp   open  ssh\n", "(1 host up)")
 }

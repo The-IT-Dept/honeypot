@@ -471,7 +471,7 @@ func (c *awsCLI) move(j moved, gone bool) (down string, f *accounts.Fault, name 
 			return down, f, "CopyObject"
 		}
 	case far1:
-		o, f := c.v.Get(accounts.Call{Region: c.at, Keys: c.keys, In: map[string]any{"Bucket": from.bucket, "Key": from.key}})
+		o, f := c.get(accounts.Call{Region: c.at, Keys: c.keys, In: map[string]any{"Bucket": from.bucket, "Key": from.key}})
 		if f != nil {
 			return "", f, "GetObject"
 		}

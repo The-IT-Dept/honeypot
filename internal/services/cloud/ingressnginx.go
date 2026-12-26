@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -105,6 +106,9 @@ func ingressFault(r *web.Req, o web.O) string {
 	for _, t := range l {
 		if !strings.ContainsAny(t.in, "\n;{}") {
 			continue
+		}
+		if budget.Rest(r.Context()) != nil { // each takes some milliseconds
+			return ""
 		}
 		t.in = event.Cut(t.in, 64<<10)
 		for _, m := range directive.FindAllStringSubmatchIndex(t.in, 32) {

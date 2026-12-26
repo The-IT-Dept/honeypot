@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -407,12 +408,31 @@ func (m *psqlClient) meta(ctx context.Context, l string) int {
 	if err != nil || len(r) == 0 || r[0].err != "" {
 		return 1
 	}
+	if arg != "" {
+		r[0].rows = picked(r[0], arg)
+	}
 	if len(r[0].rows) == 0 && x[0] == "List of relations" {
-		warn(m.p, "Did not find any relations.")
+		warn(m.p, "Did not find any %s.", pick(arg == "", "relations", `relation named "`+arg+`"`))
 		return 0
 	}
 	m.lined(r[0], x[0], cmd != `\du`)
 	return 0
+}
+
+// picked are the rows of a list that a pattern such as public.run* picks.
+func picked(a answer, pattern string) (rows [][]*string) {
+	schema, name, ok := strings.Cut(strings.ToLower(strings.Trim(pattern, `";`)), ".")
+	if !ok {
+		schema, name = "*", schema
+	}
+	at := slices.IndexFunc(a.cols, func(c sqlColumn) bool { return c.name == "Name" || c.name == "Role name" })
+	for _, r := range a.rows {
+		in, _ := path.Match(schema, cellOf(r[0]))
+		if hit, _ := path.Match(name, cellOf(r[at])); hit && (in || at == 0) {
+			rows = append(rows, r)
+		}
+	}
+	return rows
 }
 
 func (m *psqlClient) columns(schema, table string) (answer, bool) {

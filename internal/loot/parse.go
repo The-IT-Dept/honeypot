@@ -19,7 +19,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/identity"
-	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // req is a request, with what it brings however it does.
@@ -316,7 +315,7 @@ type book struct {
 func ledger(m *identity.Machine) *book {
 	ledgers.Lock()
 	defer ledgers.Unlock()
-	m = world.Home(m) // a visitor may come from one of its neighbours first
+	m = m.Front() // a visitor may come from one of its neighbours first
 	k := string(m.Seed)
 	if l := ledgers.by[k]; l != nil {
 		return l

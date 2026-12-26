@@ -14,6 +14,7 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/services/data/mysql"
 	_ "github.com/the-it-dept/honeypot/internal/services/data/postgres"
 	_ "github.com/the-it-dept/honeypot/internal/services/data/redis"
+	_ "github.com/the-it-dept/honeypot/internal/services/gitlab"
 	_ "github.com/the-it-dept/honeypot/internal/services/ssh"
 	_ "github.com/the-it-dept/honeypot/internal/services/web"
 	"github.com/the-it-dept/honeypot/internal/svc"

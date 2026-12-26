@@ -129,7 +129,7 @@ func sclient(ctx context.Context, p *shell.Proc, args []string) int {
 	if !quiet {
 		_, _ = io.WriteString(p.Stdout, presented(s, n, all, code, why, p.Now())+said)
 	}
-	p.Sess.Go(func() {
+	p.Thread(ctx, func() {
 		_, _ = io.Copy(c, p.Stdin)
 		if !quiet && ctx.Err() == nil {
 			warn(p, "DONE")

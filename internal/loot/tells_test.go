@@ -73,13 +73,23 @@ func TestCarriedFromANeighbour(t *testing.T) {
 	x := visit(t)
 	home := *x.M
 	home.Seed = identity.Seed("a cluster that nobody has seen")
-	first := world.NodeOf(&home, world.Peers(&home)[0].Name)
-	for _, m := range []*identity.Machine{first, &home} {
-		for _, host := range []string{first.Hostname, home.Hostname} {
-			if Carried(m, link(t, "http://192.0.2.50/?h="+host), nil) == "" || Carried(m, link(t, "http://192.0.2.50/"+host), nil) == "" && len(host) >= shortName {
-				t.Errorf("%s, asked on %s", host, m.Hostname)
+	n := 0
+	for _, x := range world.Peers(&home) {
+		next := world.Neighbour(&home, x.IP)
+		if next == nil { // a device
+			continue
+		}
+		n++
+		for _, m := range []*identity.Machine{next, &home} {
+			for _, host := range []string{next.Hostname, home.Hostname} {
+				if Carried(m, link(t, "http://192.0.2.50/?h="+host), nil) == "" || Carried(m, link(t, "http://192.0.2.50/"+host), nil) == "" && len(host) >= shortName {
+					t.Errorf("%s, asked on %s", host, m.Hostname)
+				}
 			}
 		}
+	}
+	if n < 5 {
+		t.Errorf("only %d machines that somebody gets to", n)
 	}
 }
 

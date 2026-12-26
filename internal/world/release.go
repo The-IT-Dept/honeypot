@@ -78,12 +78,25 @@ func proxyConfig(m *identity.Machine) string {
 	return b.String()
 }
 
+// ProxySpent is what the proxy says was spent through it, in dollars.
+func ProxySpent(m *identity.Machine) float64 {
+	return float64(9000+m.Seed.Int("litellm/spent", 90000)) / 100
+}
+
+// ProxyKey is the hash of one of the keys it has given out.
+func ProxyKey(m *identity.Machine, n int) string {
+	return m.Seed.Hex(fmt.Sprint("litellm/key/", n), 64)
+}
+
+// ProxyDB is the password of the proxy's database, which is on the head node.
+func ProxyDB(m *identity.Machine) string { return Token(m.Seed, "litellm/db", alnum, 20) }
+
 // ProxyKeys are the secrets that file refers to, by the names of their variables: the key of the proxy and those of the
 // providers. Where the organisation has one account with a provider, it is that account's.
 func ProxyKeys(m *identity.Machine) [][2]string {
 	key := func(name string, n int) string { return Token(m.Seed, "litellm/"+name, alnum, n) }
 	l := [][2]string{{"LITELLM_MASTER_KEY", "sk-" + key("master", 32)}, {"LITELLM_SALT_KEY", "sk-" + key("salt", 32)},
-		{"DATABASE_URL", "postgresql://litellm:" + key("db", 20) + "@" + m.Story.Host("head") + ":5432/litellm"}}
+		{"DATABASE_URL", "postgresql://litellm:" + ProxyDB(m) + "@" + m.Story.Host("head") + ":5432/litellm"}}
 	seen := map[string]bool{"hosted_vllm": true}
 	for _, x := range ProxiedModels(m) {
 		if seen[x.Provider] {

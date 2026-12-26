@@ -2,6 +2,7 @@ package svc
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
 type echo struct{}
@@ -78,5 +80,37 @@ func TestStop(t *testing.T) {
 	d.Stop(me, "mysql", time.Now())
 	if away(d.Bus, me, "mysql") {
 		t.Error("it did not come back")
+	}
+}
+
+// A machine behind the one that the network reaches goes down alone, and ends the connections to it.
+func TestAwayBehind(t *testing.T) {
+	bus := event.NewBus("test")
+	defer bus.Close()
+	d := Deps{Bus: bus, Machine: identity.New(identity.Seed{}, "HGX H100", netip.Addr{}, time.Now())}
+	n := *d.Machine
+	n.Hostname, n.Role = "node-2", "node"
+	from := NewSession(bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22)
+	defer from.End()
+	join := func(machine string) net.Conn {
+		c, err := JoinLocal(t.Context(), from.On(Place{Machine: machine, From: from.Src.Addr()}), 22, "echo", echo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		return c
+	}
+	down, up := join("node-2"), join("node-3")
+	behind, src := Deps{Bus: bus, Machine: &n}, from.Src.Addr()
+	behind.TakeDown(src, time.Now().Add(time.Hour))
+	if _, err := down.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Errorf("a connection to it is still open: %v", err)
+	}
+	_, _ = up.Write([]byte("hi"))
+	if _, err := io.ReadFull(up, make([]byte, 2)); err != nil {
+		t.Errorf("the connection to another machine: %v", err)
+	}
+	if !behind.Away(src) || d.Away(src) || behind.Away(netip.MustParseAddr("198.51.100.8")) {
+		t.Error("the wrong machine is away, or for the wrong one")
 	}
 }

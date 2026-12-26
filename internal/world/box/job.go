@@ -52,6 +52,19 @@ func JobOf(d svc.Deps, src netip.Addr, now time.Time) Job {
 	return j
 }
 
+// NodeLoad tells the load average of any machine of the site at a moment, also of one that src has never seen.
+func NodeLoad(d svc.Deps, src netip.Addr, now time.Time) func(*identity.Machine) float64 {
+	d = Home(d)
+	return func(m *identity.Machine) float64 {
+		if d.Homes != nil && Made(d, m.PrivateIP) {
+			if n := Peer(d, m.PrivateIP); n != nil {
+				return JobOf(*n, src, now).Load(m, now)[0]
+			}
+		}
+		return jobIn(m, Docker{}, now).Load(m, now)[0]
+	}
+}
+
 // recordAt is what src had done to the containers by a moment that may be long ago, for who asks about the past:
 // nothing, if its first change came later.
 func recordAt(d svc.Deps, src netip.Addr, now time.Time) Docker {
@@ -70,13 +83,17 @@ func recordAt(d svc.Deps, src netip.Addr, now time.Time) Docker {
 }
 
 func jobIn(m *identity.Machine, d Docker, now time.Time) Job {
-	if own := world.Containers(m); m.Part != "" && (len(own) == 0 || !own[0].GPUs) { // a job of the scheduler has them, or there are none
-		return Job{Phase: pick(m.Part == identity.Control, Down, Up), first: true}
-	}
 	l := slices.DeleteFunc(d.Containers(m), func(c world.Container) bool { return !Serves(c) || !c.Finished.IsZero() })
 	slices.SortStableFunc(l, func(a, b world.Container) int { return begunAt(a).Compare(begunAt(b)) })
+	freed := d.Freed
+	if m.Role == "" {
+		freed = max(freed, d.Stopped[world.Containers(m)[0].ID])
+	}
 	if len(l) == 0 {
-		return Job{Phase: Down, Since: time.Unix(max(d.Freed, d.Stopped[world.Containers(m)[0].ID]), 0)}
+		if q, ok := world.Training(m, now); ok || m.Serves() {
+			return Job{Phase: Up, Since: q.Start, Ready: q.Start, first: true}
+		}
+		return Job{Phase: Down, Since: time.Unix(freed, 0)}
 	}
 	c := l[0] // the first that came has the memory of the GPUs, and leaves none for the next
 	j := Job{Phase: Up, Since: c.Created, Ready: c.Created, Container: c, first: d.Started[c.ID] == 0 && !slices.ContainsFunc(d.Added, func(x world.Container) bool { return x.ID == c.ID })}
@@ -87,8 +104,8 @@ func jobIn(m *identity.Machine, d Docker, now time.Time) Job {
 	if j.Since = c.Started; c.Started.IsZero() {
 		j.Since = c.Created
 	}
-	if free := max(d.Freed, d.Stopped[world.Containers(m)[0].ID]); free > 0 {
-		j.idle = max(0, j.Since.Sub(time.Unix(free, 0)))
+	if freed > 0 {
+		j.idle = max(0, j.Since.Sub(time.Unix(freed, 0)))
 	}
 	j.Ready = j.Since.Add(loadTime(m, j.Model))
 	if j.Phase = Loading; !now.Before(j.Ready) {
@@ -604,7 +621,12 @@ func startLog(m *identity.Machine, model, name string, begun time.Time, load tim
 
 // peek finds a container that is open, without opening it.
 func peek(d svc.Deps, src netip.Addr, id string) *Box {
+	k := keyOf(d, src, id)
 	boxes.Lock()
-	defer boxes.Unlock()
-	return boxes.m[boxKey{d.Homes, shell.HomeKey(src), id}]
+	b := boxes.m[k]
+	boxes.Unlock()
+	if b != nil {
+		<-b.ready
+	}
+	return b
 }

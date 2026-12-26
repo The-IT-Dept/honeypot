@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -51,7 +52,7 @@ func init() {
 		if e != fine { // not a nil net.Conn in an interface
 			return nil, syscall.ECONNREFUSED
 		}
-		return c, nil
+		return post(ctx, p, c), nil // a server may speak first, and the kernel takes what is written all the same
 	}
 	shell.Lost = func(s *shell.Sys, host string) (time.Duration, error) {
 		p := &shell.Proc{Sys: s, Getenv: func(string) string { return "" }}
@@ -97,7 +98,18 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(p, a, port, false)
 		return a, pick(ok, fine, refused)
 	case neighbour:
-		return a, pick(peerOpen(p, a, port), fine, refused)
+		if _, _, ok := inCluster(p, a); ok {
+			return a, pick(clusterOpen(p, a, port), fine, refused)
+		}
+		if l, ok := gearPorts(box.Outside(p.Deps).Machine, a); ok {
+			return a, pick(slices.Contains(l, port), fine, refused)
+		}
+		q := onPeer(ctx, p, a)
+		if q == nil {
+			return a, refused
+		}
+		_, ok := socketAt(q, a, port, false)
+		return a, pick(ok, fine, refused)
 	case outside:
 		if names.Reaches(p.Deps, a, port) {
 			pause(ctx, p, time.Duration(rtt(p, a, 0)*float64(time.Millisecond)))
@@ -118,41 +130,38 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 	return a, unreachable
 }
 
-// joinPeer is join for one of the machine's neighbours.
-func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
-	out := box.Outside(p.Deps)
-	if _, _, ok := inCluster(p, a); ok {
-		return joinCluster(ctx, p, a, port)
+// peerAt is box.Peer. To make the machine is no work of the visitor's program, which has little time in the background.
+func peerAt(ctx context.Context, p *shell.Proc, a netip.Addr) *svc.Deps {
+	if !box.Made(p.Deps, a) {
+		defer budget.Away(ctx)()
 	}
-	if !peerOpen(p, a, port) || p.Sess == nil {
-		return nil, refused
-	}
-	if name, x := gearAt(out, a, port); x != nil {
-		c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), name, x) //nolint:gosec // a port
-		return c, pick(err == nil, fine, refused)
-	}
-	if visited(p, a, port) {
-		c, err := svc.DialLocal(ctx, p.Sess, uint16(port)) //nolint:gosec // the same
-		return c, pick(err == nil, fine, refused)
-	}
-	name, x := "", svc.Service(mute{})
-	switch port {
-	case 22:
-		name, x = "ssh", greeter(world.OpenSSH(out.Machine))
-	case 6443, 2379, 10250:
-		d, _ := peerDeps(p, a)
-		if n, k := kube(d, port); k != nil {
-			name, x = n, k
-		}
-	case world.ProxyPort:
-		name, x = "http-proxy", squid{p}
-	}
-	c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), pick(name == "", "peer", name), x)
-	return c, pick(err == nil, fine, refused)
+	return box.Peer(p.Deps, a)
 }
 
-// greeter is as much of an SSH server as somebody with nc sees. The ssh command does not talk to it: it knows that every
-// password is wrong.
+// onPeer is a program on the machine of the site at an address, or nil if there is none: whoever connects to it finds
+// what listens there, which the visitor may have changed.
+func onPeer(ctx context.Context, p *shell.Proc, a netip.Addr) *shell.Proc {
+	if a == names.Public(p.Deps.Machine) {
+		a = p.Deps.Machine.Front().PrivateIP
+	}
+	d := peerAt(ctx, p, a)
+	if d == nil {
+		return nil
+	}
+	return &shell.Proc{Sys: shell.New(shell.Options{Deps: *d, Sess: p.Sess, User: "root"}).Sys(), Getenv: func(string) string { return "" }}
+}
+
+// placeAt is where p's connections to d's machine happen.
+func placeAt(p *shell.Proc, d *svc.Deps) svc.Place {
+	at := svc.Place{From: box.Outside(p.Deps).Machine.PrivateIP}
+	if box.Elsewhere(*d) {
+		at.Machine = d.Machine.Hostname
+	}
+	return at
+}
+
+// greeter is as much of an SSH server as somebody with nc sees. The ssh command does not talk to it, but goes
+// to ontoDevice.
 type greeter string
 
 func (g greeter) Serve(_ context.Context, c *svc.Conn) {
@@ -169,6 +178,30 @@ func (g greeter) Serve(_ context.Context, c *svc.Conn) {
 	}
 }
 
+// joinPeer is join for one of the machine's neighbours: the same, on that machine.
+func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
+	if p.Sess == nil {
+		return nil, refused
+	}
+	if _, _, ok := inCluster(p, a); ok {
+		return joinCluster(ctx, p, a, port)
+	}
+	if name, x := gearAt(box.Outside(p.Deps), a, port); x != nil {
+		c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), name, x) //nolint:gosec // a port
+		return c, pick(err == nil, fine, refused)
+	}
+	q := onPeer(ctx, p, a)
+	if q == nil {
+		return nil, refused
+	}
+	if a == names.Public(p.Deps.Machine) {
+		a = q.Deps.Machine.PrivateIP
+	}
+	at := placeAt(p, &q.Deps)
+	at.Long = port == 22
+	return join(svc.At(ctx, at), q, a, port)
+}
+
 // squid is the proxy on the bastion. It lets everybody out to what the package managers use, which is what names.Reaches
 // says, and turns the rest away.
 type squid struct{ p *shell.Proc }
@@ -183,6 +216,8 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 			return
 		}
 		code, reason = 400, "ERR_INVALID_REQ 0"
+	} else if q.URL.Host == "" { // as a browser asks that takes it for a web server
+		code, reason = 400, "ERR_INVALID_URL 0"
 	} else {
 		port := pick(q.Method == http.MethodConnect, 443, 80)
 		if v, err := strconv.Atoi(q.URL.Port()); err == nil {
@@ -195,7 +230,7 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 				body, size, done := lent(ctx, q)
 				g := to.reply(ctx, q, body, size)
 				done()
-				g.head = append(g.head, "Via: 1.1 "+world.Peers(box.Outside(s.p.Deps).Machine)[5].Name+" (squid/"+world.Squid.Version+")")
+				g.head = append(g.head, "Via: 1.1 "+box.Outside(s.p.Deps).Machine.Hostname+" (squid/"+world.Squid.Version+")")
 				_, _ = io.WriteString(c, g.wire(q.Method))
 				return
 			}
@@ -205,9 +240,15 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		}
 		_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
 	}
-	name := world.Peers(box.Outside(s.p.Deps).Machine)[5].Name
-	body := "<html><head><title>" + http.StatusText(code) + "</title></head><body><h1>" + pick(code == 403, "Access Denied", "Invalid Request") + "</h1></body></html>\n"
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/6.14\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/6.13)\r\nConnection: close\r\n\r\n%s",
+	name := box.Outside(s.p.Deps).Machine.Hostname
+	id, _, _ := strings.Cut(reason, " ")
+	what, why := "Access Denied.", "Access control configuration prevents your request from being allowed at this time. Please contact your service provider if you feel this is incorrect."
+	if code == 400 {
+		what, why = pick(q == nil, "Invalid Request", "Invalid URL"), pick(q == nil, "Some aspect of the HTTP Request is invalid.", "Some aspect of the requested URL is incorrect.")
+	}
+	body := fmt.Sprintf("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://www.w3.org/TR/html4/strict.dtd\">\n<html><head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>ERROR: The requested URL could not be retrieved</title>\n</head><body id=%s>\n<div id=\"titles\">\n<h1>ERROR</h1>\n<h2>The requested URL could not be retrieved</h2>\n</div>\n<hr>\n\n<div id=\"content\">\n<blockquote id=\"error\">\n<p><b>%s</b></p>\n</blockquote>\n\n<p>%s</p>\n\n<p>Your cache administrator is <a href=\"mailto:webmaster\">webmaster</a>.</p>\n</div>\n\n<hr>\n<div id=\"footer\">\n<p>Generated %s by %s (squid/%s)</p>\n</div>\n</body></html>\n",
+		id, what, why, s.p.Now().UTC().Format(http.TimeFormat), name, world.Squid.Version)
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/"+world.Squid.Version+"\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/"+world.Squid.Version+")\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)
 }
 

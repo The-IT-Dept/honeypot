@@ -52,10 +52,9 @@ func born(m *identity.Machine) time.Time { return m.Installed.Add(26 * time.Hour
 
 // Nodes lists the GPU nodes, then the control plane.
 func Nodes(m *identity.Machine) []world.Host {
-	peers := world.Peers(m)
-	l := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}}, peers[:5]...)
-	slices.SortFunc(l, func(a, b world.Host) int { return strings.Compare(a.Name, b.Name) })
-	return append(l, peers[7])
+	l := world.Nodes(m)
+	slices.SortFunc(l[:len(l)-1], func(a, b world.Host) int { return strings.Compare(a.Name, b.Name) })
+	return l
 }
 
 // Base lists the objects of a kind that every visitor finds. Names and ages are those kubectl shows on the machine.
@@ -82,18 +81,18 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 	switch x.Name {
 	case "nodes":
 		for i, h := range nodes {
+			n := world.Neighbour(m, h.IP) // what it says of itself
 			gpu := "8"
 			labels := web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/worker", "", "nvidia.com/gpu.count", "8", "nvidia.com/gpu.present", "true", "nvidia.com/gpu.product", strings.ReplaceAll(m.GPUName, " ", "-"), "nvidia.com/gpu.memory", fmt.Sprint(m.GPUMemMiB)}
 			if i == 6 {
 				gpu, labels = "0", web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/control-plane", ""}
 			}
-			own := world.NodeOf(m, h.Name)
-			mem := telemetry.MemoryAt(own, now).Total
-			size := web.O{"cpu", fmt.Sprint(own.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
+			mem := telemetry.MemoryAt(n, now).Total
+			size := web.O{"cpu", fmt.Sprint(n.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
 			free := slices.Clone(size).Set("memory", fmt.Sprintf("%dKi", mem-100<<10)).Set("ephemeral-storage", "1699693036000")
 			conds := web.A{}
 			for _, c := range [][4]string{{"MemoryPressure", "False", "KubeletHasSufficientMemory", "kubelet has sufficient memory available"}, {"DiskPressure", "False", "KubeletHasNoDiskPressure", "kubelet has no disk pressure"}, {"PIDPressure", "False", "KubeletHasSufficientPID", "kubelet has sufficient PID available"}, {"Ready", "True", "KubeletReady", "kubelet is posting ready status"}} {
-				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", own.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", c[3]})
+				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", n.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", c[3]})
 			}
 			cidr := fmt.Sprintf("10.244.%d.0/24", world.PodNet(h.IP))
 			spec := web.O{"podCIDR", cidr, "podCIDRs", web.A{cidr}}
@@ -103,7 +102,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			add("", h.Name, made, web.O{"metadata", web.O{"labels", labels}, "spec", spec})
 			k := &l[len(l)-1]
 			k.Obj = k.Obj.Set("status", web.O{"capacity", size, "allocatable", free, "conditions", conds, "addresses", web.A{web.O{"type", "InternalIP", "address", h.IP.String()}, web.O{"type", "Hostname", "address", h.Name}}, "daemonEndpoints", web.O{"kubeletEndpoint", web.O{"Port", 10250}},
-				"nodeInfo", web.O{"machineID", own.MachineID, "systemUUID", world.SystemUUID(own), "bootID", world.Sysctls(own)["kernel.random.boot_id"], "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
+				"nodeInfo", web.O{"machineID", n.MachineID, "systemUUID", world.SystemUUID(n), "bootID", world.Sysctls(n)["kernel.random.boot_id"], "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
 		}
 	case "namespaces":
 		for _, n := range spaces(m) {
@@ -179,7 +178,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 	case "ingressclasses":
 		add("", "nginx", made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf("ingress-nginx", "", "ingress-nginx-controller")}, "spec", web.O{"controller", "k8s.io/ingress-nginx"}})
 	case "validatingwebhookconfigurations":
-		ca := base64.StdEncoding.EncodeToString([]byte(certs.Of(world.Home(m), certs.Webhook).Authority()))
+		ca := base64.StdEncoding.EncodeToString([]byte(certs.Of(m, certs.Webhook).Authority()))
 		add("", "ingress-nginx-admission", made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf("ingress-nginx", "", "ingress-nginx-controller")}, "webhooks", web.A{web.O{"name", "validate.nginx.ingress.kubernetes.io", "clientConfig", web.O{"service", web.O{"namespace", "ingress-nginx", "name", "ingress-nginx-controller-admission", "path", "/networking/v1/ingresses", "port", 443}, "caBundle", ca},
 			"rules", web.A{web.O{"operations", web.A{"CREATE", "UPDATE"}, "apiGroups", web.A{"networking.k8s.io"}, "apiVersions", web.A{"v1"}, "resources", web.A{"ingresses"}, "scope", "*"}}, "failurePolicy", "Fail", "matchPolicy", "Equivalent", "namespaceSelector", web.O{}, "objectSelector", web.O{}, "sideEffects", "None", "timeoutSeconds", 10, "admissionReviewVersions", web.A{"v1"}}}})
 	case "apiservices":
@@ -369,7 +368,7 @@ func ownerOf(ns, name string) (kind, owner string) {
 // tokenData is what the control plane puts into a secret for a service account's token.
 func tokenData(m *identity.Machine, ns, account, secret string) web.O {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	return web.O{"ca.crt", b64(certs.PKIOf(world.Home(m)).CertFile("ca")), "namespace", b64(ns), "token", b64(world.SecretToken(m, ns, account, secret))}
+	return web.O{"ca.crt", b64(certs.PKIOf(m).CertFile("ca")), "namespace", b64(ns), "token", b64(world.SecretToken(m, ns, account, secret))}
 }
 
 // IngressNote is what the names of ingress-nginx's annotations begin with.

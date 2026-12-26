@@ -180,7 +180,7 @@ func (b *builder) binaries() {
 	for _, p := range services {
 		t.Add(p, Binary(b.m, path.Base(p)))
 	}
-	for _, x := range behind(b.m, serving(nil)) {
+	for _, x := range behind(b.m, serving(b.m, nil)) {
 		if p := path.Clean(Exe(x.args)); p == "/usr/bin/java" || p == jvm {
 			t.Add(jvm, Binary(b.m, "java"))
 			t.Link("/etc/alternatives/java", jvm, b.m.Installed)

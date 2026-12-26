@@ -352,7 +352,7 @@ func envelope(m *identity.Machine) []byte {
 
 // papers puts them on the disk, the same ones on every node.
 func (b *builder) papers() {
-	m, dir := Home(b.m), Papers(b.m)
+	m, dir := b.m.Front(), Papers(b.m)
 	at := func(key string) time.Time {
 		return paperDay(m, 3+m.Seed.Int("papers/at/"+key, 50)).Add(time.Duration(m.Seed.Int("papers/minute/"+key, 8*3600)) * time.Second)
 	}

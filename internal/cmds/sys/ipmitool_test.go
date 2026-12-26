@@ -22,7 +22,7 @@ func TestIpmitool(t *testing.T) {
 		b.has(l, bmc.Own(m).UUID)
 	}
 	for _, l := range []string{"ipmitool fru", "dmidecode -s baseboard-serial-number", "cat /sys/class/dmi/id/board_serial"} { // and so is that of the board
-		b.has(l, world.BoardSerial(m.Serial))
+		b.has(l, world.BoardSerial(m))
 	}
 	b.has("ipmitool raw 6 1", " 01 81 ")
 	b.has("ipmitool channel getaccess 1 2", "User Name            : admin")

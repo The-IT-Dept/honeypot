@@ -9,7 +9,6 @@ import (
 	"crypto/rsa"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"math/big"
 	"strings"
 	"sync"
@@ -22,37 +21,44 @@ import (
 
 var (
 	mu    sync.Mutex
-	cache = map[string][]gossh.Signer{} // making the RSA key takes a second
+	cache = map[string]func() ([]gossh.Signer, error){} // making the RSA key takes a second
 )
 
 // Signers returns the RSA, ECDSA and Ed25519 keys, in OpenSSH's order.
 func Signers(m *identity.Machine) ([]gossh.Signer, error) {
+	id := m.Own().Hex("ssh/hostkeys", 64)
 	mu.Lock()
-	defer mu.Unlock()
-	id := m.Body.Hex("ssh/hostkeys", 64)
-	if k := cache[id]; k != nil {
-		return k, nil
+	k := cache[id]
+	if k == nil {
+		if len(cache) > 16 { // tests make many machines
+			clear(cache)
+		}
+		k = sync.OnceValues(func() ([]gossh.Signer, error) { return signers(m) })
+		cache[id] = k
 	}
-	r, err := RSA(m.Body, "ssh/rsa", 3072)
+	mu.Unlock() // whoever wants another machine's does not wait for this one
+	return k()
+}
+
+const rsaSize = 3072
+
+func signers(m *identity.Machine) ([]gossh.Signer, error) {
+	r, err := RSA(m.Own(), "ssh/rsa", rsaSize)
 	if err != nil {
 		return nil, err
 	}
-	e, err := ecdsaKey(m.Body)
+	e, err := ecdsaKey(m.Own())
 	if err != nil {
 		return nil, err
 	}
 	var out []gossh.Signer
-	for _, k := range []any{r, e, ed25519.NewKeyFromSeed(raw(m.Body, "ssh/ed25519"))} {
+	for _, k := range []any{r, e, ed25519.NewKeyFromSeed(raw(m.Own(), "ssh/ed25519"))} {
 		s, err := gossh.NewSignerFromKey(k)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, s)
 	}
-	if len(cache) > 16 { // tests make many machines
-		clear(cache)
-	}
-	cache[id] = out
 	return out, nil
 }
 
@@ -68,6 +74,15 @@ func PublicFiles(m *identity.Machine) (map[string]string, error) {
 		out["ssh_host_"+n+"_key.pub"] = line + " root@" + m.Hostname + "\n"
 	}
 	return out, nil
+}
+
+// Ed25519 is the public half of the machine's Ed25519 key, which takes no time to make.
+func Ed25519(m *identity.Machine) string {
+	k, err := gossh.NewPublicKey(ed25519.NewKeyFromSeed(raw(m.Own(), "ssh/ed25519")).Public())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k)))
 }
 
 func raw(s identity.Seed, label string) []byte {
@@ -91,32 +106,8 @@ func ecdsaKey(s identity.Seed) (*ecdsa.PrivateKey, error) {
 func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 	e := big.NewInt(65537)
 	one := big.NewInt(1)
-	next := func(label string) (*big.Int, error) {
-		stream := randReader{s.Rand(label)}
-		b := make([]byte, size/16)
-		for {
-			if _, err := io.ReadFull(stream, b); err != nil {
-				return nil, err
-			}
-			b[0] |= 0xc0 // so that the product has its full length
-			b[len(b)-1] |= 1
-			p := new(big.Int).SetBytes(b)
-			for range 512 { // close by, which is quicker than starting afresh
-				if prime.ForRSA(p) {
-					return p, nil
-				}
-				p.Add(p, big.NewInt(2))
-			}
-		}
-	}
-	p, err := next(label + "/p")
-	if err != nil {
-		return nil, err
-	}
-	q, err := next(label + "/q")
-	if err != nil {
-		return nil, err
-	}
+	p, _ := prime.First(candidates(s, label+"/p", size), nil)
+	q, _ := prime.First(candidates(s, label+"/q", size), nil)
 	phi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537},
 		D: new(big.Int).ModInverse(e, phi), Primes: []*big.Int{p, q}}
@@ -124,11 +115,31 @@ func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 	return k, k.Validate()
 }
 
-type randReader struct{ r interface{ Uint64() uint64 } }
-
-func (r randReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = byte(r.r.Uint64())
+// candidates are the numbers that may be a prime of such a key.
+func candidates(s identity.Seed, label string, size int) func() *big.Int {
+	r, two := s.Rand(label), big.NewInt(2)
+	b := make([]byte, size/16)
+	var p *big.Int
+	n := 0
+	return func() *big.Int {
+		if n++; n%512 != 1 { // close by, which is quicker than starting afresh
+			p = new(big.Int).Add(p, two)
+			return p
+		}
+		for i := range b {
+			b[i] = byte(r.Uint64())
+		}
+		b[0] |= 0xc0 // so that the product has its full length
+		b[len(b)-1] |= 1
+		p = new(big.Int).SetBytes(b)
+		return p
 	}
-	return len(p), nil
+}
+
+// Search finds the primes of m's RSA key, so that Signers has little left to do. It calls rest between two steps, and ends
+// when that says no.
+func Search(m *identity.Machine, rest func() bool) {
+	for _, l := range []string{"ssh/rsa/p", "ssh/rsa/q"} {
+		prime.First(candidates(m.Own(), l, rsaSize), rest)
+	}
 }

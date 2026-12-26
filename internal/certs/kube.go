@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -28,9 +29,7 @@ var pkis sync.Map
 
 // PKIOf is that of the cluster that m belongs to. Machines of one seed share it.
 func PKIOf(m *identity.Machine) *PKI {
-	if m.Beside != nil {
-		m = m.Beside
-	}
+	m = m.Front()
 	p, ok := pkis.Load(string(m.Seed) + m.FQDN())
 	if !ok {
 		p, _ = pkis.LoadOrStore(string(m.Seed)+m.FQDN(), &PKI{m: m, k: map[string]*rsa.PrivateKey{}, c: map[string][]byte{}})
@@ -167,6 +166,8 @@ func (p *PKI) cert(name string) ([]byte, error) {
 		if x.server {
 			t.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
 			t.DNSNames = []string{x.name, "localhost"}
+			slices.Sort(t.DNSNames)
+			t.IPAddresses = []net.IP{p.m.Server(head).AsSlice(), net.IPv4(127, 0, 0, 1), net.IPv6loopback}
 		}
 	}
 	if parent.SubjectKeyId, err = keyID(&signer.PublicKey); err != nil {

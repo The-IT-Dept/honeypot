@@ -45,6 +45,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/taken"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 // What is in the state directory.
@@ -59,6 +60,7 @@ const (
 	certDir      = "certs"
 	statsFile    = "stats.json.gz"
 	evidenceFile = "evidence.json.gz"
+	primesFile   = "primes.json"
 )
 
 const (
@@ -124,6 +126,27 @@ func readIdentity(dir string) (s saved, _ error) {
 		return s, fmt.Errorf("%s is damaged: put it back from a copy, or remove it and become a different machine", path)
 	}
 	return s, nil
+}
+
+// recallPrimes reads what savePrimes has written: where the keys of this seed are, which otherwise takes a small host
+// seconds to find at each start. Without it, or if it is damaged, they are looked for again.
+func recallPrimes(dir string) {
+	var at map[string]int
+	if b, err := os.ReadFile(filepath.Join(dir, primesFile)); err == nil && json.Unmarshal(b, &at) == nil { //nolint:gosec // in the operator's own directory
+		prime.Recall(at)
+	}
+}
+
+func savePrimes(dir string) error {
+	at := prime.Grown()
+	if at == nil {
+		return nil
+	}
+	b, err := json.Marshal(at)
+	if err != nil {
+		return err
+	}
+	return writeWhole(filepath.Join(dir, primesFile), append(b, '\n'))
 }
 
 // loadIdentity reads the seed and the time of the first start, or makes them. A seed in the configuration wins.
@@ -440,7 +463,11 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	names := cfg.Names()
 	names.Kept = id.kept(cfg)
 	m := identity.Named(identity.Seed(id.Seed), cfg.Model, cfg.PublicIP, id.First, names)
+	recallPrimes(cfg.StateDir)
 	keep := func() error { // choices are also made while visitors look around
+		if err := savePrimes(cfg.StateDir); err != nil {
+			return err
+		}
 		if w := names.Kept.Grown(); w != nil {
 			id.Chosen = w
 			return id.write(cfg.StateDir)
@@ -620,6 +647,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			readBack(ctx, dir(eventDir), started, journal)
 		}
 	})
+	wg.Go(func() { world.Prepare(ctx, m) })
 	wg.Go(func() {
 		d.Budget.Watch(ctx, func(s budget.Stopped) {
 			if !s.From.IsValid() {
