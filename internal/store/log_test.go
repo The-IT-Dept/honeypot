@@ -577,3 +577,35 @@ func TestManySourcesBeforeANewOne(t *testing.T) {
 		t.Errorf("%d of 1000 requests in a session", n)
 	}
 }
+
+// What a file has from before the time that is asked for costs nothing if the next was begun before then too.
+func TestScanLeavesOutFinishedFiles(t *testing.T) {
+	noon := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
+	for _, c := range []struct {
+		name  string
+		begun []int // the minutes after noon
+		bad   int
+		want  string
+	}{
+		{"in order", []int{0, 60, 120, 180}, 2, "/120.1 /180.0 /180.1"}, // one line of each that was read cannot be
+		{"after the clock was put back", []int{0, 150, 60, 180}, 4, "/150.0 /150.1 /180.0 /180.1"},
+	} {
+		dir := t.TempDir()
+		for i, m := range c.begun {
+			var b []byte
+			for k := range 2 {
+				line := Encode(event.Event{Time: noon.Add(time.Duration(m+20*k) * time.Minute), Kind: event.Command, Command: fmt.Sprintf("/%d.%d", m, k)})
+				b = append(b, bytes.Repeat(line, 30)...) // so many are looked at to see when it was begun
+			}
+			b = append(b, noon.Add(time.Duration(m)*time.Minute).Format("not JSON at 15:04\n")...)
+			if err := os.WriteFile(filepath.Join(dir, File{Day: noon.Format(day), N: i + 1}.Name()), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got []string
+		bad, err := Scan(t.Context(), dir, noon.Add(130*time.Minute), func(e event.Event) error { got = append(got, e.Command); return nil })
+		if s := strings.Join(slices.Compact(got), " "); err != nil || bad != c.bad || s != c.want {
+			t.Errorf("%s: %q, %d lines bad, %v; want %q, %d", c.name, s, bad, err, c.want, c.bad)
+		}
+	}
+}

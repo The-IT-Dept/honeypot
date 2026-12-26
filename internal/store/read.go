@@ -95,7 +95,11 @@ func scan(ctx context.Context, dir string, files []File, since time.Time, want f
 	files = slices.DeleteFunc(files, func(x File) bool { return x.Day < since.UTC().Format(day) })
 	var rows [2]*feed
 	for i := range rows {
-		rows[i] = newFeed(ctx, dir, slices.DeleteFunc(slices.Clone(files), func(x File) bool { return x.Noise != (i == 1) }), since, want)
+		row := slices.DeleteFunc(slices.Clone(files), func(x File) bool { return x.Noise != (i == 1) })
+		if !since.IsZero() {
+			row = within(ctx, dir, row, since, time.Time{})
+		}
+		rows[i] = newFeed(ctx, dir, row, since, want)
 		defer rows[i].close(stop)
 	}
 	for {
@@ -147,6 +151,27 @@ func ScanSession(ctx context.Context, dir, id string, from, to time.Time, f func
 	return nil
 }
 
+// within leaves out of a row of files those of before a time and, unless to is zero, of after one. A file goes on until the
+// next begins.
+func within(ctx context.Context, dir string, files []File, from, to time.Time) []File {
+	const about = time.Minute
+	first, end, past := 0, len(files), true
+	for i, x := range files {
+		early, late := begun(ctx, filepath.Join(dir, x.Name()), x.Gz)
+		if early.IsZero() {
+			continue
+		}
+		if past = past && late.Before(from.Add(-about)); past { // not after one of a clock that was put back
+			first = i
+		} else if !to.IsZero() && early.After(to.Add(about)) {
+			end = min(end, i)
+		} else if to.IsZero() {
+			break
+		}
+	}
+	return files[first:end]
+}
+
 // scanFor reads the lines that hold want, in the files of a time.
 func scanFor(ctx context.Context, dir string, files []File, want []byte, from, to time.Time, f func(event.Event) error) error {
 	var ahead []File // what a clock ahead of its time began goes on with what was written after it was put right
@@ -157,20 +182,8 @@ func scanFor(ctx context.Context, dir string, files []File, want []byte, from, t
 		}
 		return x.Day > now || x.Day < from.UTC().Format(day) || !to.IsZero() && x.Day > to.Add(time.Hour).UTC().Format(day)
 	})
-	if !from.IsZero() { // a file goes on until the next begins
-		const about = time.Minute
-		first, end := 0, len(files)
-		for i, x := range files {
-			early, late := begun(ctx, filepath.Join(dir, x.Name()), x.Gz)
-			switch {
-			case early.IsZero():
-			case late.Before(from.Add(-about)):
-				first = i
-			case !to.IsZero() && early.After(to.Add(about)):
-				end = min(end, i)
-			}
-		}
-		files = files[first:end]
+	if !from.IsZero() {
+		files = within(ctx, dir, files, from, to)
 	}
 	files = append(ahead, files...)
 	for _, x := range files {
