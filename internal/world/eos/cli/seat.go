@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -124,7 +125,8 @@ type port struct {
 	Again                               int       // how often it has been down since the switch started
 }
 
-// ports are the interfaces. Every server has one of its two on each switch, and takes it down when it starts again.
+// ports are the interfaces. Every other server has its cable in this switch, and takes it down when it starts again; the
+// rest are on the other one.
 func (s Seat) ports() []port {
 	m := s.D.Machine
 	const copper = 48
@@ -142,12 +144,15 @@ func (s Seat) ports() []port {
 		}
 	}
 	at := 1 + m.Seed.Int("eos/first", 4)
-	for _, h := range world.Hosts(m) {
+	for i, h := range world.Hosts(m) {
+		if i%2 != s.Index%2 {
+			continue
+		}
 		if n := world.Neighbour(m, h.IP); at <= copper && n != nil {
 			p := &l[at-1]
 			p.Desc, p.Peer, p.PeerPort, p.PeerMAC, p.Up = h.Name, h.Name, world.Uplink(n), h.MAC, true
 			if n.Boot.After(s.up()) {
-				p.Since, p.Again = n.Boot.Add(time.Duration(3+n.Own().Int("eos/link", 5))*time.Second), 1
+				p.Since, p.Again = linked(n), 1
 			}
 		}
 		at++
@@ -176,6 +181,11 @@ func (s Seat) ports() []port {
 		}
 	}
 	return l
+}
+
+// linked is when a machine last brought its interface up.
+func linked(n *identity.Machine) time.Time {
+	return n.Boot.Add(time.Duration(3+n.Own().Int("eos/link", 5)) * time.Second)
 }
 
 // full is the name of an interface that may be cut short: "Et9", "ethernet 9".

@@ -39,6 +39,7 @@ func promStart(m *identity.Machine) time.Time {
 type promSelf struct {
 	m         *identity.Machine
 	now       time.Time
+	targets   int // how many it reads
 	up        float64
 	series    float64 // in the head
 	scrapes   float64 // of each target
@@ -56,7 +57,7 @@ type promSelf struct {
 func (x *promSelf) lowest() float64 {
 	begun := float64(promStart(x.m).UnixMilli()) / 1000
 	first := x.turn(0)
-	for j := range promJobs {
+	for j := range x.targets {
 		first = min(first, x.turn(j))
 	}
 	const block = 9 * promBlock
@@ -65,7 +66,7 @@ func (x *promSelf) lowest() float64 {
 
 func promAt(m *identity.Machine, now time.Time, series int) *promSelf {
 	start := promStart(m)
-	x := &promSelf{m: m, now: now, up: max(0, now.Sub(start).Seconds()), series: float64(series)}
+	x := &promSelf{m: m, now: now, targets: promTargetsOf(m), up: max(0, now.Sub(start).Seconds()), series: float64(series)}
 	x.scrapes = math.Floor(x.up / promEvery)
 	first, last := math.Floor(float64(start.Unix())/promBlock), math.Floor(float64(now.Unix())/promBlock)
 	x.headFrom = x.lowest()
@@ -76,7 +77,7 @@ func promAt(m *identity.Machine, now time.Time, series int) *promSelf {
 	x.sizes = 5 + 7*m.Seed.Rand("prometheus/size").Float64()
 	x.heap = x.sizes * 13e6 * m.Story.Gauge("prometheus/heap", 0.72, 1.28, now)
 	x.allocated = math.Floor(math.Pow(1.9, 1+x.sizes/6) * 1e6 * (x.up + 40*m.Story.Grown("prometheus/alloc", x.up)/41))
-	for j := range promJobs {
+	for j := range x.targets {
 		at := x.turn(j)
 		x.last = max(x.last, math.Floor((float64(now.UnixMilli())/1000-at)/promEvery)*promEvery+at)
 	}
@@ -85,6 +86,13 @@ func promAt(m *identity.Machine, now time.Time, series int) *promSelf {
 
 // turn is when in every fifteen seconds a target is read.
 func (x *promSelf) turn(job int) float64 { return promEvery * (0.02 + 0.9*promPhase(x.m, job)) }
+
+func promTargetsOf(m *identity.Machine) (n int) {
+	for _, j := range world.Scraped(m) {
+		n += len(j.Targets)
+	}
+	return n
+}
 
 func promPhase(m *identity.Machine, job int) float64 {
 	return m.Seed.Rand("prometheus/target/" + strconv.Itoa(job)).Float64()
@@ -283,13 +291,15 @@ func (x *promSelf) value(name, labels string, was float64) float64 {
 		q, _ := strconv.ParseFloat(label(labels, "quantile"), 64)
 		return promEvery + (q-0.5)*(0.002+0.009*x.m.Seed.Rand("prometheus/late").Float64())*x.m.Story.Gauge("prometheus/late", 0.6, 1.4, x.now) + x.m.Story.Gauge("prometheus/even/"+label(labels, "quantile"), -3e-5, 3e-5, x.now)
 	case "prometheus_target_interval_length_seconds_count":
-		return 4 * x.scrapes
+		return float64(x.targets) * x.scrapes
 	case "prometheus_target_interval_length_seconds_sum":
-		return 4*x.scrapes*promEvery + x.total("drift", x.scrapes, 0.0004)
+		return float64(x.targets)*x.scrapes*promEvery + x.total("drift", x.scrapes, 0.0004)
 	case "prometheus_target_metadata_cache_bytes":
-		return math.Round(20083 * promShare[x.job(labels)] * (0.9 + 0.2*x.m.Seed.Rand("prometheus/meta/"+labels).Float64()))
+		return math.Round(20083 * x.read(labels) * promShare[x.job(labels)] * (0.9 + 0.2*x.m.Seed.Rand("prometheus/meta/"+labels).Float64()))
 	case "prometheus_target_metadata_cache_entries":
-		return math.Round(226 * promShare[x.job(labels)] * (0.9 + 0.2*x.m.Seed.Rand("prometheus/meta/"+labels).Float64()))
+		return math.Round(226 * x.read(labels) * promShare[x.job(labels)] * (0.9 + 0.2*x.m.Seed.Rand("prometheus/meta/"+labels).Float64()))
+	case "prometheus_target_scrape_pool_targets":
+		return x.read(labels)
 	case "prometheus_target_sync_length_seconds":
 		return math.NaN() // the targets were read once, long ago
 	case "prometheus_target_sync_length_seconds_sum":
@@ -342,11 +352,11 @@ func (x *promSelf) value(name, labels string, was float64) float64 {
 		}
 		return x.samples()
 	case "prometheus_tsdb_isolation_high_watermark", "prometheus_tsdb_isolation_low_watermark":
-		return 4*x.scrapes + x.blocks
+		return float64(x.targets)*x.scrapes + x.blocks
 	case "prometheus_tsdb_wal_segment_current":
 		return x.blocks + math.Floor(x.up/80000)
 	case "prometheus_tsdb_wal_page_flushes_total", "prometheus_tsdb_wal_record_part_writes_total":
-		return math.Floor(4*x.scrapes*x.how("flushes", 1.01, 1.06)) + math.Floor(x.logged(x.samples())/32768)
+		return math.Floor(float64(x.targets)*x.scrapes*x.how("flushes", 1.01, 1.06)) + math.Floor(x.logged(x.samples())/32768)
 	case "prometheus_tsdb_wal_completed_pages_total":
 		return math.Floor(x.logged(x.samples()) / 32768)
 	case "prometheus_tsdb_wal_record_parts_bytes_written_total":
@@ -375,6 +385,11 @@ var promShare = [4]float64{0.21, 1.3, 1, 0.34}
 func (x *promSelf) job(labels string) int {
 	i := slices.IndexFunc(promJobs[:], func(s string) bool { return s == label(labels, "scrape_job") })
 	return max(i, 0)
+}
+
+// read is how many targets the job of a line has.
+func (x *promSelf) read(labels string) float64 {
+	return float64(len(world.Scraped(x.m)[x.job(labels)].Targets))
 }
 
 // promJobs are the jobs in the recording, in the order of world.Scraped.
@@ -421,7 +436,7 @@ func (x *promSelf) page(s *web.Scrape, only func(string) bool) string {
 	names := []string{"BUILD", `branch="HEAD",goarch="amd64",goos="linux",goversion="` + made[2] + `",revision="` + x.m.Story.Release("prometheus").Commit + `",tags="netgo,builtinassets",version="` + promVersion(x.m) + `"`, "GO", `version="` + made[2] + `"`}
 	for i, j := range promJobs {
 		if j != "prometheus" {
-			names = append(names, `="`+j+`"`, `="`+jobs[i][0]+`"`)
+			names = append(names, `="`+j+`"`, `="`+jobs[i].Name+`"`)
 		}
 	}
 	return s.Page(x.m.Story, web.Reading{Only: only, Value: x.value, Histogram: x.shape, Number: web.Number, Labels: strings.NewReplacer(names...)})
@@ -434,7 +449,7 @@ func promTemplate(m *identity.Machine) *web.Scrape {
 	name := func(l string) string {
 		for i, j := range promJobs {
 			if strings.Contains(l, `="`+j+`"`) {
-				return jobs[i][0]
+				return jobs[i].Name
 			}
 		}
 		if strings.Contains(l, `dialer_name="default"`) {

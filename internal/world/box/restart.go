@@ -22,12 +22,16 @@ func Restart(d svc.Deps, src netip.Addr, now, boot time.Time, lost ...string) {
 	d = Outside(d)
 	files := d.Homes.For(shell.HomeKey(src))
 	m := d.Seen(src).Machine
+	down := now
+	if was, up := files.Restarted(); now.After(was) && now.Before(up.Add(ServesAfter)) { // it is turned on again
+		down = was
+	}
 	if world.Clustered(m) {
 		ChangeCluster(Home(d).Homes.For(shell.HomeKey(src)), func(c *Cluster) {
 			if c.Boots == nil {
 				c.Boots = map[string][2]int64{}
 			}
-			c.Boots[m.Hostname] = [2]int64{now.Unix(), boot.Unix()}
+			c.Boots[m.Hostname] = [2]int64{down.Unix(), boot.Unix()}
 		})
 	}
 	for _, c := range OpenDocker(files).Containers(m) {
@@ -55,7 +59,8 @@ func Restart(d svc.Deps, src netip.Addr, now, boot time.Time, lost ...string) {
 			}
 		}
 	})
-	shell.Restart(d, src, boot, lost...)
+	unshare(d, src, files)
+	shell.Restart(d, src, down, boot, lost...)
 }
 
 // arrive puts the containers in a new process table as the record has them.

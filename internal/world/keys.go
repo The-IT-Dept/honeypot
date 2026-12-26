@@ -27,8 +27,11 @@ const (
 // would do. But those whose private half every visitor can read let everybody in who took it, where their public half is.
 func WatchKeys(m *identity.Machine, h *vfs.Homes, a *access.Policy) {
 	base := h.For("base").As(0, 0)
-	_, jenkins := SSHKey(m, "jenkins", "")
-	lie, lies := []string{jenkins}, []string(nil)
+	var lie, lies []string
+	for _, label := range []string{"jenkins", "user/" + Staff(m)[0], "user/" + Staff(m)[2]} { // in the store of Jenkins, on the bastion, in GitLab
+		_, public := SSHKey(m, label, "")
+		lie = append(lie, public)
+	}
 	for _, dir := range append(below(base, "/home", "/.ssh"), "/root/.ssh", "/etc/ssh") {
 		for _, f := range below(base, dir, "") {
 			if strings.HasSuffix(f, ".pub") {

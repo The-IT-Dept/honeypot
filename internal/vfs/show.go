@@ -2,6 +2,8 @@ package vfs
 
 import (
 	"path"
+	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -33,6 +35,7 @@ func (f *FS) Show(at string, from *FS, dir string, most int, readOnly bool) erro
 		}
 	}
 	defer f.lock()()
+	f.o.quiet = true
 	for _, x := range l {
 		p := path.Join(at, x.p)
 		if f.o.get(p) != nil {
@@ -51,7 +54,44 @@ func (f *FS) Show(at string, from *FS, dir string, most int, readOnly bool) erro
 	return nil
 }
 
-// Unshow takes away what Show has put into the directory at, and hands over what the visitor wrote there since.
+// Cover hides what the machine came with in a directory, as a mount there does until Forget. Of a directory with more
+// than most files it hides nothing.
+func (f *FS) Cover(dir string, most int) {
+	l := slices.Clone(f.o.OriginalNames(dir))
+	for i := 0; i < len(l); i++ {
+		if len(l) > most {
+			return
+		}
+		for _, k := range f.o.OriginalNames(path.Join(dir, l[i])) {
+			l = append(l, path.Join(l[i], k))
+		}
+	}
+	quiet := *f
+	quiet.Quiet = true
+	for _, k := range f.o.OriginalNames(dir) {
+		quiet.Hide(path.Join(dir, k))
+	}
+}
+
+// Forget has a directory be as it came with the machine, whatever was done in it.
+func (o *Overlay) Forget(dir string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.quiet = true
+	defer func() { o.quiet = false }()
+	var l []string
+	for p := range o.files {
+		if strings.HasPrefix(p, dir+"/") {
+			l = append(l, p)
+		}
+	}
+	slices.Sort(l)
+	for _, p := range slices.Backward(l) {
+		o.reset(p)
+	}
+}
+
+// Unshow takes away what a directory shows of another machine, and hands over what the visitor wrote there since.
 func (f *FS) Unshow(at string) (wrote []Info) {
 	for _, i := range f.Overlay().Own() {
 		if len(i.Path) > len(at) && i.Path[:len(at)+1] == at+"/" {
@@ -59,10 +99,10 @@ func (f *FS) Unshow(at string) (wrote []Info) {
 		}
 	}
 	l, _ := f.ReadDir(at)
+	quiet := *f
+	quiet.Quiet = true
 	for _, i := range l {
-		if f.o.Original(i.Path) == nil {
-			f.Hide(i.Path)
-		}
+		quiet.Hide(i.Path)
 	}
 	return wrote
 }

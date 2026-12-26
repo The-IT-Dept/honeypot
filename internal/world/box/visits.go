@@ -114,6 +114,9 @@ func Arrive(m *identity.Machine, o *vfs.Overlay, v Visit) Visit {
 		v.PID = telemetry.PIDAt(m, v.In)
 	}
 	defer func() { authlog(m, o, v.In, false) }()
+	if !v.Failed && v.UID > 0 {
+		runtimeDir(o, v.UID, world.Mounts(m))
+	}
 	changeVisits(o, func(l []Visit) []Visit {
 		if fresh {
 			for _, x := range l { // each connection has a process of its own, however fast they come
@@ -231,7 +234,7 @@ func Settle(o *vfs.Overlay, procs *shell.Procs) {
 			if all == nil {
 				all = procs.List()
 			}
-			sshd := "sshd: " + v.User + "@" + pick(v.TTY == "", "notty", v.TTY)
+			sshd := "sshd: " + v.User + pick(v.UID == 0, "@"+pick(v.TTY == "", "notty", v.TTY), " [priv]")
 			for _, x := range all {
 				if x.Args == sshd && !taken[x.PID] && !x.Start.Before(v.In.Add(-time.Second)) {
 					l[i].PID, l[i].Seen, taken[x.PID] = x.PID, true, true
@@ -312,8 +315,8 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 			add(v.In, 61, unit, prog, v.PID, "Disconnecting %s: Too many authentication failures [preauth]", who)
 			return l
 		}
-		if v.UID < 0 && v.Method == "publickey" { // or a password has said so already
-			add(v.In, -600_000, unit, prog, v.PID, "Invalid user %s from %s", v.User, from)
+		if v.UID < 0 && (v.Method == "publickey" || v.Method == "") { // or a password has said so already
+			add(v.In, pick(v.Method == "", -40_000, -600_000), unit, prog, v.PID, "Invalid user %s from %s", v.User, from)
 		}
 		add(v.In, 0, unit, prog, v.PID, "Connection closed by %s [preauth]", who)
 		return l
@@ -337,8 +340,8 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 	if prog == "sshd" {
 		add(v.In, 0, unit, prog, v.PID, "Accepted %s for %s from %s ssh2%s", pick(v.Method == "keyboard-interactive", "keyboard-interactive/pam", v.Method), v.User, from, pick(v.Key == "", "", ": "+v.Key))
 	}
-	add(v.In, 1903, unit, prog, v.PID, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=0)", pam, v.User, v.UID, pick(prog == "login", "LOGIN", v.User))
-	add(v.In, 9127, "systemd-logind", "systemd-logind", logind, "New session %d of user %s.", v.ID, v.User)
+	add(v.In, 211, unit, prog, v.PID, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=0)", pam, v.User, v.UID, pick(prog == "login", "LOGIN", v.User))
+	add(v.In, 934, "systemd-logind", "systemd-logind", logind, "New session %d of user %s.", v.ID, v.User)
 	if prog == "login" {
 		add(v.In, 21044, unit, prog, v.PID, "%s on '%s'%s", pick(v.User == "root", "ROOT LOGIN ", "LOGIN"), v.TTY, pick(v.From == "", "", " from '"+v.From+"'"))
 	}
@@ -484,6 +487,9 @@ func init() {
 	shell.OnRun = func(s *shell.Sys, line string) { // by whatever service they came
 		if (strings.Contains(line, "log") || strings.Contains(line, "/var")) && Of(s.Deps) == nil {
 			authlog(s.Deps.Machine, s.FS.Overlay(), time.Now(), true)
+		}
+		if s.Sess != nil && Of(s.Deps) == nil {
+			Shared(s.Deps, s.Sess.Src.Addr(), false)
 		}
 	}
 	world.OnMerge = append(world.OnMerge, func(m *identity.Machine, to, from *vfs.Overlay) {

@@ -112,16 +112,19 @@ func TestBuildOnce(t *testing.T) {
 func TestThePortsAreTheMachines(t *testing.T) {
 	c := seat(t)
 	m := c.D.Machine
-	l := c.says(t, "show lldp neighbors")
+	other := *c
+	other.Switch = eos.All(m)[1-c.Index]
+	l := c.says(t, "show lldp neighbors") + other.says(t, "show lldp neighbors")
 	for _, h := range world.Peers(m)[:10] {
 		n := world.Neighbour(m, h.IP)
-		row := ""
+		row, rows := "", 0
 		for x := range strings.Lines(l) {
 			if strings.Contains(x, " "+h.Name+".") {
 				row = x
+				rows++
 			}
 		}
-		if !strings.Contains(row, " "+world.Uplink(n)+" ") {
+		if rows != 1 || !strings.Contains(row, " "+world.Uplink(n)+" ") {
 			t.Errorf("%s has its cable in %s, and the switch says %q", h.Name, world.Uplink(n), row)
 		}
 		for _, x := range c.arps() {

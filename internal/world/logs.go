@@ -102,7 +102,11 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	add(14, "bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.")
 	add(0.1, "docker0: port 1(%s) entered blocking state", n[3+1].Name)
 	job := telemetry.JobOf(m).Start.Sub(m.Boot).Seconds()
-	for i, off := range []float64{-41 * 60, 0} {
+	starts := []float64{-41 * 60, 0}
+	if job < 0 { // the machine has been started since, and Docker has started its container again
+		job, starts = dockerSince, starts[1:]
+	}
+	for i, off := range starts {
 		v := n[4+1-i].Name
 		for k, s := range []string{"entered blocking state", "entered disabled state", "entered forwarding state"} {
 			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Own().Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
@@ -111,6 +115,9 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	}
 	return out
 }
+
+// dockerSince is how many seconds after the kernel Docker has its containers running again.
+const dockerSince = 22.0
 
 // LogLine is a line of the journal.
 type LogLine struct {
@@ -150,7 +157,7 @@ func SessionAt(m *identity.Machine, t time.Time) int {
 
 // Auth reports whether rsyslog keeps the line in auth.log rather than in syslog.
 func Auth(l LogLine) bool {
-	return l.Unit == "ssh" || l.Unit == "systemd-logind" || l.Prog == "login" || strings.HasPrefix(l.Text, "pam_unix")
+	return l.Unit == "ssh" || l.Unit == "systemd-logind" || slices.Contains([]string{"login", "sudo", "su", "useradd", "userdel"}, l.Prog) || strings.HasPrefix(l.Text, "pam_unix")
 }
 
 // routines are what routine has made of the last hours that were asked for: every login reads the journal of its day.
@@ -195,7 +202,7 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 		}
 		switch t.Minute() {
 		case 15:
-			add(at, "cron", "CRON", p+4, "(root) CMD (cd / && run-parts --report /etc/cron.hourly)")
+			add(at.Add(2*time.Millisecond), "cron", "CRON", p+pick(m.Serves(), 1, 4), "(root) CMD (cd / && run-parts --report /etc/cron.hourly)")
 		case 10, 40:
 			s := t.Add(jit(t, "sa", 20))
 			add(s, "init", "systemd", 1, "Starting sysstat-collect.service - system activity accounting tool...")
@@ -220,7 +227,10 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 		}
 		if t.Minute() == 0 && t.Hour()%6 == 0 {
 			add(t.Add(time.Second+jit(t, "rotate", 6)), "init", "systemd", 1, "logrotate.service: Deactivated successfully.")
-			add(t.Add(jit(t, "ntp", 1800)), "systemd-timesyncd", "systemd-timesyncd", pids["systemd-timesyncd"], "Contacted time server %s:123 (ntp.%s).", Peers(m)[7].IP, m.Domain)
+			if m.Role == "head" {
+				continue // the others ask it
+			}
+			add(t.Add(jit(t, "ntp", 1800)), "systemd-timesyncd", "systemd-timesyncd", pids["systemd-timesyncd"], "Contacted time server %s:123 (ntp.%s).", Peers(m)[Head].IP, m.Domain)
 		}
 	}
 	routines.Lock()
@@ -255,7 +265,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 	}
 	var out []LogLine
 	add := func(t time.Time, unit, prog string, pid int, f string, a ...any) {
-		if m.Again() && t.After(m.Boot.Add(-RestartTook)) && t.Before(m.Boot.Add(12*time.Second)) {
+		if m.Again() && t.After(m.Down) && t.Before(m.Boot.Add(12*time.Second)) {
 			return // it was not there
 		}
 		if !t.Before(since) && !t.After(now) {
@@ -264,7 +274,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 	}
 	for t := since.Truncate(time.Hour); !t.After(now); t = t.Add(time.Hour) {
 		for _, l := range routine(m, t, pids) {
-			away := m.Again() && l.At.After(m.Boot.Add(-RestartTook)) && l.At.Before(m.Boot.Add(12*time.Second))
+			away := m.Again() && l.At.After(m.Down) && l.At.Before(m.Boot.Add(12*time.Second))
 			if !away && !l.At.Before(since) && !l.At.After(now) {
 				out = append(out, l)
 			}

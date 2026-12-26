@@ -76,6 +76,7 @@ func ipmiFar(ctx context.Context, p *shell.Proc, o *opts) (c bmc.Controller, ok 
 		return c, false
 	}
 	c = bmc.See(p.Deps, sourceOf(p), u)
+	bmc.Unlock(p.Deps.Machine.Front(), c.D.Access)
 	want, known := c.Secret(user)
 	_, ok = c.Login(user, pass)
 	ok = ok || known && want == pass

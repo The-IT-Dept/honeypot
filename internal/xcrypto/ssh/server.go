@@ -49,7 +49,7 @@ type ServerConfig struct {
 	Fault func(c *Conn, why, method string)
 
 	// Banner, if set, is what the client is told before its first attempt is answered.
-	Banner func() string
+	Banner func(user string) string
 	// ClientInit, if set, is told what the client offered in its first key exchange.
 	ClientInit func(ClientInit)
 	// Go starts a goroutine. It must recover from a panic in f.
@@ -337,7 +337,7 @@ func (c *Conn) authenticate() error {
 		if n == 0 {
 			c.user, c.service = req.User, req.Service
 			if c.config.Banner != nil {
-				if s := c.config.Banner(); s != "" {
+				if s := c.config.Banner(c.user); s != "" {
 					if err := c.transport.writePacket(gossh.Marshal(&userAuthBannerMsg{Message: s})); err != nil {
 						return err
 					}

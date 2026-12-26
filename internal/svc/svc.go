@@ -264,6 +264,9 @@ func (c *Conn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Sent is how many bytes have been written.
+func (c *Conn) Sent() int64 { return c.out.Load() }
+
 // SetIdle changes how long the connection may be silent, for ever if d is 0. A shell waits longer than a login prompt. It is safe to call
 // while another goroutine reads, whose wait changes too, and it holds for the streams under and over this one.
 func (c *Conn) SetIdle(d time.Duration) {

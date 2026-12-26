@@ -124,6 +124,20 @@ func table(fs *vfs.FS, p string, n int) [][]string {
 	return out
 }
 
+// Files are those of o as u sees them, with what his other groups let him.
+func Files(o *vfs.Overlay, u User) *vfs.FS {
+	f := o.As(u.UID, u.GID)
+	if u.UID == 0 {
+		return f
+	}
+	for _, g := range table(o.As(0, 0), "/etc/group", 3) {
+		if n, err := strconv.Atoi(g[2]); err == nil && slices.Contains(u.Groups, g[0]) {
+			f.Groups = append(f.Groups, n)
+		}
+	}
+	return f
+}
+
 func lookupUser(root *vfs.FS, name string) (User, bool) {
 	for _, f := range table(root, "/etc/passwd", 7) {
 		if f[0] != name {

@@ -85,10 +85,14 @@ func (v View) events(ns string) (l []Obj) {
 					n = d.Replicas()
 				}
 			}
+			if n == 0 { // one that was there before has only had a pod replaced, which is its replica set's business
+				continue
+			}
 			dep := Obj{"deployments", o.NS, up, web.O{"kind", "Deployment", "apiVersion", "apps/v1", "metadata", web.O{"uid", seed.UUID("kube/uid/" + by)}}}
 			say(dep, "", normal, "ScalingReplicaSet", fmt.Sprintf("Scaled up replica set %s from 0 to %d", set, n), "deployment-controller", 1, at, at)
 		}
 	}
+	v.outages(ns, say)
 	slices.SortStableFunc(l, func(a, b Obj) int { return strings.Compare(a.NS+"/"+a.Name, b.NS+"/"+b.Name) })
 	return l
 }
@@ -115,7 +119,7 @@ func (v View) endpoints(ns string) (l []Obj) {
 		want, _ := web.At(s.Obj, "spec", "selector").(web.O)
 		for _, p := range by[s.NS] {
 			labels := web.At(p.Obj, "metadata", "labels")
-			fits := len(want) > 0 && web.Bool(p.Obj, "status", "containerStatuses", "0", "ready")
+			fits := len(want) > 0 && ready(p.Obj)
 			for i := 0; i+1 < len(want) && fits; i += 2 {
 				k, _ := want[i].(string)
 				fits = web.At(labels, k) == want[i+1]

@@ -49,6 +49,7 @@ type target struct {
 	known            string // UserKnownHostsFile
 	batch, noPass    bool
 	noKey            bool
+	strict           bool // ExitOnForwardFailure
 	quiet            bool // it says nothing of its own but errors, and does not show the banner
 	changed          bool // the host has another key than it had
 	limit            time.Duration
@@ -99,6 +100,8 @@ func (t *target) configured(p *shell.Proc, given []string, file string) {
 			}
 		case "loglevel":
 			t.quiet = t.quiet || slices.Contains([]string{"QUIET", "FATAL", "ERROR"}, strings.ToUpper(v))
+		case "exitonforwardfailure":
+			t.strict = strings.EqualFold(v, "yes")
 		case "batchmode":
 			t.batch = strings.EqualFold(v, "yes")
 		case "passwordauthentication":
@@ -194,8 +197,7 @@ func (t *target) signers(p *shell.Proc) (l []gossh.Signer) {
 			}
 			continue
 		}
-		if i.Mode.Perm()&0o077 != 0 && i.UID == p.User.UID {
-			warn(p, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@         WARNING: UNPROTECTED PRIVATE KEY FILE!          @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nPermissions %04o for '%s' are too open.\nIt is required that your private key files are NOT accessible by others.\nThis private key will be ignored.\nLoad key \"%[2]s\": bad permissions", i.Mode.Perm(), at)
+		if !private(p, i, at) {
 			continue
 		}
 		b, err := p.FS.ReadFile(at)
@@ -213,6 +215,15 @@ func (t *target) signers(p *shell.Proc) (l []gossh.Signer) {
 		l = append(l, k)
 	}
 	return l[:min(len(l), 5)]
+}
+
+// private reports whether nobody else may read a key, and says so if they may: then ssh does not use it.
+func private(p *shell.Proc, i vfs.Info, at string) bool {
+	if i.Mode.Perm()&0o077 == 0 || i.UID != p.User.UID {
+		return true
+	}
+	warn(p, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@         WARNING: UNPROTECTED PRIVATE KEY FILE!          @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nPermissions %04o for '%s' are too open.\nIt is required that your private key files are NOT accessible by others.\nThis private key will be ignored.\nLoad key \"%[2]s\": bad permissions", i.Mode.Perm(), at)
+	return false
 }
 
 var errUnknownHost = errors.New("host key verification failed")
@@ -493,7 +504,9 @@ func (t *target) session(ctx context.Context, p *shell.Proc, c *gossh.Client, co
 	if tty {
 		cols, rows := p.Size()
 		_ = s.RequestPty("xterm-256color", max(rows, 1), max(cols, 1), gossh.TerminalModes{})
-		s.Stdout, s.Stderr = &cooked{w: p.Stdout}, &cooked{w: p.Stdout}
+		if s.Stderr = p.Stdout; p.IsTTY(1) {
+			s.Stdout, s.Stderr = &cooked{w: p.Stdout}, &cooked{w: p.Stdout}
+		}
 		defer p.Terminal(true, false)()
 		if f, err := p.Open(ctx, "/dev/tty"); err == nil {
 			in = f
@@ -579,16 +592,22 @@ func newCopier(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, q
 	return &copier{ctx: ctx, p: p, c: x, far: t.disk(ctx, p), left: maxCopy, quiet: quiet, said: func(string) {}}, err
 }
 
-// disk is that of the machine that t is.
-func (t *target) disk(ctx context.Context, p *shell.Proc) *vfs.FS {
+// machine is the one that t is, as root there; nil if it is not one of ours.
+func (t *target) machine(ctx context.Context, p *shell.Proc) *shell.Proc {
 	a, ok := lookup(p, t.host)
-	q := p
-	if ok && locate(p, a) == neighbour {
-		q = onPeer(ctx, p, a)
-	} else if ok && locate(p, a) != here || box.Of(p.Deps) != nil {
+	switch {
+	case ok && locate(p, a) == neighbour:
+		return onPeer(ctx, p, a)
+	case !ok || locate(p, a) != here || box.Of(p.Deps) != nil:
 		return nil
 	}
-	if !ok || q == nil {
+	return p
+}
+
+// disk is that of the same machine, as whoever logged in there may use it.
+func (t *target) disk(ctx context.Context, p *shell.Proc) *vfs.FS {
+	q := t.machine(ctx, p)
+	if q == nil {
 		return nil
 	}
 	u, ok := q.LookupUser(t.user)
@@ -887,18 +906,62 @@ func (t *byKey) Read(b []byte) (int, error) {
 	return t.p.Stdin.Read(b[:1])
 }
 
-// copyID is ssh-copy-id: the public key goes to the end of authorized_keys at the other end.
-func copyID(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, file string) int {
+// copyID is ssh-copy-id: a public key that does not open the other end yet goes to the end of authorized_keys there. It
+// tries that with everything else that ssh was told to use, so a key given with -o IdentityFile that opens it has the new
+// one skipped, unless -f says not to look.
+func copyID(ctx context.Context, p *shell.Proc, t *target, o *opts, file string) int {
+	const me = "/usr/bin/ssh-copy-id: "
 	b, err := p.FS.ReadFile(file)
+	if err != nil {
+		warn(p, "\n"+me+"ERROR: failed to open ID file '%s': No such file\n", file)
+		return 1
+	}
+	put(p, me+"INFO: Source of key(s) to be installed: \""+file+"\"\n")
+	if !o.has("f") {
+		put(p, me+"INFO: attempting to log in with the new key(s), to filter out any that are already installed\n")
+		with := *t
+		with.noPass = true
+		if mine := strings.TrimSuffix(file, ".pub"); exists(p, mine) {
+			with.keys = append([]string{mine}, t.keys...)
+		}
+		var said bytes.Buffer
+		q := *p
+		q.Stderr = &said
+		c, err := with.dial(ctx, &q, o.all("o"), o.get("F", ""), 0)
+		switch {
+		case err == nil:
+			_ = c.Close()
+			put(p, "\n"+me+"WARNING: All keys were skipped because they already exist on the remote system.\n\t\t(if you think this is a mistake, you may want to use -f option)\n\n")
+			return 0
+		case !strings.Contains(said.String(), "Permission denied"):
+			warn(p, "\n"+me+"ERROR: %s\n", strings.ReplaceAll(strings.TrimSpace(said.String()), "\n", "\nERROR: "))
+			return 1
+		}
+		put(p, me+"INFO: 1 key(s) remain to be installed -- if you are prompted now it is to install the new keys\n")
+	}
+	c, err := t.dial(ctx, p, o.all("o"), o.get("F", ""), 0)
 	if err != nil {
 		return 1
 	}
-	put(p, "/usr/bin/ssh-copy-id: INFO: Source of key(s) to be installed: \""+file+"\"\n/usr/bin/ssh-copy-id: INFO: attempting to log in with the new key(s), to filter out any that are already installed\n/usr/bin/ssh-copy-id: INFO: 1 key(s) remain to be installed -- if you are prompted now it is to install the new keys\n")
-	if st := t.session(ctx, p, c, "exec sh -c 'cd ; umask 077 ; mkdir -p .ssh && cat >> .ssh/authorized_keys || exit 1'", false, bytes.NewReader(b[:min(len(b), 16<<10)])); st != 0 {
+	defer func() { _ = c.Close() }()
+	line := append(bytes.TrimSpace(b[:min(len(b), 16<<10)]), '\n')
+	if st := t.session(ctx, p, c, "exec sh -c 'cd ; umask 077 ; mkdir -p .ssh && cat >> .ssh/authorized_keys || exit 1'", false, bytes.NewReader(line)); st != 0 {
 		return st
 	}
 	say(p, "\nNumber of key(s) added: 1\n\nNow try logging into the machine, with:   \"ssh '%s@%s'\"\nand check to make sure that only the key(s) you wanted were added.\n\n", t.user, t.host)
 	return 0
+}
+
+// newestKey is the public key that ssh-copy-id takes when it is told none.
+func newestKey(p *shell.Proc) (file string) {
+	var at time.Time
+	l, _ := p.FS.ReadDir(p.User.Home + "/.ssh")
+	for _, i := range l {
+		if strings.HasPrefix(i.Name, "id") && strings.HasSuffix(i.Name, ".pub") && i.MTime.After(at) {
+			file, at = p.User.Home+"/.ssh/"+i.Name, i.MTime
+		}
+	}
+	return file
 }
 
 // near reports whether a host is this machine or another of the site, whose servers answer.

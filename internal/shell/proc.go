@@ -162,7 +162,7 @@ func (p *Proc) LookupUser(name string) (User, bool) { return lookupUser(p.overla
 // As returns a copy of p that runs as another user, with that user's file permissions and HOME, USER, LOGNAME and
 // SHELL. The directory stays.
 func (p *Proc) As(u User) *Proc {
-	fs := p.overlay().As(u.UID, u.GID)
+	fs := Files(p.overlay(), u)
 	fs.Now = p.Now
 	c := p.With("HOME="+u.Home, "USER="+u.Name, "LOGNAME="+u.Name, "SHELL="+or(u.Shell, "/bin/bash"))
 	c.Sys = &Sys{Deps: p.Deps, Sess: p.Sess, User: u, FS: fs, Start: p.Start, TTY: p.TTY, Now: p.Now, Procs: p.Procs,

@@ -59,7 +59,7 @@ func New(o Options) *Shell {
 	u := Account(o.Deps, src, o.User)
 	over := o.Deps.Homes.For(HomeKey(src))
 	o.Deps = o.Deps.Seen(src)
-	sys := &Sys{Deps: o.Deps, Sess: o.Sess, User: u, FS: over.As(u.UID, u.GID), Start: utc(), Now: utc,
+	sys := &Sys{Deps: o.Deps, Sess: o.Sess, User: u, FS: Files(over, u), Start: utc(), Now: utc,
 		cols: o.Cols, rows: o.Rows, bare: o.Bare != nil}
 	sys.FS.Now = utc
 	if o.TTY {
@@ -162,11 +162,23 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	r.b = b
 	s.ends()
 	now := s.sys.Now()
-	var daemon *process
+	var daemon, above *process
 	hang := func() {}
 	if !s.o.Window && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
-		daemon, hang = ps.live(life, s.sys, Process{PID: s.o.PID, PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
+		x := Process{PID: s.o.PID, PPID: ps.listener(), User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}
+		of, over := life, hang
+		if s.sys.User.UID != 0 { // the one that root keeps, which the logs name, has let another go on as the user
+			first := x
+			first.User, first.Stat, first.VSZ, first.RSS, first.Args = "root", "Ss", 14964, 10240, "sshd: "+u+" [priv]"
+			above, over = ps.live(life, s.sys, first, r.b, nil, nil)
+			above.uid = 0
+			of, x.PID, x.PPID = above.ctx, 0, above.pid
+		}
+		daemon, hang = ps.live(of, s.sys, x, r.b, nil, nil)
 		r.ppid = daemon.pid
+		if end := hang; above != nil {
+			hang = func() { end(); over() }
+		}
 	}
 	pid := 0
 	if s.o.Init {
@@ -174,10 +186,12 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	}
 	p, done := ps.live(ctx, s.sys, Process{PID: pid, PPID: r.ppid, User: u, TTY: who, Stat: "Ss", Start: now, VSZ: 11148, RSS: 5376, Args: args}, r.b, daemon, &group{})
 	p.outer = life
-	if daemon != nil {
-		daemon.mu.Lock()
-		daemon.login = p
-		daemon.mu.Unlock()
+	for _, x := range []*process{above, daemon} {
+		if x != nil {
+			x.mu.Lock()
+			x.login = p
+			x.mu.Unlock()
+		}
 	}
 	s.mu.Lock()
 	s.hangUp = sync.OnceFunc(hang)

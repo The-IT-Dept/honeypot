@@ -41,7 +41,15 @@ type Cluster struct {
 	Made []Object // oldest first
 	Gone []string // keys of the cluster's own objects that were deleted
 	// Boots says of each node that the source restarted when it went down and when it began again, in Unix seconds.
-	Boots map[string][2]int64 `json:",omitempty"`
+	Boots   map[string][2]int64 `json:",omitempty"`
+	Evicted map[string]int64    `json:",omitempty"` // when the node went down whose pods were given up last
+	Lost    []Lost              `json:",omitempty"` // the pods that were, until the node hears of it
+}
+
+// Lost is a pod on a node that has been away for too long.
+type Lost struct {
+	Key, Node string
+	At        int64
 }
 
 // OpenCluster reads the record of the source whose files o has.

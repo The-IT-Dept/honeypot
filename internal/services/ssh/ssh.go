@@ -119,7 +119,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 			c.Sess.Tag("scanner")
 			c.Sess.Log(event.Event{Kind: event.Payload, Size: int64(len(bad.Got)), Data: map[string]any{"raw": event.Printable(bad.Got)}})
 		}
-		if l.tries > 0 {
+		if l.name != "" { // sshd names him even if he only asked how he may log in
 			l.refused(box.Visit{Closed: true, Many: l.tries >= maxAuth})
 		}
 		return
@@ -262,8 +262,9 @@ func (l *login) over() *vfs.Overlay {
 
 const maxBanner = 16 << 10
 
-// banner is what sshd's configuration has it say before a login, on the machines that nobody reaches from outside.
-func (l *login) banner() string {
+// banner notes who wants to log in, and is what sshd's configuration has it say before a login, on the machines that nobody reaches from outside.
+func (l *login) banner(user string) string {
+	l.name = user
 	if !box.Elsewhere(l.s.d) {
 		return ""
 	}

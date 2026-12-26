@@ -248,7 +248,7 @@ func TestTheOldJobIsOfThisSession(t *testing.T) {
 		if !ok || j.Start.Before(m.Boot.Add(9*time.Minute)) || !j.End.Before(now) || j.Start.Weekday() == time.Saturday || j.Start.Weekday() == time.Sunday {
 			t.Errorf("up since %s, a job from %s to %s", m.Boot, j.Start, j.End)
 		}
-		if _, ok := world.OldJob(m.StartedAgain(now)); ok {
+		if _, ok := world.OldJob(m.StartedAgain(time.Time{}, now)); ok {
 			t.Error("the job was not forgotten")
 		}
 	}

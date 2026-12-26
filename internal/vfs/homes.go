@@ -89,6 +89,16 @@ func (h *Homes) For(key string) *Overlay {
 	return o
 }
 
+// Loaded is the overlay for key if it is in memory, or nil.
+func (h *Homes) Loaded(key string) *Overlay {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if o := h.m[key]; o != nil && !o.away.Load() {
+		return o
+	}
+	return nil
+}
+
 // oldest finds the overlay that has gone longest without use, other than not, among those that hold more than least.
 func (h *Homes) oldest(not *Overlay, least int64) (key string, o *Overlay) {
 	first := int64(math.MaxInt64)

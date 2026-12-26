@@ -196,7 +196,7 @@ func wtmp(m *identity.Machine, now time.Time) []byte {
 	}
 	boots := []time.Time{m.First}
 	if m.Again() {
-		add(runLevel, 0, "~", "~~", "shutdown", m.Versions.Kernel, m.Boot.Add(-RestartTook))
+		add(runLevel, 0, "~", "~~", "shutdown", m.Versions.Kernel, m.Down)
 		boots = append(boots, m.Boot)
 	}
 	for _, at := range boots {

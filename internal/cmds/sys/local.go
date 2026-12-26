@@ -24,7 +24,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -279,7 +278,7 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 		case "/":
 			return reply{code: 200, ctype: "text/html; charset=UTF-8", body: []byte("<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\">\n    <title>Node Exporter</title>\n  </head>\n  <body>\n    <header>\n      <h1>Node Exporter</h1>\n    </header>\n    <main>\n      <h2>Prometheus Node Exporter</h2>\n      <div>\n        <ul>\n          <li><a href=\"/metrics\">Metrics</a></li>\n        </ul>\n      </div>\n    </main>\n  </body>\n</html>\n")}
 		case "/metrics":
-			r := asText(nodeMetrics(p))
+			r := asText(box.NodeMetrics(p.Deps.Machine, loadOf(p), memoryAt(p, p.Now()), p.Now(), nil))
 			r.ctype = "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
 			return r
 		}
@@ -373,41 +372,6 @@ func addonWeb(args string, port int) func(p *shell.Proc, path string) reply {
 }
 
 var notFound = reply{code: 404, ctype: "text/plain; charset=utf-8", body: []byte("404 page not found\n")}
-
-// nodeMetrics is what the node exporter knows, which is what the other commands say.
-func nodeMetrics(p *shell.Proc) string {
-	m, now := p.Deps.Machine, p.Now()
-	var b strings.Builder
-	head := func(name, kind, help string) {
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
-	}
-	one := func(name, kind, help, v string) {
-		head(name, kind, help)
-		b.WriteString(name + " " + v + "\n")
-	}
-	g := func(v int64) string { return fmt.Sprintf("%g", float64(v)) }
-	one("node_boot_time_seconds", "gauge", "Node boot time, in unixtime.", g(m.Boot.Unix()))
-	l := loadOf(p)
-	for i, n := range []string{"1", "15", "5"} {
-		one("node_load"+n, "gauge", n+"m load average.", fmt.Sprintf("%.2f", l[[]int{0, 2, 1}[i]]))
-	}
-	x := memoryAt(p, now)
-	one("node_memory_MemAvailable_bytes", "gauge", "Memory information field MemAvailable_bytes.", g(x.Available<<10))
-	one("node_memory_MemFree_bytes", "gauge", "Memory information field MemFree_bytes.", g(x.Free<<10))
-	one("node_memory_MemTotal_bytes", "gauge", "Memory information field MemTotal_bytes.", g(x.Total<<10))
-	for _, k := range []string{"receive", "transmit"} {
-		name := "node_network_" + k + "_bytes_total"
-		head(name, "counter", "Network device statistic "+k+"_bytes.")
-		for _, n := range nics(p) {
-			fmt.Fprintf(&b, "%s{device=%q} %s\n", name, n.Name, g(telemetry.Counter(m, "net/"+pick(k == "receive", "rx/", "tx/")+n.Name, pick(k == "receive", n.Rx, n.Tx), now)))
-		}
-	}
-	one("node_procs_running", "gauge", "Number of processes in runnable state.", g(9+now.Unix()%4))
-	one("node_time_seconds", "gauge", "System time in seconds since epoch (1970).", fmt.Sprintf("%.7e", float64(now.UnixNano())/1e9))
-	head("node_uname_info", "gauge", "Labeled system information as provided by the uname system call.")
-	fmt.Fprintf(&b, "node_uname_info{domainname=\"(none)\",machine=\"x86_64\",nodename=%q,release=%q,sysname=\"Linux\",version=%q} 1\n", m.Hostname, m.Versions.Kernel, world.KernelBuild)
-	return b.String()
-}
 
 // httpd serves one of small to one request after another.
 type httpd struct {

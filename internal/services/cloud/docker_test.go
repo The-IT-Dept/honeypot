@@ -205,8 +205,8 @@ func TestDockerJob(t *testing.T) {
 		t.Errorf("load: %v", v)
 	}
 	_, up := prom.Do("GET", "/api/v1/query?query=up", "")
-	has(t, "up", up, `:8000","job":"`+world.Scraped(w.Deps.Machine)[3][0]+`"},"value":[`)
-	if !strings.Contains(up[strings.Index(up, `"job":"`+world.Scraped(w.Deps.Machine)[3][0]+`"`):], `"0"]`) {
+	has(t, "up", up, `:8000","job":"`+world.Scraped(w.Deps.Machine)[3].Name+`"},"value":[`)
+	if !strings.Contains(up[strings.Index(up, `"job":"`+world.Scraped(w.Deps.Machine)[3].Name+`"`):], `"0"]`) {
 		t.Errorf("vllm is still up: %s", up)
 	}
 	_, used := prom.Do("GET", "/api/v1/query?query=DCGM_FI_DEV_FB_USED", "")

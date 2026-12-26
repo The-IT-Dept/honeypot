@@ -1,8 +1,10 @@
 package svc
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -144,9 +146,46 @@ func reset(nc net.Conn) {
 // Seen is d for what src sees: the machine may have been restarted since.
 func (d Deps) Seen(src netip.Addr) Deps {
 	if d.Homes != nil && d.Machine != nil {
-		if at := d.Homes.Restarted(source.Key(src)); !at.IsZero() {
-			d.Machine = d.Machine.StartedAgain(at)
+		if down, at := d.Homes.Restarted(source.Key(src)); !at.IsZero() {
+			d.Machine = d.Machine.StartedAgain(down, at)
 		}
 	}
 	return d
+}
+
+// kept is an absence in the state directory.
+type kept struct {
+	Who              netip.Prefix
+	Machine, Service string `json:",omitempty"`
+	Until            time.Time
+}
+
+// SaveAbsences puts down which machines are away for whom, so that they still are after a restart of the honeypot: the
+// machine's own files say when it starts, and that may be yet to come.
+func SaveAbsences(bus *event.Bus, s Shelf) {
+	l, now := []kept{}, time.Now()
+	absent.Lock()
+	for k, t := range absent.m {
+		if k.bus == bus && t.After(now) {
+			l = append(l, kept{k.who, k.machine, k.service, t})
+		}
+	}
+	absent.Unlock()
+	slices.SortFunc(l, func(a, b kept) int { return a.Until.Compare(b.Until) })
+	if b, err := json.Marshal(l); err == nil {
+		s.Save("all", b)
+	}
+}
+
+// LoadAbsences is the other half of SaveAbsences.
+func LoadAbsences(bus *event.Bus, s Shelf) {
+	var l []kept
+	if json.Unmarshal(s.Load("all"), &l) != nil {
+		return
+	}
+	for _, x := range l[max(0, len(l)-maxAbsent):] {
+		if x.Who.IsValid() && x.Until.Before(time.Now().Add(time.Hour)) {
+			absence{bus, x.Who, x.Machine, x.Service}.keep(x.Until)
+		}
+	}
 }

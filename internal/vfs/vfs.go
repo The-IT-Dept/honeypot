@@ -50,6 +50,11 @@ type Overlay struct {
 	grows bool
 	state map[string][]byte // see State
 	boot  time.Time         // when the machine was last started, if that was since the tree was built
+	down  time.Time         // and when it went down before that
+
+	watch []string            // directories that other machines have too: see Moved
+	moved map[string]struct{} // what has changed in them
+	quiet bool                // whoever holds the lock brings what another machine has changed
 }
 
 // inode is a file, which hard links make several names share.
@@ -78,7 +83,7 @@ func NewOverlay(base *Tree, lim Limits) *Overlay {
 
 func (o *Overlay) empty() {
 	o.files, o.kids = map[string]*inode{}, map[string]map[string]struct{}{}
-	o.fresh, o.state, o.boot = nil, nil, time.Time{}
+	o.fresh, o.state, o.boot, o.down = nil, nil, time.Time{}, time.Time{}
 	o.disk, o.mem = max(o.disk, o.base.last+77), max(o.mem, 1000)
 	o.charge(-o.bytes)
 }
@@ -166,6 +171,7 @@ func (o *Overlay) OriginalNames(dir string) []string { return o.base.kids[dir] }
 
 // note gives p an entry: f, or nil for a file that is deleted.
 func (o *Overlay) note(p string, f *inode) {
+	o.news(p)
 	if _, ok := o.files[p]; !ok {
 		o.charge(entryCost + int64(len(p)))
 	}
@@ -229,6 +235,7 @@ func (o *Overlay) replace(p string, n *Node) error {
 	}
 	mode := n.Mode != f.n.Mode
 	f.n, f.quiet, f.far = n, false, f.far && same
+	o.news(p)
 	f.held += d
 	o.charge(d)
 	if !same {
@@ -285,6 +292,7 @@ func (o *Overlay) drop(p string) {
 		o.note(p, nil)
 		return
 	}
+	o.news(p)
 	if _, ok := o.files[p]; ok {
 		o.charge(-entryCost - int64(len(p)))
 	}
@@ -360,6 +368,7 @@ type FS struct {
 	// writes. OnLost is told of a file By wrote whose content goes away before it was settled.
 	By     any
 	OnLost func(w Written)
+	Quiet  bool // what this one changes is no news for Moved
 }
 
 // As returns the view of a user. Now nil means time.Now.
@@ -400,10 +409,11 @@ func (f *FS) rlock() func() {
 func (f *FS) lock() func() {
 	f.o.used.Store(time.Now().UnixNano())
 	f.o.mu.Lock()
-	f.o.by, f.o.tell, f.o.grows = f.By, f.OnLost, false
+	f.o.by, f.o.tell, f.o.grows, f.o.quiet = f.By, f.OnLost, false, f.Quiet
 	return func() {
 		h, tell := f.o.homes, f.o.lostNow()
 		f.o.by, f.o.tell = nil, nil // or the files would keep whoever changed them last, and all his processes
+		f.o.quiet = false
 		f.o.mu.Unlock()
 		if h != nil {
 			h.settle(f.o)

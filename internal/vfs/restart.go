@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -38,8 +39,9 @@ func (o *Overlay) SetState(key string, b []byte) {
 }
 
 // Restart is what starting the machine again at boot does to the files: what was in memory or in /tmp is gone, and what
-// the machine makes there is back. States named in lost are forgotten too.
-func (o *Overlay) Restart(boot time.Time, lost ...string) {
+// the machine makes there is back. States named in lost are forgotten too. It went down at down, a little before unless it was
+// turned off.
+func (o *Overlay) Restart(down, boot time.Time, lost ...string) {
 	for _, k := range lost {
 		o.SetState(k, nil)
 	}
@@ -52,32 +54,42 @@ func (o *Overlay) Restart(boot time.Time, lost ...string) {
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(gone))) // what is in a directory before it
 	for _, p := range gone {
-		o.drop(p)
-		if o.base.nodes[p] != nil { // it is as it was
-			o.charge(-entryCost - int64(len(p)))
-			delete(o.files, p)
-			dir := p[:max(1, strings.LastIndexByte(p, '/'))]
-			if delete(o.kids[dir], p[strings.LastIndexByte(p, '/')+1:]); len(o.kids[dir]) == 0 {
-				delete(o.kids, dir)
-			}
-		}
+		o.reset(p)
 	}
-	o.boot = boot
+	o.down, o.boot = down, boot
 	tell := o.lostNow()
 	o.mu.Unlock()
 	tell()
 }
 
-// Restarted is when Restart said that the machine was started, or zero.
-func (o *Overlay) Restarted() time.Time { o.mu.RLock(); defer o.mu.RUnlock(); return o.boot }
+// reset has a file be as it came with the machine. The caller holds mu, and has done it with what is in a directory.
+func (o *Overlay) reset(p string) {
+	o.drop(p)
+	if o.base.nodes[p] == nil {
+		return
+	}
+	o.charge(-entryCost - int64(len(p)))
+	delete(o.files, p)
+	dir := path.Dir(p)
+	if delete(o.kids[dir], path.Base(p)); len(o.kids[dir]) == 0 {
+		delete(o.kids, dir)
+	}
+}
+
+// Restarted is when Restart said that the machine went down and was started, or zero.
+func (o *Overlay) Restarted() (down, boot time.Time) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.down, o.boot
+}
 
 // Restarted is Overlay.Restarted for the source called key, if its files are at hand.
-func (h *Homes) Restarted(key string) time.Time {
+func (h *Homes) Restarted(key string) (down, boot time.Time) {
 	h.mu.Lock()
 	o := h.m[key]
 	h.mu.Unlock()
 	if o == nil {
-		return time.Time{}
+		return down, boot
 	}
 	return o.Restarted()
 }
@@ -95,8 +107,8 @@ func (o *Overlay) now(p string, n *Node) *Node {
 	}
 	c := *n
 	if n.Again != nil {
-		boot := o.boot
-		c.Gen = func(now time.Time) []byte { return n.Again(boot, now) }
+		down, boot := o.down, o.boot
+		c.Gen = func(now time.Time) []byte { return n.Again(down, boot, now) }
 		if Mount(p) == "/" && n.Gen == nil {
 			c.Size, c.MTime = Measured, boot
 		}
@@ -126,7 +138,7 @@ func (o *Overlay) Derive(p string, f func(was []byte) []byte) bool {
 		return f(base.Data)
 	}
 	if base.Again != nil {
-		c.Again = func(boot, now time.Time) []byte { return f(base.Again(boot, now)) }
+		c.Again = func(down, boot, now time.Time) []byte { return f(base.Again(down, boot, now)) }
 	}
 	x := o.own(p)
 	x.n = &c

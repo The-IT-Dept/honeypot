@@ -16,7 +16,7 @@ type Queued struct {
 	Name, User string
 	Nodes      []string // none while it waits
 	Want       int      // how many it wants
-	State      string   // RUNNING, PENDING, COMPLETED or FAILED
+	State      string   // RUNNING, PENDING, COMPLETED, FAILED, or NODE_FAIL
 	Start, End time.Time
 }
 

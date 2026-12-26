@@ -21,7 +21,7 @@ type files struct {
 
 func (l *login) files() *files {
 	if !l.windows {
-		f := l.s.d.Homes.For(shell.HomeKey(l.sess.Src.Addr())).As(l.user.UID, l.user.GID)
+		f := shell.Files(l.s.d.Homes.For(shell.HomeKey(l.sess.Src.Addr())), l.user)
 		home := l.user.Home
 		if i, err := f.Stat(home); err != nil || !i.Mode.IsDir() {
 			home = "/"

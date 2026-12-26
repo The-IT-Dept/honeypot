@@ -257,8 +257,8 @@ func hostnamectl(_ context.Context, p *shell.Proc) int {
 		return setHostname(p, p.Args[1], "Could not set pretty hostname: Interactive authentication required.")
 	}
 	day, _ := time.Parse("01/02/2006", fw.BIOSDate)
-	say(p, " Static hostname: %s\n       Icon name: computer-server\n         Chassis: server 🖳\n      Machine ID: %s\n         Boot ID: %s\nOperating System: Ubuntu %s LTS\n          Kernel: Linux %s\n    Architecture: x86-64\n Hardware Vendor: NVIDIA\n  Hardware Model: %s\nFirmware Version: %s\n   Firmware Date: %s\n    Firmware Age: %s\n",
-		hostName(p), m.MachineID, strings.ReplaceAll(world.Sysctls(m)["kernel.random.boot_id"], "-", ""), m.Versions.Ubuntu, m.Versions.Kernel, fw.Product, fw.BIOS, day.Format("Mon 2006-01-02"), age(p.Now().Sub(day)))
+	say(p, " Static hostname: %s\n       Icon name: computer-server\n         Chassis: server 🖳\n      Machine ID: %s\n         Boot ID: %s\nOperating System: Ubuntu %s LTS\n          Kernel: Linux %s\n    Architecture: x86-64\n Hardware Vendor: %s\n  Hardware Model: %s\nFirmware Version: %s\n   Firmware Date: %s\n    Firmware Age: %s\n",
+		hostName(p), m.MachineID, strings.ReplaceAll(world.Sysctls(m)["kernel.random.boot_id"], "-", ""), m.Versions.Ubuntu, m.Versions.Kernel, fw.Vendor, fw.Product, fw.BIOS, day.Format("Mon 2006-01-02"), age(p.Now().Sub(day)))
 	return 0
 }
 
@@ -709,7 +709,7 @@ func last(_ context.Context, p *shell.Proc) int {
 	when := func(t time.Time) string { return t.UTC().Format(pick(full, long, "Mon Jan _2 15:04")) }
 	boots := []world.Login{{In: m.Boot}} // newest first, like the rest
 	if m.Again() {
-		boots = append(boots, world.Login{In: m.First, Out: m.Boot.Add(-world.RestartTook)})
+		boots = append(boots, world.Login{In: m.First, Out: m.Down})
 	}
 	booted := func(before time.Time) {
 		for len(boots) > 0 && before.Before(boots[0].In) {

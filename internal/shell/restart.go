@@ -17,14 +17,14 @@ const bootKey = "booted" // in the overlay: until OnArrive was told
 
 // Restart ends everything that runs on the machine src sees, and has it started again at boot. See vfs.Overlay.Restart
 // for the files and for lost.
-func Restart(d svc.Deps, src netip.Addr, boot time.Time, lost ...string) {
+func Restart(d svc.Deps, src netip.Addr, down, boot time.Time, lost ...string) {
 	k := visitorKey{weak.Make(d.Homes), HomeKey(src)}
 	visitors.Lock()
 	v := visitors.m[k]
 	delete(visitors.m, k)
 	visitors.Unlock()
 	o := d.Homes.For(k.source)
-	o.Restart(boot, lost...)
+	o.Restart(down, boot, lost...)
 	o.SetState(bootKey, []byte("true"))
 	if v != nil {
 		v.meet()

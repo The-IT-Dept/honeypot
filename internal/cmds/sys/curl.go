@@ -354,7 +354,9 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		if v := o.get("aws-sigv4", ""); v != "" {
 			signLike(p, &r, v, o.get("u", ""))
 		}
-		r.via = proxyFor(p, o.get("x", ""), r.u)
+		if r.via, r.socks = nil, socksOf(p, o, r.u); r.socks == nil {
+			r.via = proxyFor(p, o.get("x", ""), r.u)
+		}
 		if r.fixed, r.port = whereTold(p, o, r.host, r.port); hops == 0 {
 			for _, l := range toldOf(o) {
 				note("%s", l)
@@ -362,9 +364,10 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 		addr, ok := found(ctx, p, r)
 		host, port := r.host, r.port // what it connects to
-		if r.via != nil {
-			host = r.via.Hostname()
-			port, _ = strconv.Atoi(r.via.Port())
+		by := r.proxy()
+		if by != nil {
+			host = by.Hostname()
+			port, _ = strconv.Atoi(by.Port())
 			addr, ok = lookup(p, host)
 		}
 		if r.fixed.IsValid() && !strings.EqualFold(r.fixed.String(), host) && o.has("resolve") {
@@ -400,7 +403,9 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			ms := int(took.Milliseconds())
 			switch e {
 			case noName:
-				return complain(pick(r.via != nil, 5, 6), "Could not resolve %s: %s", pick(r.via != nil, "proxy", "host"), host)
+				return complain(pick(by != nil, 5, 6), "Could not resolve %s: %s", pick(by != nil, "proxy", "host"), host)
+			case noSocks:
+				return complain(97, "%s", a.doubt)
 			case noTunnel:
 				return complain(56, "CONNECT tunnel failed, response %d", a.code)
 			case timedOut:
@@ -568,6 +573,15 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 			return
 		}
 		say("* Connected to %s (%s) port 0", r.host, r.unix)
+	} else if by := r.socks; by != nil && e != refused && e != unreachable && e != timedOut {
+		kind, far := strings.ToUpper(by.Scheme[:6]), strings.HasSuffix(by.Scheme, "h") || strings.HasSuffix(by.Scheme, "a")
+		say("*   Trying %s:%s...\n* %s connect to %s:%d (%s resolved)", addr, by.Port(), kind, r.host, r.port, pick(far, "remotely", "locally"))
+		if e == noSocks {
+			say("* %s", a.doubt)
+			end()
+			return
+		}
+		say("* %s request granted.\n* Connected to %s (%s) port %s", kind, by.Hostname(), addr, by.Port())
 	} else if r.via != nil && e != refused && e != unreachable && e != timedOut {
 		say("*   Trying %s:%s...\n* Connected to %s (%s) port %[2]s", addr, r.via.Port(), r.via.Hostname(), addr)
 		if r.u.Scheme == "https" {
@@ -580,9 +594,9 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 			say("< HTTP/1.1 200 Connection established\n< \n* CONNECT phase completed\n* CONNECT tunnel established, response 200")
 		}
 	} else {
-		if r.via != nil {
-			r.host = r.via.Hostname()
-			r.port, _ = strconv.Atoi(r.via.Port())
+		if by := r.proxy(); by != nil {
+			r.host = by.Hostname()
+			r.port, _ = strconv.Atoi(by.Port())
 		}
 		port := 32768 + int(p.Now().UnixNano()/7919%28000)&^1
 		tries := []netip.Addr{addr}

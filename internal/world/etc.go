@@ -3,6 +3,7 @@ package world
 import (
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,8 +23,9 @@ func (b *builder) layout() {
 	for _, d := range []string{"/bin.usr-is-merged", "/lib.usr-is-merged", "/sbin.usr-is-merged", "/media", "/mnt", "/srv", pl.Share, "/opt", "/snap/bin", "/usr/games", "/usr/include", "/usr/src", "/usr/share/man", "/usr/local/games", "/usr/local/lib", "/usr/local/src",
 		"/var/backups", "/var/cache/apt/archives", "/var/lib/docker/containers", "/var/lib/docker/overlay2", "/var/lib/docker/volumes", "/var/lib/containerd", "/var/lib/kubelet/pods", "/var/spool/slurm", "/var/spool/cron", "/var/opt", "/var/www/html", "/run/systemd/system", "/run/sshd", "/run/user/0", "/run/nvidia-fabricmanager", "/vllm-workspace",
 		"/boot/efi/EFI/ubuntu", "/boot/grub", "/usr/lib/python3/dist-packages", "/etc/cron.hourly", "/etc/cron.weekly", "/etc/systemd/network", "/etc/ssl/private", "/usr/local/cuda-13.0/bin"} {
-		t.Dir(d, 0o755, at)
+		t.Dir(d, pick[fs.FileMode](d == "/run/user/0", 0o700, 0o755), pick(strings.HasPrefix(d, "/run/"), b.m.Boot, at))
 	}
+	t.Dir("/run/user", 0o755, b.m.Boot)
 	overlays(t, b.m)
 	t.Dir("/lost+found", 0o700, at)
 	t.Dir("/root", 0o700, at)
@@ -98,45 +100,95 @@ type Login struct {
 	In, Out         time.Time
 }
 
-// History lists staff logins since the last boot, newest first. A later call only adds to it.
+// History lists staff logins since the last boot, newest first. A later call only adds to it. People come to the bastion
+// from their desks and go on from there to the other machines, some of them by the head node: who compares what last says
+// on two machines finds that the one login lies within the other.
 func History(m *identity.Machine, now time.Time) []Login {
-	s := Staff(m)
-	froms := []string{Peers(m)[5].IP.String(), Peers(m)[7].IP.String()} // the bastion and the head node
-	switch m.Role {
-	case "bastion": // people come to it from their desks
-		froms = []string{m.WinIP.String(), m.WinIP.String()}
-	case "head":
-		froms[1] = froms[0]
+	s, p := Staff(m), Peers(m)
+	bastion, head := m, m
+	if m.Role != "bastion" {
+		bastion = Neighbour(m, p[Bastion].IP)
+	}
+	if m.Role != "head" {
+		head = Neighbour(m, p[Head].IP)
 	}
 	var out []Login
-	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First.Add(-20*24*time.Hour)) && len(out) < 60; day = day.Add(-24 * time.Hour) {
-		l := fmt.Sprintf("login/%d", day.Unix())
-		if n := m.Own().Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
+	today := now.UTC().Truncate(24 * time.Hour)
+	for day := today; day.After(today.Add(-70 * 24 * time.Hour)); day = day.Add(-24 * time.Hour) {
+		if day.Weekday() == time.Sunday {
 			continue
 		}
-		in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
-		end := in.Add(time.Duration(180+m.Own().Int(l+"/len", 9000)) * time.Second)
-		if end.After(now.Add(-time.Hour)) || in.Before(m.First) && end.After(m.First) || in.Before(m.Boot) && end.After(m.Boot) {
-			continue
+		var both []Login
+		for k := range 2 {
+			l := fmt.Sprintf("login/%d/%d", day.Unix(), k)
+			x, ok := atDesk(bastion, day, l, k, m.WinIP.String())
+			if !ok {
+				continue
+			}
+			x.User = s[bastion.Own().Int(l+"/who", 2)]
+			if m.Role != "bastion" {
+				from := bastion
+				if h, ok := onward(head, x, l, bastion, now); ok && (m.Role == "head" || m.Own().Int(l+"/from", 2) == 0) {
+					x, from = h, head
+				}
+				if m.Role != "head" {
+					x, ok = onward(m, x, l, from, now)
+				} else {
+					ok = from == head
+				}
+			}
+			if ok && there(m, x, now) {
+				both = append(both, x)
+			}
 		}
-		out = append(out, Login{s[m.Own().Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Own().Int(l+"/tty", 2)), froms[m.Own().Int(l+"/from", 2)], in, end})
+		slices.SortFunc(both, func(a, b Login) int { return b.In.Compare(a.In) })
+		out = append(out, both...)
 	}
 	if len(out) == 0 || out[0].In.Before(m.First) {
 		in := m.First.Add(9 * time.Minute)
-		out = append([]Login{{s[0], "pts/0", froms[0], in, in.Add(47 * time.Minute)}}, out...)
+		from := p[Bastion].IP
+		if m.Role == "bastion" {
+			from = m.WinIP
+		}
+		out = append([]Login{{s[0], "pts/0", from.String(), in, in.Add(47 * time.Minute)}}, out...)
 	}
 	return out
 }
 
-// Slips are the logins that failed since the last boot, newest first: people inside who mistype.
+// atDesk is the k-th login of a day on the bastion, if there is one.
+func atDesk(m *identity.Machine, day time.Time, l string, k int, from string) (Login, bool) {
+	if m.Own().Int(l, 5) < 1+k {
+		return Login{}, false
+	}
+	in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
+	return Login{TTY: fmt.Sprintf("pts/%d", k), From: from, In: in, Out: in.Add(time.Duration(180+m.Own().Int(l+"/len", 9000)) * time.Second)}, true
+}
+
+// onward is where somebody who has logged in on a machine went from there, if to m.
+func onward(m *identity.Machine, x Login, l string, from *identity.Machine, now time.Time) (Login, bool) {
+	if m.Own().Int(l, 5) < 2 || !there(from, x, now) {
+		return x, false
+	}
+	n := int(x.Out.Sub(x.In).Seconds())
+	x.In = x.In.Add(time.Duration(20+m.Own().Int(l+"/in", n/3)) * time.Second)
+	x.Out, x.From = x.Out.Add(-time.Duration(4+m.Own().Int(l+"/out", n/4))*time.Second), from.PrivateIP.String()
+	return x, true
+}
+
+// there reports whether a machine ran all through a login, which is over, and still knows of it.
+func there(m *identity.Machine, x Login, now time.Time) bool {
+	return !x.Out.After(now.Add(-time.Hour)) && x.In.After(m.First.Add(-20*24*time.Hour)) && (!x.In.Before(m.First) || !x.Out.After(m.First)) && (!m.Again() || !x.In.Before(m.Boot) || !x.Out.After(m.Down))
+}
+
+// Slips are the logins that failed since the last boot, newest first: people inside who mistype, and then get in.
 func Slips(m *identity.Machine, now time.Time) []Login {
-	s, p := Staff(m), Peers(m)
 	var out []Login
-	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First) && len(out) < 40; day = day.Add(-24 * time.Hour) {
-		l := fmt.Sprintf("slip/%d", day.Unix())
-		in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
-		if m.Own().Int(l, 4) == 0 && in.Before(now) {
-			out = append(out, Login{s[m.Own().Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Own().Int(l+"/from", 2)].IP.String(), in, in})
+	for _, x := range History(m, now) {
+		l := fmt.Sprintf("slip/%d", x.In.Unix())
+		if m.Own().Int(l, 4) == 0 && x.In.After(m.First) && len(out) < 40 {
+			x.In, x.TTY = x.In.Add(-time.Duration(5+m.Own().Int(l+"/before", 9))*time.Second), "ssh:notty"
+			x.Out = x.In
+			out = append(out, x)
 		}
 	}
 	return out
@@ -169,7 +221,7 @@ func (b *builder) etc() {
 		{"cdrom", "24", s[0]}, {"floppy", "25"}, {"tape", "26"}, {"sudo", "27", s[0]}, {"audio", "29"}, {"dip", "30", s[0]}, {"www-data", "33"}, {"backup", "34"}, {"operator", "37"}, {"list", "38"}, {"irc", "39"}, {"src", "40"}, {"shadow", "42"}, {"utmp", "43"}, {"video", "44"}, {"sasl", "45"}, {"plugdev", "46", s[0]}, {"staff", "50"}, {"games", "60"}, {"users", "100"}, {"nogroup", "65534"},
 		{"systemd-journal", "999"}, {"systemd-network", "998"}, {"crontab", "997"}, {"systemd-timesync", "996"}, {"input", "995"}, {"sgx", "994"}, {"kvm", "993"}, {"render", "992"}, {"systemd-resolve", "991"}, {"nvidia-dcgm", "990"}, {"slurm", "989"}, {"docker", "988", both + "," + s[2]}, {"node-exp", "987"}, {"messagebus", "101"}, {"syslog", "102"}, {"uuidd", "103"}, {"_ssh", "104"}, {"tcpdump", "105"}, {"lxd", "106", s[0]}, {"rdma", "107"}, {"landscape", "108"}, {"mosquitto", "110"}, {"nvidia-persistenced", "111"}, {"munge", "112"}, //nolint:misspell // the broker
 		{s[0], "1000"}, {s[1], "1001"}, {s[2], "1002"}} {
-		if m.Serves() && ofGPUs(g[0]) {
+		if m.Serves() && ofGPUs(g[0]) && !slices.Contains(s[:], g[0]) {
 			continue
 		}
 		fmt.Fprintf(&gr, "%s:x:%s:%s\n", g[0], g[1], g[2])
@@ -265,6 +317,7 @@ func (b *builder) etc() {
 	f("/etc/mdadm/mdadm.conf", fmt.Sprintf("HOMEHOST <system>\nMAILADDR root\nARRAY /dev/md0 metadata=1.2 UUID=%s\nARRAY /dev/md1 metadata=1.2 UUID=%s\n", mdUUID(m, 0), mdUUID(m, 1)))
 	st, _ := StorageNet(m)
 	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      emit-lldp: true\n      addresses: [%s/24]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n", Uplink(m), m.PrivateIP, m.Gateway, m.Domain, Peers(m)[Head].IP, NICs(m)[2].Name, st))
+	f("/etc/systemd/timesyncd.conf", "#  This file is part of systemd.\n#\n# See timesyncd.conf(5) for details.\n\n[Time]\nNTP=ntp."+m.Domain+"\n#FallbackNTP=ntp.ubuntu.com\n#RootDistanceMaxSec=5\n#PollIntervalMinSec=32\n#PollIntervalMaxSec=2048\n")
 	f("/etc/network/interfaces", "# ifupdown has been replaced by netplan(5) on this system.  See\n# /etc/netplan for current configuration.\n")
 	f("/etc/apt/sources.list", "# Ubuntu sources have moved to the /etc/apt/sources.list.d/ubuntu.sources\n# file, which uses the deb822 format.\n")
 	f("/etc/apt/sources.list.d/ubuntu.sources", "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu/\nSuites: noble-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
@@ -283,6 +336,7 @@ func (b *builder) etc() {
 	f("/etc/sysctl.d/90-dgx.conf", "kernel.panic=10\nkernel.panic_on_oops=1\nkernel.numa_balancing=0\nvm.overcommit_memory=1\nvm.max_map_count=1048576\nfs.inotify.max_user_instances=8192\nfs.inotify.max_user_watches=1048576\n")
 	f("/etc/security/limits.conf", "# /etc/security/limits.conf\n*               soft    memlock         unlimited\n*               hard    memlock         unlimited\n*               hard    nofile          1048576\n")
 	f("/etc/modprobe.d/nvidia-graphics-drivers-kms.conf", "options nvidia_drm modeset=1\noptions nvidia NVreg_EnableStreamMemOPs=0\n")
+	f(NoIPoIB(m), "install ib_ipoib /bin/false\n")
 	f("/etc/modules-load.d/dgx.conf", "nvidia-peermem\nib_umad\nnvidia-fs\n")
 	f("/etc/profile", "# /etc/profile: system-wide .profile file for the Bourne shell (sh(1))\n# and Bourne compatible shells (bash(1), ksh(1), ash(1), ...).\n\nif [ \"${PS1-}\" ]; then\n  if [ \"${BASH-}\" ] && [ \"$BASH\" != \"/bin/sh\" ]; then\n    if [ -f /etc/bash.bashrc ]; then\n      . /etc/bash.bashrc\n    fi\n  fi\nfi\n\nif [ -d /etc/profile.d ]; then\n  for i in /etc/profile.d/*.sh; do\n    if [ -r $i ]; then\n      . $i\n    fi\n  done\n  unset i\nfi\n")
 	f("/etc/profile.d/cuda.sh", "export PATH=/usr/local/cuda/bin${PATH:+:${PATH}}\n")

@@ -196,6 +196,27 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+// Where a first guess was accepted over the web, that and the password that lies about both open sessions: the second
+// time at the latest.
+func TestTwoPasswords(t *testing.T) {
+	s, d := with(t, false)
+	noted := world.Bait(d.Machine).IPMI
+	if _, ok := bmc.See(d, netip.MustParseAddr("198.51.100.7"), s.u).Login("admin", "guess"); !ok {
+		t.Fatal("the first guess is refused")
+	}
+	for _, pass := range []string{noted, noted, noted, "guess", "guess", "guess"} {
+		first := newClient(t, s).open(3, 4, 1, "admin", pass)
+		if again := newClient(t, s).open(3, 4, 1, "admin", pass); again != 0 && first != 0 {
+			t.Errorf("%s: %#x and %#x", pass, first, again)
+		}
+	}
+	for range 3 {
+		if newClient(t, s).open(3, 4, 1, "admin", "third") == 0 {
+			t.Error("a third password")
+		}
+	}
+}
+
 // Sensors read the same as in the web interface, and an account made here is there as well.
 func TestCommands(t *testing.T) {
 	s, d := with(t, true)

@@ -8,14 +8,11 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
-// RestartTook is how long before the kernel of a restarted machine begins its last one stopped.
-const RestartTook = 20 * time.Second
-
 // restarts has the files that tell when the machine was started tell it right for a visitor who had it restarted.
 func (b *builder) restarts() {
 	m := b.m
 	again := func(p string, f func(m *identity.Machine, now time.Time) []byte) {
-		b.t.Again(p, func(boot, now time.Time) []byte { return f(m.StartedAgain(boot), now) })
+		b.t.Again(p, func(down, boot, now time.Time) []byte { return f(m.StartedAgain(down, boot), now) })
 	}
 	again("/proc/stat", procStat)
 	again("/proc/uptime", procUptime)
@@ -68,7 +65,7 @@ func restarted(m *identity.Machine) (l []LogLine) {
 		l = append(l, LogLine{At: m.Boot.Add(after), Unit: unit, Prog: prog, PID: pid, Text: s})
 	}
 	const ms = time.Millisecond
-	down := -RestartTook
+	down := m.Down.Sub(m.Boot)
 	for i, u := range []string{"cron.service - Regular background program processing daemon", "docker.service - Docker Application Container Engine", "ssh.service - OpenBSD Secure Shell server"} {
 		at(down+time.Duration(i*40)*ms, "init", "systemd", 1, "Stopping "+u+"...")
 	}

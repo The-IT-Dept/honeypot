@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -108,10 +109,35 @@ type near struct {
 	ctx     context.Context //nolint:containedctx // of the command whose end it is, which lets others run while it waits
 	in, out *pipe
 	from    Addr
-	who     *svc.Session // whose connection it is
+	who     *svc.Session  // whose connection it is
+	due     *atomic.Int64 // when reading ends, for a command such as "nc -w"; 0 is never
 }
 
-func (n near) Read(b []byte) (int, error)  { return n.in.take(n.ctx, b, nil, false) }
+func (n near) Read(b []byte) (int, error) {
+	at := n.due.Load()
+	if at == 0 {
+		return n.in.take(n.ctx, b, nil, false)
+	}
+	t := time.NewTimer(time.Until(time.Unix(0, at)))
+	defer t.Stop()
+	k, err := n.in.take(n.ctx, b, t.C, false)
+	if errors.Is(err, syscall.EAGAIN) {
+		err = context.DeadlineExceeded
+	}
+	return k, err
+}
+
+func (n near) SetDeadline(t time.Time) error { return n.SetReadDeadline(t) }
+
+// SetReadDeadline holds from the next read on: nobody here changes his mind about one that waits.
+func (n near) SetReadDeadline(t time.Time) error {
+	n.due.Store(0)
+	if !t.IsZero() {
+		n.due.Store(t.UnixNano())
+	}
+	return nil
+}
+
 func (n near) Write(b []byte) (int, error) { return n.out.give(n.ctx, b, nil) }
 func (n near) CloseWrite() error           { n.out.finish(); return nil }
 func (n near) Close() error                { n.out.finish(); n.in.shut(); return nil }
@@ -124,7 +150,7 @@ func (p *Proc) nearby(from Addr) func() (here, there net.Conn) {
 func Near(ctx context.Context, sh *shell.Proc, from netip.AddrPort) func() (here, there net.Conn) {
 	return func() (here, there net.Conn) {
 		a, b := newPipe(sh, 256<<10), newPipe(sh, 256<<10)
-		return near{ctx: ctx, in: a, out: b}, near{ctx: context.Background(), in: b, out: a, from: Addr{AddrPort: from}, who: sh.Sess}
+		return near{ctx: ctx, in: a, out: b, due: new(atomic.Int64)}, near{ctx: context.Background(), in: b, out: a, from: Addr{AddrPort: from}, who: sh.Sess, due: new(atomic.Int64)}
 	}
 }
 

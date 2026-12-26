@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,15 +34,9 @@ func init() {
 	sbin(smartctl, "smartctl")
 }
 
-// mountState is what the attacker changed: kept between commands.
-type mountState struct {
-	Added []world.Mount
-	Gone  []string
-}
-
 // mounts is the mount table with the attacker's changes.
 func mounts(p *shell.Proc) []world.Mount {
-	var st mountState
+	var st box.MountState
 	load(p, "mounts", &st)
 	all := world.Mounts(p.Deps.Machine)
 	if b := box.Of(p.Deps); b != nil {
@@ -177,6 +172,9 @@ func df(_ context.Context, p *shell.Proc) int {
 			}
 		}
 	}
+	if columns, ok := dfColumns(p.Args); ok {
+		return dfOutput(p, columns, list, pick(hum, "Size", head), show, status)
+	}
 	rows := [][]string{{"Filesystem"}}
 	align := "l"
 	if o.has("T") {
@@ -229,6 +227,52 @@ func df(_ context.Context, p *shell.Proc) int {
 		c := rows[0][i]
 		pad := strings.Repeat(" ", max(0, n-len(c)))
 		rows[0][i] = pick(align[i] == 'r', pad+c, c+pad)
+	}
+	put(p, table(rows, align, " "))
+	return status
+}
+
+type dfField struct {
+	name, head string
+	least      int
+}
+
+// dfFields are what df --output can print, with their heads and least widths.
+var dfFields = []dfField{{"source", "Filesystem", 14}, {"fstype", "Type", 4}, {"itotal", "Inodes", 5}, {"iused", "IUsed", 5}, {"iavail", "IFree", 5}, {"ipcent", "IUse%", 5}, {"size", "", 5}, {"used", "Used", 5}, {"avail", "Avail", 5}, {"pcent", "Use%", 4}, {"file", "File", 0}, {"target", "Mounted on", 0}}
+
+// dfColumns are the fields that --output asks for: all, if it names none.
+func dfColumns(args []string) (l []string, ok bool) {
+	for _, a := range args {
+		if a == "--output" {
+			for _, f := range dfFields {
+				l = append(l, f.name)
+			}
+			return l, true
+		}
+		if v, is := strings.CutPrefix(a, "--output="); is {
+			l, ok = append(l, strings.Split(v, ",")...), true
+		}
+	}
+	return l, ok
+}
+
+func dfOutput(p *shell.Proc, columns []string, list []world.Mount, size string, show func(int64) string, status int) int {
+	rows, align := make([][]string, len(list)+1), ""
+	for _, c := range columns {
+		i := slices.IndexFunc(dfFields, func(f dfField) bool { return f.name == c })
+		if i < 0 {
+			return fail(p, 1, "option --output: field '%s' unknown\nTry 'df --help' for more information.", clip(c, 200))
+		}
+		f := dfFields[i]
+		left := slices.Contains([]string{"source", "fstype", "file", "target"}, c)
+		align += pick(left, "l", "r")
+		head := cmp.Or(f.head, size)
+		pad := strings.Repeat(" ", max(0, f.least-len(head)))
+		rows[0] = append(rows[0], pick(left, head+pad, pad+head))
+		for k, m := range list {
+			rows[k+1] = append(rows[k+1], map[string]string{"source": m.Source, "fstype": m.FS, "itotal": strconv.FormatInt(m.Inodes, 10), "iused": strconv.FormatInt(m.IUsed, 10), "iavail": strconv.FormatInt(m.Inodes-m.IUsed, 10), "ipcent": percent(m.IUsed, m.Inodes-m.IUsed),
+				"size": show(m.Size), "used": show(m.Used), "avail": show(m.Avail), "pcent": percent(m.Used, m.Avail), "file": "-", "target": m.Target}[c])
+		}
 	}
 	put(p, table(rows, align, " "))
 	return status
@@ -671,7 +715,7 @@ func fdiskOf(m *identity.Machine, b *block) string {
 
 func mount(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
-	var st mountState
+	var st box.MountState
 	load(p, "mounts", &st)
 	if name == "umount" {
 		o, ok := parse(p, "a,all f,force l,lazy n r R,recursive t: v q d")
@@ -701,14 +745,14 @@ func mount(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			if strings.HasPrefix(m.FS, "nfs") {
-				unmountNFS(ctx, p, m)
+				unmountNFS(p, m)
 			}
 			if n := len(st.Added); n > 0 && slices.ContainsFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target }) {
 				st.Added = slices.DeleteFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target })
 			} else {
 				st.Gone = append(st.Gone, m.Target)
 			}
-			store(p, "mounts", st)
+			box.SetMounts(p.FS.Overlay(), st)
 		}
 		return status
 	}
@@ -744,6 +788,14 @@ func mount(ctx context.Context, p *shell.Proc) int {
 		warn(p, "mount: %s: must be superuser to use mount.\n       dmesg(1) may have more information after failed mount system call.", clip(append(o.args, "/")[max(0, len(o.args)-1)], 4096))
 		return 32
 	case o.has("a") || strings.Contains(o.get("o", ""), "remount") || len(o.args) == 1:
+		for _, m := range world.Mounts(p.Deps.Machine) { // those of /etc/fstab that are not there now
+			if (o.has("a") || p.Path(o.args[0]) == m.Target) && strings.HasPrefix(m.FS, "nfs") && slices.Contains(st.Gone, m.Target) {
+				st.Gone = slices.DeleteFunc(st.Gone, func(s string) bool { return s == m.Target })
+				box.SetMounts(p.FS.Overlay(), st)
+				box.Remounted(p.Deps, sourceOf(p), m.Target)
+				box.Shared(p.Deps, sourceOf(p), false)
+			}
+		}
 		if len(o.args) == 1 && !slices.ContainsFunc(mounts(p), func(m world.Mount) bool { return m.Target == p.Path(o.args[0]) }) {
 			warn(p, "mount: %s: can't find in /etc/fstab.", clip(o.args[0], 4096))
 			return 1
@@ -813,7 +865,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 	}
 	if len(st.Added) < 64 {
 		st.Added = append(st.Added, n)
-		store(p, "mounts", st)
+		box.SetMounts(p.FS.Overlay(), st)
 	}
 	return 0
 }

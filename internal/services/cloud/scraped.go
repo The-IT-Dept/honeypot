@@ -1,8 +1,8 @@
 package cloud
 
 import (
-	"fmt"
 	"math"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/cloud/promql"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -22,14 +23,22 @@ import (
 // so a sample is what the page said at the moment of the scrape, which is the same whoever asks and whenever.
 type scrapes struct {
 	r     *web.Req
-	jobs  [4][2]string // as world.Scraped has them
+	jobs  []target // of all of world.Scraped
 	own   *web.Scrape
 	from  float64 // when the oldest sample was taken
 	size  int     // of the head, in series
 	work  int     // done so far, in lines
 	seen  map[string]*column
-	phase [4]float64 // when in every fifteen seconds a target has its turn
-	slow  [4]float64 // how long that takes here
+	boots map[string][2]int64 // of the machines that the visitor turned off or restarted
+}
+
+// target is a page that is read again and again.
+type target struct {
+	kind      int // of world.Scraped
+	job, addr string
+	phase     float64  // when in every fifteen seconds it has its turn
+	slow      float64  // how long that takes here
+	deps      svc.Deps // of the machine
 }
 
 // column is what a selector found in one target's pages.
@@ -50,10 +59,19 @@ const (
 )
 
 func newScrapes(r *web.Req, own *web.Scrape) *scrapes {
-	s := &scrapes{r: r, jobs: world.Scraped(r.M), own: own, seen: map[string]*column{}}
-	for j, usual := range [4]float64{0.006, 0.021, 0.0055, 0.0048} {
-		s.phase[j] = promPhase(r.M, j)
-		s.slow[j] = usual * (0.6 + r.M.Seed.Rand("prometheus/took/"+strconv.Itoa(j)).Float64())
+	s := &scrapes{r: r, own: own, seen: map[string]*column{}}
+	if h := box.Home(r.Deps).Homes; h != nil {
+		s.boots = box.OpenCluster(h.For(shell.HomeKey(r.Sess.Src.Addr()))).Boots
+	}
+	usual := [4]float64{0.006, 0.021, 0.0055, 0.0048}
+	for kind, x := range world.Scraped(r.M) {
+		for _, addr := range x.Targets {
+			j := len(s.jobs)
+			s.jobs = append(s.jobs, target{kind: kind, job: x.Name, addr: addr, phase: promPhase(r.M, j), slow: usual[kind] * (0.6 + r.M.Seed.Rand("prometheus/took/"+strconv.Itoa(j)).Float64())})
+		}
+	}
+	for i := range s.jobs {
+		s.jobs[i].deps = s.watched(s.jobs[i].addr)
 	}
 	s.from = max(float64(promStart(r.M).Unix())+5, float64(r.Now.Unix()-promRetain))
 	return s
@@ -63,7 +81,7 @@ func newScrapes(r *web.Req, own *web.Scrape) *scrapes {
 // late.
 func (s *scrapes) when(job int, k int64) float64 {
 	late := float64(uint64(k)*2654435761%4093) / 4093 //nolint:gosec // a hash
-	return math.Floor((float64(k)+0.02+0.9*s.phase[job])*promEvery*1000+2.2*late) / 1000
+	return math.Floor((float64(k)+0.02+0.9*s.jobs[job].phase)*promEvery*1000+2.2*late) / 1000
 }
 
 // last is the number of a job's last scrape up to t.
@@ -75,23 +93,36 @@ func (s *scrapes) last(job int, t float64) int64 {
 	return k
 }
 
-// watched is where a job's target is: the server of the monitoring machine reads the first machine, all others their own.
-func (s *scrapes) watched(job int) svc.Deps {
-	if s.r.M.Role != "monitor" || job == 2 {
-		return s.r.Deps
+// self is the target that this server is.
+func (s *scrapes) self() int {
+	return slices.IndexFunc(s.jobs, func(t target) bool { return t.kind == 2 })
+}
+
+// watched is the machine of a target: the server of the monitoring machine reads all, the others their own.
+func (s *scrapes) watched(addr string) svc.Deps {
+	if a, err := netip.ParseAddrPort(addr); err == nil && s.r.M.Role == "monitor" && a.Addr() != s.r.M.PrivateIP {
+		if p := box.Peer(s.r.Deps, a.Addr()); p != nil {
+			return p.Seen(s.r.Sess.Src.Addr())
+		}
 	}
-	return box.Home(s.r.Deps).Seen(s.r.Sess.Src.Addr())
+	return s.r.Deps
 }
 
 func (s *scrapes) port(job int) uint16 {
-	_, p, _ := strings.Cut(s.jobs[job][1], ":")
+	_, p, _ := strings.Cut(s.jobs[job].addr, ":")
 	n, _ := strconv.ParseUint(p, 10, 16)
 	return uint16(n)
 }
 
+// off reports whether the visitor had the machine of a target turned off then.
+func (s *scrapes) off(job int, t time.Time) bool {
+	was, ok := s.boots[s.jobs[job].deps.Machine.Hostname]
+	return ok && t.Unix() >= was[0] && t.Before(time.Unix(was[1], 0).Add(box.ServesAfter))
+}
+
 // up reports whether a scrape got an answer: two of the targets are containers that somebody may stop.
 func (s *scrapes) up(job int, t time.Time) bool {
-	return box.Answers(s.watched(job), s.r.Sess.Src.Addr(), s.port(job), t)
+	return !s.off(job, t) && box.Answers(s.jobs[job].deps, s.r.Sess.Src.Addr(), s.port(job), t)
 }
 
 func clock(t float64) time.Time { return time.UnixMilli(int64(math.Round(t * 1000))).UTC() }
@@ -99,13 +130,13 @@ func clock(t float64) time.Time { return time.UnixMilli(int64(math.Round(t * 100
 // page is a target's page at a moment, or the families of it that are wanted.
 func (s *scrapes) page(job int, t time.Time, only func(string) bool) string {
 	r := *s.r
-	r.Now, r.Deps = t, s.watched(job)
+	r.Now, r.Deps = t, s.jobs[job].deps
 	r.M = r.Deps.Machine
-	switch job {
+	switch s.jobs[job].kind {
 	case 0:
 		return ai.DCGMMetrics(&r, only)
 	case 1:
-		return nodePage(&r, only)
+		return box.NodeMetrics(r.M, box.JobOf(r.Deps, r.Sess.Src.Addr(), t).Load(r.M, t), telemetry.MemoryAt(r.M, t), t, only)
 	case 2:
 		return promAt(r.M, t, s.series()).page(s.own, only)
 	}
@@ -158,8 +189,8 @@ func (s *scrapes) Select(match []promql.Matcher, from, to float64, last bool) (o
 	from, to = max(from, math.Nextafter(s.from, 0)), min(to, float64(s.r.Now.UnixMilli())/1000)
 	for j, x := range s.jobs {
 		if slices.ContainsFunc(match, func(m promql.Matcher) bool {
-			return m.Name == "job" && !m.Hits(x[0]) || m.Name == "instance" && !m.Hits(x[1])
-		}) || name != "" && !slices.Contains(ofTarget, name) && !slices.ContainsFunc(families[j], func(p string) bool { return strings.HasPrefix(name, p) }) {
+			return m.Name == "job" && !m.Hits(x.job) || m.Name == "instance" && !m.Hits(x.addr)
+		}) || name != "" && !slices.Contains(ofTarget, name) && !slices.ContainsFunc(families[x.kind], func(p string) bool { return strings.HasPrefix(name, p) }) {
 			continue
 		}
 		k := key + strconv.Itoa(j)
@@ -263,8 +294,11 @@ func (s *scrapes) read(c *column, job int, t time.Time, match []promql.Matcher, 
 
 // took is how long a scrape lasted, in seconds. One that is refused is over at once.
 func (s *scrapes) took(job int, t time.Time, up bool) float64 {
-	usual := s.slow[job]
-	if !up {
+	usual := s.jobs[job].slow
+	switch {
+	case s.off(job, t):
+		usual = 3.06 // nobody says where the address is
+	case !up:
 		usual = 0.0004
 	}
 	h := uint64(t.UnixMilli()) * 0x9e3779b97f4a7c15 //nolint:gosec // a hash
@@ -273,9 +307,9 @@ func (s *scrapes) took(job int, t time.Time, up bool) float64 {
 }
 
 // seriesOf reads a line of a page without its value, and adds the target's labels.
-func seriesOf(text string, job [2]string) promql.Labels {
+func seriesOf(text string, at target) promql.Labels {
 	name, rest, _ := strings.Cut(text, "{")
-	l := promql.Labels{{"__name__", name}, {"instance", job[1]}, {"job", job[0]}}
+	l := promql.Labels{{"__name__", name}, {"instance", at.addr}, {"job", at.job}}
 	for rest != "" && rest != "}" {
 		k, v, ok := strings.Cut(rest, "=")
 		q, err := strconv.QuotedPrefix(v)
@@ -290,61 +324,6 @@ func seriesOf(text string, job [2]string) promql.Labels {
 	}
 	slices.SortFunc(l, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
 	return l
-}
-
-// nodePage is what the node exporter says of the machine, which is what the shell says.
-func nodePage(r *web.Req, only func(string) bool) string {
-	m, now := r.M, r.Now
-	var b strings.Builder
-	head := func(name, kind, help string) bool {
-		if only != nil && !only(name) {
-			return false
-		}
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %[1]s %[3]s\n", name, help, kind)
-		return true
-	}
-	one := func(name, kind, help string, v float64) {
-		if head(name, kind, help) {
-			b.WriteString(name + " " + web.Number(v) + "\n")
-		}
-	}
-	one("node_boot_time_seconds", "gauge", "Node boot time, in unixtime.", float64(m.Boot.Unix()))
-	if head("node_cpu_seconds_total", "counter", "Seconds the CPUs spent in each mode.") {
-		for c := range min(m.CPUs, 512) {
-			us, sy, id := telemetry.CPUTicks(m, c, now)
-			fmt.Fprintf(&b, "node_cpu_seconds_total{cpu=\"%d\",mode=\"idle\"} %s\nnode_cpu_seconds_total{cpu=\"%[1]d\",mode=\"system\"} %[3]s\nnode_cpu_seconds_total{cpu=\"%[1]d\",mode=\"user\"} %[4]s\n", c,
-				web.Number(float64(id)/100), web.Number(float64(sy)/100), web.Number(float64(us)/100))
-		}
-	}
-	if head("node_filesystem_avail_bytes", "gauge", "Filesystem space available to non-root users in bytes.") {
-		fmt.Fprintf(&b, "node_filesystem_avail_bytes{device=\"/dev/md1\",device_error=\"\",fstype=\"ext4\",mountpoint=\"/raid\"} %s\n", web.Number(float64(30004846592<<10-world.RaidUsed(m))))
-	}
-	if only == nil || only("node_load1") || only("node_load15") || only("node_load5") {
-		l := box.JobOf(r.Deps, r.Sess.Src.Addr(), now).Load(m, now)
-		one("node_load1", "gauge", "1m load average.", l[0])
-		one("node_load15", "gauge", "15m load average.", l[2])
-		one("node_load5", "gauge", "5m load average.", l[1])
-	}
-	x := telemetry.MemoryAt(m, now)
-	for _, v := range []struct {
-		name string
-		kib  int64
-	}{{"Buffers", x.Buffers}, {"Cached", x.Cached}, {"MemAvailable", x.Available}, {"MemFree", x.Free}, {"MemTotal", x.Total}} {
-		one("node_memory_"+v.name+"_bytes", "gauge", "Memory information field "+v.name+"_bytes.", float64(v.kib<<10))
-	}
-	for _, k := range []string{"receive", "transmit"} {
-		name := "node_network_" + k + "_bytes_total"
-		if head(name, "counter", "Network device statistic "+k+"_bytes.") {
-			for _, n := range world.NICs(m) {
-				fmt.Fprintf(&b, "%s{device=%q} %s\n", name, n.Name, web.Number(float64(telemetry.Counter(m, "net/"+pick(k == "receive", "rx/", "tx/")+n.Name, pick(k == "receive", n.Rx, n.Tx), now))))
-			}
-		}
-	}
-	one("node_time_seconds", "gauge", "System time in seconds since epoch (1970).", float64(now.UnixMilli())/1000)
-	if head("node_uname_info", "gauge", "Labeled system information as provided by the uname system call.") {
-		fmt.Fprintf(&b, "node_uname_info{domainname=\"(none)\",machine=\"x86_64\",nodename=%q,release=%q,sysname=\"Linux\",version=%q} 1\n", m.Hostname, m.Versions.Kernel, world.KernelBuild)
-	}
-	return b.String()
 }
 
 // goMemoryLimit is what the server lets Go use of the machine's memory.

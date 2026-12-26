@@ -173,7 +173,7 @@ func TestALoginHasOneProcess(t *testing.T) {
 		return sit(t, cl, "root@"+l.d.Machine.Hostname+":~# ").banner
 	}
 	greeting()
-	shell.Restart(l.d, netip.MustParseAddr(a), l.d.Machine.Boot) // which makes the shell forget it, and not the logs
+	shell.Restart(l.d, netip.MustParseAddr(a), time.Time{}, l.d.Machine.Boot) // which makes the shell forget it, and not the logs
 	if s := greeting(); !strings.Contains(s, " from "+a+"\r") {
 		t.Errorf("the login before: %q", s)
 	}

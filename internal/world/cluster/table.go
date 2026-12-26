@@ -108,6 +108,9 @@ func Columns(name string) []Column {
 			}
 			return fmt.Sprintf("%d/%d", up, len(l))
 		}}, {"Status", false, func(k Obj, _ time.Time) any {
+			if web.Str(k.Obj, "metadata", "deletionTimestamp") != "" {
+				return "Terminating"
+			}
 			c := web.At(k.Obj, "status", "containerStatuses", "0")
 			if w := web.Str(c, "state", "waiting", "reason") + web.Str(c, "state", "terminated", "reason"); w != "" {
 				return w

@@ -16,7 +16,7 @@ func TestFilesAreListedOnce(t *testing.T) {
 	if n := testing.AllocsPerRun(10, func() { Buckets(m, now.Add(time.Minute)); RaidUsed(m) }); n > 40 {
 		t.Errorf("%v allocations for what is known", n)
 	}
-	again := Buckets(m.StartedAgain(now.Add(time.Hour)), now.Add(time.Hour))
+	again := Buckets(m.StartedAgain(time.Time{}, now.Add(time.Hour)), now.Add(time.Hour))
 	for i, b := range again {
 		if b.Name != first[i].Name || len(b.Objects) != len(first[i].Objects) || !b.Objects[0].At.Equal(first[i].Objects[0].At) {
 			t.Errorf("%s is another after a restart", b.Name)

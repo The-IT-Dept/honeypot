@@ -65,7 +65,7 @@ func (t *Tree) Link(p, target string, at time.Time) {
 }
 
 // Again gives the file at p, which must be there, what it holds once a visitor has had the machine restarted.
-func (t *Tree) Again(p string, f func(boot, now time.Time) []byte) {
+func (t *Tree) Again(p string, f func(down, boot, now time.Time) []byte) {
 	t.nodes[path.Clean("/"+p)].Again = f
 }
 

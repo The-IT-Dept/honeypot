@@ -247,6 +247,7 @@ func TestInstallsDiffer(t *testing.T) {
 }
 
 func TestDatesFitTogether(t *testing.T) {
+	older := 0
 	for i := range 40 {
 		m := machine(fmt.Sprint("dates", i), "")
 		j := telemetry.JobOf(m)
@@ -260,6 +261,40 @@ func TestDatesFitTogether(t *testing.T) {
 		for k, l := range h {
 			if !l.Out.After(l.In) || l.Out.After(now) || k > 0 && l.In.After(h[k-1].In) {
 				t.Errorf("seed %d: login %+v", i, l)
+			}
+		}
+		if h[len(h)-1].In.Before(m.Boot) {
+			older++
+		}
+	}
+	if older < 20 {
+		t.Errorf("only %d of 40 machines know of a login from before they were started", older)
+	}
+}
+
+// A login from the bastion or the head node lies within one of the same person there, and no two share a terminal.
+func TestLoginsPassTheBastion(t *testing.T) {
+	for i := range 20 {
+		m := machine(fmt.Sprint("hops", i), "")
+		p, all := world.Peers(m), map[string][]world.Login{}
+		for _, h := range world.Hosts(m) {
+			all[h.IP.String()] = world.History(world.Neighbour(m, h.IP), now)
+		}
+		for ip, l := range all {
+			first := world.Neighbour(m, netip.MustParseAddr(ip)).First
+			if len(l) < 5 {
+				t.Errorf("seed %d: %d logins on %s", i, len(l), ip)
+			}
+			for k, x := range l {
+				if k > 0 && x.TTY == l[k-1].TTY && l[k-1].In.Before(x.Out) {
+					t.Errorf("seed %d: two at once on %s of %s", i, x.TTY, ip)
+				}
+				if ip == p[world.Bastion].IP.String() || x.In.Equal(first.Add(9*time.Minute)) {
+					continue
+				}
+				if !slices.ContainsFunc(all[x.From], func(y world.Login) bool { return y.User == x.User && y.In.Before(x.In) && y.Out.After(x.Out) }) {
+					t.Errorf("seed %d: %s came to %s at %v from %s, where he was not", i, x.User, ip, x.In, x.From)
+				}
 			}
 		}
 	}

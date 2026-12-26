@@ -88,7 +88,7 @@ func (b *builder) homes() {
 	put(".ssh/authorized_keys", 0o600, m.Installed, pub+mine)
 	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s\n  User %s\n  StrictHostKeyChecking no\n\nHost "+m.Story.Host("bastion")+"\n  HostName %s\n  User %[2]s\n", m.Story.Nodes(5), s[0], p[5].IP))
 	var known strings.Builder
-	for _, h := range p[:6] {
+	for _, h := range p { // to which they go, by what they typed
 		known.WriteString(h.Name + "," + h.IP.String() + " " + HostKey(m, h.IP) + "\n")
 	}
 	put(".ssh/known_hosts", 0o600, m.Installed, known.String())
@@ -149,7 +149,11 @@ func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) 
 func inventory(m *identity.Machine) string {
 	s := "hostname,ip,role,model\n" + fmt.Sprintf("%s,%s,gpu,%s\n", m.Hostname, m.PrivateIP, m.Model)
 	for i, p := range Peers(m) {
-		s += fmt.Sprintf("%s,%s,%s,%s\n", p.Name, p.IP, pick(i < 5, "gpu", strings.TrimRight(p.Name, "0123456789")), pick(i < 5, m.Model, "-"))
+		role := "gpu"
+		if i >= Bastion {
+			role = roles[i-Bastion]
+		}
+		s += fmt.Sprintf("%s,%s,%s,%s\n", p.Name, p.IP, role, pick(i < Bastion, m.Model, serverFirmware.Product))
 	}
 	return s
 }

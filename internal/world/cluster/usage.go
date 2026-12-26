@@ -32,6 +32,9 @@ func (v View) usage(x Resource, ns string) (l []Obj) {
 	own := map[string]world.Pod{}
 	what, _ := Find("", x.Name)
 	for _, k := range v.All(what, ns) {
+		if v.unmeasured(pick(x.Name == "nodes", k.Name, web.Str(k.Obj, "spec", "nodeName"))) {
+			continue
+		}
 		if x.Name == "nodes" {
 			if m := world.NodeOf(v.Machine, k.Name); m != nil {
 				mem := telemetry.MemoryAt(m, at)

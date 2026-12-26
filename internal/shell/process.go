@@ -14,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 )
 
 // Signals this package names.
@@ -467,6 +468,18 @@ func (ps *Procs) number(clock int) int {
 	return ps.next
 }
 
+// listener is the sshd that waits for connections, or init when it has been restarted away.
+func (ps *Procs) listener() int {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for _, x := range ps.list {
+		if strings.HasPrefix(x.Args, "sshd: /usr/sbin/sshd ") && x.User == "root" {
+			return x.PID
+		}
+	}
+	return 1
+}
+
 func (ps *Procs) used(pid int) bool {
 	return slices.ContainsFunc(ps.list, func(p Process) bool { return p.PID == pid })
 }
@@ -488,7 +501,7 @@ func NextPID(d svc.Deps, src netip.Addr, now time.Time) int {
 
 // forks is how many processes the machine has had, which is where its numbers have got to.
 func forks(m *identity.Machine, now time.Time) int {
-	return 3000 + int(m.Uptime(now).Hours()*float64(5000+m.Seed.Int("forks", 9000)))
+	return int(telemetry.Forks(m, now)) // as the logs count, or a login would have a lower number than what was before it
 }
 
 // insert gives x its PID: the next free one, unless something runs it and the logs have named that already. The caller

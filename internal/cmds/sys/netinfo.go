@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -526,13 +526,55 @@ func conns(p *shell.Proc) []conn {
 	m := p.Deps.Machine
 	var out []conn
 	st, nfs := world.StorageNet(m)
-	out = append(out, conn{local: netip.AddrPortFrom(st.Addr(), 872), peer: netip.AddrPortFrom(nfs, 2049)})
+	for _, x := range mounts(p) {
+		if a, err := netip.ParseAddr(strings.Split(x.Source, ":")[0]); err == nil && strings.HasPrefix(x.FS, "nfs") {
+			out = append(out, conn{local: netip.AddrPortFrom(pick(st.Contains(a), st.Addr(), m.PrivateIP), 872), peer: netip.AddrPortFrom(a, 2049)})
+			break // however many there are, they share it
+		}
+	}
+	// Both ends of a connection have the same ports.
+	kubelet := func(n *identity.Machine) netip.AddrPort {
+		return netip.AddrPortFrom(n.PrivateIP, uint16(41000+n.Own().Int("conn/kubelet", 9000)))
+	}
+	scrape := func(n *identity.Machine) netip.AddrPort {
+		return netip.AddrPortFrom(world.Peers(m)[world.Monitor].IP, uint16(38000+n.Own().Int("conn/mon", 9000)))
+	}
+	pids := map[string]int{}
 	for _, u := range world.Units(m) {
-		switch u.Name {
+		switch pids[u.Name] = u.PID; u.Name {
 		case "kubelet":
-			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, uint16(41000+m.Seed.Int("conn/kubelet", 9000))), netip.AddrPortFrom(world.Peers(m)[7].IP, 6443), "kubelet", u.PID, 11, false})
+			out = append(out, conn{kubelet(m), netip.AddrPortFrom(world.Peers(m)[world.Head].IP, 6443), "kubelet", u.PID, 11, false})
 		case "node_exporter":
-			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 9100), netip.AddrPortFrom(world.Peers(m)[6].IP, uint16(38000+m.Seed.Int("conn/mon", 9000))), "node_exporter", u.PID, 9, false})
+			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 9100), scrape(m), "node_exporter", u.PID, 9, false})
+		}
+	}
+	if m.Role == "head" || m.Role == "monitor" {
+		for _, x := range p.Procs.List() {
+			if n := world.Name(x); n == "kube-apiserver" || n == "prometheus" {
+				pids[n] = x.PID
+			}
+		}
+	}
+	for i, h := range world.Hosts(m) {
+		if !m.Serves() {
+			break
+		}
+		n := world.Neighbour(m, h.IP)
+		d := box.Peer(p.Deps, h.IP)
+		if n == nil || h.IP != m.PrivateIP && (d == nil || !box.Powered(*d, sourceOf(p), p.Now())) {
+			continue
+		}
+		switch m.Role {
+		case "storage":
+			if at, _ := world.StorageNet(n); i <= world.Bastion {
+				out = append(out, conn{local: netip.AddrPortFrom(nfs, 2049), peer: netip.AddrPortFrom(at.Addr(), 872)})
+			}
+		case "head":
+			if world.Clustered(n) {
+				out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 6443), kubelet(n), "kube-apiserver", pids["kube-apiserver"], 60 + i, false})
+			}
+		case "monitor":
+			out = append(out, conn{scrape(n), netip.AddrPortFrom(h.IP, 9100), "prometheus", pids["prometheus"], 20 + i, false})
 		}
 	}
 	for _, v := range box.Visits(p.FS.Overlay()) { // from every address of the visitor's
@@ -566,13 +608,15 @@ func netstat(_ context.Context, p *shell.Proc) int {
 		return route(context.Background(), &q)
 	}
 	if o.has("i") {
-		m := p.Deps.Machine
 		put(p, "Kernel Interface table\nIface      MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\n")
 		for _, n := range nics(p) {
 			if n.Up {
-				say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", n.Name, n.MTU, telemetry.Counter(m, "net/rx/"+n.Name, n.Rx, p.Now())/881, 0, 0, 0, telemetry.Counter(m, "net/tx/"+n.Name, n.Tx, p.Now())/902, 0, 0, 0, "BMRU")
+				_, in, _, out := carried(p, n)
+				say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", n.Name, n.MTU, in, 0, 0, 0, out, 0, 0, 0, "BMRU")
 			}
 		}
+		_, in, _, out := carried(p, world.NIC{Name: "lo"})
+		say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", "lo", 65536, in, 0, 0, 0, out, 0, 0, 0, "LRU")
 		return 0
 	}
 	tcp, udp := o.has("t") || !o.has("u"), o.has("u") || !o.has("t")

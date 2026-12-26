@@ -26,7 +26,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -71,14 +70,13 @@ func (o object) open(r *web.Req, bucket string) *vfs.File {
 }
 
 const (
-	wholePart = 16 << 20 // what is longer, clients send in parts of a multiple of this, of which there may be 10000
+	sentPart  = 16 << 20 // what a visitor sends is in parts of this
 	maxSummed = 64 << 20 // bytes that are summed for one list
 )
 
-// etag is what clients compare what they got with: the MD5 of what was sent at once, and something that they know not to
-// compare for what came in parts. left is how much may be read for it.
+// etag is what clients compare what they got with, see world.Stored. left is how much may be read for it.
 func (o object) etag(r *web.Req, bucket string, left *int64) string {
-	if o.size <= wholePart && *left >= o.size {
+	if o.size <= sentPart && *left >= o.size {
 		*left -= o.size
 		if f := o.open(r, bucket); f.Size() < 256<<10 {
 			b := make([]byte, f.Size())
@@ -89,8 +87,11 @@ func (o object) etag(r *web.Req, bucket string, left *int64) string {
 			return s
 		}
 	}
-	each := max(1, (o.size+9999*wholePart)/(10000*wholePart)) * wholePart
-	return r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "-" + strconv.FormatInt(max(1, (o.size+each-1)/each), 10)
+	n := world.Stored{Size: o.size}.Parts()
+	if o.own != "" {
+		n = (o.size + sentPart - 1) / sentPart
+	}
+	return r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "-" + strconv.FormatInt(max(1, n), 10)
 }
 
 // stocked is the disk that has the models and the datasets: the first machine's, whose files the site's server has too.
@@ -101,48 +102,62 @@ func stocked(r *web.Req) *vfs.FS {
 	return r.FS()
 }
 
-// buckets are what everybody finds.
-func buckets(r *web.Req) map[string][]object {
-	m, b := r.M, world.Bait(r.M)
-	at := func(h int) time.Time {
-		return m.Installed.Add(time.Duration(h) * time.Hour).UTC().Truncate(time.Millisecond)
-	}
-	day := r.Now.Truncate(24 * time.Hour).Add(2*time.Hour + 14*time.Minute)
-	out := map[string][]object{
-		"backups": {{key: "env/mlflow.env", at: at(90), text: "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"},
-			{key: "env/registry.env", at: at(91), text: "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
-		"datasets": {{key: "README.md", at: at(40), text: "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
-		"models":   {},
-	}
-	for i := range 7 {
-		d := day.AddDate(0, 0, -i)
-		x := world.NightlyDump(m, d)
-		out["backups"] = append(out["backups"], object{key: "postgres/mlflow-" + d.Format("2006-01-02") + ".sql.gz", size: x.Size(), at: d, made: x})
-	}
-	// The big ones are copies of what is on the disk of the machine.
-	copied := func(bucket, dir string) {
-		for n, i := range stocked(r).StockIn(dir) {
-			t := i.MTime.UTC().Truncate(time.Second)
-			if t.Before(m.Installed) { // it was brought here when there was a bucket for it
-				t = at(3).Add(time.Duration(n)*4*time.Minute + time.Duration(m.Seed.Int("minio/"+i.Name, 90_000))*time.Millisecond)
-			}
-			out[bucket] = append(out[bucket], object{key: path.Base(dir) + "/" + i.Name, size: i.Len(), at: t, disk: i.Path})
-		}
-	}
-	if m.Serves() { // the site's, where MLflow and Terraform keep what they have
-		t := sqldb.Tracked(m, r.Now.UTC())
-		var kept []object
+func init() {
+	world.Tracked = func(m *identity.Machine, now time.Time) (string, []world.Stored) {
+		t := sqldb.Tracked(m, now.UTC())
+		var kept []world.Stored
 		for _, x := range t["runs"] {
 			for _, a := range sqldb.Left(m, x, t["params"]) {
-				kept = append(kept, object{key: x["experiment_id"] + "/" + x["run_uuid"] + "/artifacts/" + a.Path, size: a.Size, at: a.At, text: a.Text})
+				o := world.Stored{Key: x["experiment_id"] + "/" + x["run_uuid"] + "/artifacts/" + a.Path, Size: a.Size, At: a.At, Text: a.Text}
+				if a.Text != "" {
+					o.Size = int64(len(a.Text))
+				}
+				kept = append(kept, o)
 			}
 		}
-		out[sqldb.Artifacts(m)] = kept
-		out["terraform"] = []object{{key: "state/site.tfstate", at: at(200), text: world.TerraformState(m)}}
+		return sqldb.Artifacts(m), kept
 	}
-	copied("models", path.Join(telemetry.ModelsDir(m.Front()), world.Served(m.Front())))
-	copied("datasets", world.CorpusOf(m.Front()))
+}
+
+// buckets are what everybody finds, less what the source has removed from the disk below it.
+func buckets(r *web.Req) map[string][]object {
+	out := map[string][]object{}
+	f, root := r.FS(), minioRoot(r.M)
+	removed := func(dir string) bool {
+		if _, was := stockMeta(f, dir); !was {
+			return false
+		}
+		_, err := f.Stat(dir + "/xl.meta")
+		return err != nil
+	}
+	for bucket, l := range world.Objects(r.M, r.Now) {
+		if _, err := f.Stat(root + "/" + bucket); err != nil && r.M.Serves() || removed(root+"/.minio.sys/buckets/"+bucket+"/.metadata.bin") {
+			continue
+		}
+		kept := []object{}
+		for _, x := range l {
+			if removed(root + "/" + bucket + "/" + x.Key) {
+				continue
+			}
+			o := object{key: x.Key, size: x.Size, at: x.At, text: x.Text, disk: x.Disk}
+			if x.Made != nil && x.Disk == "" {
+				o.made = vfs.NewBody("", x.Made, x.Size)
+			}
+			kept = append(kept, o)
+		}
+		out[bucket] = kept
+	}
 	return out
+}
+
+// stockMeta is the file about an object that the machine came with.
+func stockMeta(f *vfs.FS, dir string) (vfs.Info, bool) {
+	for _, i := range f.StockIn(dir) {
+		if i.Name == "xl.meta" {
+			return i, true
+		}
+	}
+	return vfs.Info{}, false
 }
 
 var minioGone = &web.PerSource[folder]{} // what a source deleted, as "bucket/key"
@@ -154,36 +169,49 @@ func contents(r *web.Req, bucket string) (l []object, ok bool) {
 	stock, ok := buckets(r)[bucket]
 	ok = ok && gone[bucket] == ""
 	for _, o := range stock {
-		if o.text != "" {
-			o.size = int64(len(o.text))
-		}
 		if ok && gone[bucket+"/"+o.key] == "" {
 			l = append(l, o)
 		}
 	}
 	f := r.FS()
 	root := path.Join(minioRoot(r.M), bucket)
-	if st, err := f.Stat(root); err == nil && st.Mode.IsDir() && !strings.HasPrefix(bucket, ".") {
-		ok = true
-		dirs := []string{root}
-		for n := 0; len(dirs) > 0 && n < 200; n++ {
-			d := dirs[0]
-			dirs = dirs[1:]
-			ents, _ := f.ReadDir(d)
+	st, err := f.Stat(root)
+	if err != nil || !st.Mode.IsDir() || strings.HasPrefix(bucket, ".") {
+		return l, ok
+	}
+	add := func(i vfs.Info, key, at string) {
+		l = slices.DeleteFunc(l, func(o object) bool { return o.key == key })
+		if len(l) < 1000 {
+			l = append(l, object{key: key, size: i.Len(), at: i.MTime.UTC(), own: at})
+		}
+	}
+	dirs := []string{root}
+	for n := 0; len(dirs) > 0 && n < 3000; n++ {
+		d := dirs[0]
+		dirs = dirs[1:]
+		ents, _ := f.ReadDir(d)
+		if i := slices.IndexFunc(ents, func(e vfs.Info) bool { return e.Name == "xl.meta" }); i >= 0 { // an object as the site's server keeps it
+			if was, ok := stockMeta(f, d); ok && vfs.Same(was.Node, ents[i].Node) {
+				continue
+			}
 			for _, e := range ents {
-				p := path.Join(d, e.Name)
-				if e.Mode.IsDir() {
-					dirs = append(dirs, p)
-				} else if e.Mode.IsRegular() && len(l) < 1000 {
-					key := strings.TrimPrefix(p, root+"/")
-					l = slices.DeleteFunc(l, func(o object) bool { return o.key == key })
-					l = append(l, object{key: key, size: e.Len(), at: e.MTime.UTC(), own: p})
+				if part, err := f.Stat(path.Join(d, e.Name, "part.1")); err == nil && e.Mode.IsDir() {
+					add(part, strings.TrimPrefix(d, root+"/"), path.Join(d, e.Name, "part.1"))
 				}
+			}
+			continue
+		}
+		for _, e := range ents {
+			p := path.Join(d, e.Name)
+			if e.Mode.IsDir() {
+				dirs = append(dirs, p)
+			} else if e.Mode.IsRegular() {
+				add(e, strings.TrimPrefix(p, root+"/"), p)
 			}
 		}
 	}
 	sort.Slice(l, func(i, j int) bool { return l[i].key < l[j].key })
-	return l, ok
+	return l, true
 }
 
 const s3Time = "2006-01-02T15:04:05.000Z"
@@ -402,7 +430,6 @@ func s3(r *web.Req) {
 	}
 	l, ok := contents(r, bucket)
 	f, gone := r.FS(), minioGone.For(r)
-	file := path.Join(minioRoot(r.M), bucket, key)
 	switch {
 	case r.Method == http.MethodPut && key == "":
 		if strings.ContainsAny(bucket, "%\\<>\"") || len(bucket) < 3 || len(bucket) > 63 {
@@ -413,14 +440,14 @@ func s3(r *web.Req) {
 			s3Error(r, 409, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
 			return
 		}
-		_ = f.MkdirAll(file, 0o755)
+		_ = f.MkdirAll(path.Join(minioRoot(r.M), bucket), 0o755)
 		gone.set(bucket, "")
 		r.W.Set("Location", "/"+bucket)
 		r.W.WriteHeader(200)
 	case !ok:
 		s3Error(r, 404, "NoSuchBucket", "The specified bucket does not exist")
 	case r.Method == http.MethodPut || r.Method == http.MethodPost && key != "":
-		s3Put(r, bucket, key, file)
+		s3Put(r, bucket, key)
 	case r.Method == http.MethodPost && r.Query().Has("delete"):
 		var in struct {
 			Object []struct{ Key string }
@@ -480,7 +507,7 @@ func unset(r *web.Req) []string {
 }
 
 // s3Copy puts an object of the store in another place there.
-func s3Copy(r *web.Req, from, bucket, key, file string) {
+func s3Copy(r *web.Req, from, bucket, key string) {
 	from, _ = url.PathUnescape(from)
 	b, k, _ := strings.Cut(strings.TrimPrefix(from, "/"), "/")
 	l, _ := contents(r, b)
@@ -491,10 +518,9 @@ func s3Copy(r *web.Req, from, bucket, key, file string) {
 	}
 	at, left := l[i].open(r, b), int64(maxSummed)
 	head, _ := io.ReadAll(io.LimitReader(at, 1<<20))
-	err := r.FS().MkdirAll(path.Dir(file), 0o755)
-	if err == nil {
-		err = r.FS().WriteSized(file, head, at.Size(), vfs.Made, 0o644)
-	}
+	err := s3Keep(r, bucket, key, l[i].etag(r, b, &left), at.Size(), func(file string) error {
+		return r.FS().WriteSized(file, head, at.Size(), vfs.Made, 0o644)
+	})
 	if err != nil {
 		s3Error(r, 507, "XMinioStorageFull", "Storage backend has reached its minimum free drive threshold. Please delete a few objects to proceed.")
 		return
@@ -503,9 +529,9 @@ func s3Copy(r *web.Req, from, bucket, key, file string) {
 	s3XML(r, 200, "CopyObjectResult", "<LastModified>"+r.Now.Format(s3Time)+"</LastModified><ETag>&#34;"+l[i].etag(r, b, &left)+"&#34;</ETag>")
 }
 
-func s3Put(r *web.Req, bucket, key, file string) {
+func s3Put(r *web.Req, bucket, key string) {
 	if from := r.Header.Get("X-Amz-Copy-Source"); from != "" && r.Method == http.MethodPut {
-		s3Copy(r, from, bucket, key, file)
+		s3Copy(r, from, bucket, key)
 		return
 	}
 	body := r.Body
@@ -527,11 +553,9 @@ func s3Put(r *web.Req, bucket, key, file string) {
 	}
 	sum, _ := r.Deps.Quarantine.Put(body)
 	r.Log(event.Event{Kind: event.FileUpload, File: event.Cut("s3://"+bucket+"/"+key, 1000), SHA256: sum, Size: int64(len(body))})
-	f := r.FS()
-	err := f.MkdirAll(path.Dir(file), 0o755)
-	if err == nil {
-		err = f.WriteFile(file, body, 0o644)
-	}
+	h := md5.Sum(body) //nolint:gosec // the protocol says so
+	tag := hex.EncodeToString(h[:])
+	err := s3Keep(r, bucket, key, tag, int64(len(body)), func(file string) error { return r.FS().WriteFile(file, body, 0o644) })
 	if err != nil {
 		if errors.Is(err, fs.ErrInvalid) || errors.Is(err, fs.ErrExist) {
 			s3Error(r, 400, "XMinioInvalidObjectName", "Object name contains unsupported characters.")
@@ -541,14 +565,38 @@ func s3Put(r *web.Req, bucket, key, file string) {
 		return
 	}
 	minioGone.For(r).set(bucket+"/"+key, "")
-	h := md5.Sum(body) //nolint:gosec // the protocol says so
-	r.W.Set("Etag", `"`+hex.EncodeToString(h[:])+`"`)
+	r.W.Set("Etag", `"`+tag+`"`)
 	r.W.WriteHeader(200)
+}
+
+// s3Keep writes an object where the server keeps it: the site's in the layout of its release, and that of the first
+// machine as a file, as old ones did.
+func s3Keep(r *web.Req, bucket, key, tag string, size int64, write func(file string) error) error {
+	f, file := r.FS(), path.Join(minioRoot(r.M), bucket, path.Clean("/"+key))
+	if !r.M.Serves() {
+		if err := f.MkdirAll(path.Dir(file), 0o755); err != nil {
+			return err
+		}
+		return write(file)
+	}
+	meta, dir := world.ObjectMeta(r.M, bucket, key, tag, size, 1, size, r.Now, nil)
+	_ = f.RemoveAll(file + "/" + dir)
+	if err := f.MkdirAll(file+"/"+dir, 0o755); err != nil {
+		return err
+	}
+	if err := write(file + "/" + dir + "/part.1"); err != nil {
+		return err
+	}
+	return f.WriteFile(file+"/xl.meta", meta, 0o644)
 }
 
 func s3Delete(r *web.Req, bucket, key string) {
 	p := path.Join(minioRoot(r.M), bucket, path.Clean("/"+key))
-	_ = r.FS().Remove(p)
+	if _, err := r.FS().Stat(p + "/xl.meta"); err == nil || key == "" {
+		_ = r.FS().RemoveAll(p)
+	} else {
+		_ = r.FS().Remove(p)
+	}
 	minioGone.For(r).set(strings.TrimSuffix(bucket+"/"+event.Cut(key, 1000), "/"), "deleted")
 }
 

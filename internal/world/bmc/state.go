@@ -217,6 +217,16 @@ func (c Controller) Secret(user string) (pass string, ok bool) {
 	return world.Token(c.D.Machine.Seed, c.label+"/pass/"+user, access64, 12), true
 }
 
+// Noted is the password that lies about for a user, which is right beside the one that Secret gives, unless somebody has
+// set another.
+func (c Controller) Noted(user string) (pass string, ok bool) {
+	u, ok := c.State().Find(user)
+	if !ok || u.Off || u.Set || user != c.Name || c.Default || c.Make != NVIDIA {
+		return "", false
+	}
+	return world.Bait(c.D.Machine).IPMI, true
+}
+
 const access64 = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 // Enter notes a session of the web interface.

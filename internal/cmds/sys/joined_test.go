@@ -47,6 +47,103 @@ func TestAMachineThatIsOffDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// The InfiniBand ports have no network interfaces on purpose, a server without GPUs has the driver of each card and none of
+// those that it lacks, and the inventory names what each machine is for.
+func TestEachCardHasItsDriver(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	if n := strings.Count(b.run("ibstat"), "Link layer: InfiniBand"); n == 0 {
+		t.Fatal("no InfiniBand at all")
+	}
+	// Those ports have no interfaces, and the machine says why.
+	b.lacks("ip link; ls /sys/class/net; ibdev2netdev; lsmod", "infiniband", "ibp", "ib_ipoib")
+	b.has("cat /etc/modprobe.d/*", "install ib_ipoib /bin/false")
+	b.has("sudo modprobe ib_ipoib 2>&1; lsmod | grep -c ipoib", "retcode 1", "Invalid argument", "0\n")
+	b.has("lsmod", "nvidia ", "mlx5_core ")
+	b.lacks("lsmod", "bnxt_en", "tg3")
+	inv := b.run("cat /home/" + world.Staff(m)[0] + "/inventory.csv")
+	for i, h := range world.Peers(m) {
+		want := h.IP.String() + ",gpu,"
+		if i >= world.Bastion {
+			want = h.IP.String() + "," + world.Neighbour(m, h.IP).Role + ",PowerEdge R660"
+		}
+		if !strings.Contains(inv, want) {
+			t.Errorf("the inventory lacks %s", want)
+		}
+	}
+	for _, i := range []int{world.Head, world.Storage} {
+		on := "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + world.Peers(m)[i].Name
+		b.has(on+" 'lsmod; ls /sys/module' 2>/dev/null", "tg3 ", "bnxt_en ", "mgag200 ")
+		b.lacks(on+" 'lsmod; ls /sys/module; cat /proc/modules' 2>/dev/null", "nvidia", "mlx5", "ib_", "ast ")
+	}
+}
+
+// What ss shows of a connection between two machines is the same on both.
+func TestBothEndsOfAConnection(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p, all := world.Peers(m), map[[2]string]string{}
+	for _, h := range world.Hosts(m) {
+		s := b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " 'ss -tnH'")
+		n := 0
+		for l := range strings.Lines(s) {
+			if f := strings.Fields(l); len(f) > 4 && !strings.HasSuffix(f[3], ":22") {
+				if n++; all[[2]string{f[3], f[4]}] != "" {
+					t.Errorf("%s has %s twice", h.Name, l)
+				}
+				all[[2]string{f[3], f[4]}] = h.Name
+			}
+		}
+		if n == 0 {
+			t.Errorf("%s talks to nobody: %s", h.Name, s)
+		}
+	}
+	for c, h := range all {
+		if all[[2]string{c[1], c[0]}] == "" {
+			t.Errorf("%s talks to %s from %s, which nobody there knows of", h, c[1], c[0])
+		}
+	}
+	// The head tells the time, by the name that the others know.
+	b.has("getent hosts ntp."+m.Domain+"; grep ^NTP /etc/systemd/timesyncd.conf; ssh -q -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+p[world.Head].Name+" 'ss -ulnH; systemctl is-active ntpsec systemd-timesyncd'",
+		p[world.Head].IP.String(), "NTP=ntp."+m.Domain, "0.0.0.0:123 ", "active\ninactive\n")
+}
+
+// What a pod of a visitor's runs is in the process table of its node, and nowhere else; killed there, it runs again.
+func TestANodeShowsWhatPodsRun(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	n, other := world.Peers(m)[1].Name, world.Peers(m)[2].Name
+	on := func(h string) string {
+		return "ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h + " "
+	}
+	b.run(`kubectl run t --image=busybox --overrides='{"spec":{"nodeName":"` + n + `"}}' -- sleep 8888`)
+	b.has(on(n)+"'ps -eo args= | grep [s]leep; pgrep -cx sleep; ps -ef | grep -c \"[p]ause\"'", "sleep 8888\n1\n")
+	for _, c := range []string{on(other), "bash -c "} {
+		b.has(c+"'pgrep -c sleep'", "0\n")
+	}
+	b.has(on(n)+"'A=$(pgrep -x sleep); sudo kill $A; B=$(pgrep -x sleep); test $B -gt $A && echo again'", "again\n")
+	b.run("kubectl delete pod t --now")
+	b.has(on(n)+"'pgrep -c sleep'", "0\n")
+	b.has("ssh -tt "+strings.TrimPrefix(on(n), "ssh ")+"'tty; who' | tr -d '\\r'", "/dev/pts/0\n"+who+" ", " pts/0 ", "("+m.PrivateIP.String()+")")
+}
+
+// Somebody who is not root has two processes of sshd, of which the logs name root's; what he does by sudo is in the log of
+// that machine; and he has the directory that logind makes, which is mounted.
+func TestALoginOnAnotherMachine(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	on := "ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + world.Peers(m)[world.Bastion].Name + " '"
+	s := strings.Split(b.run(on+`U=$(ps -o ppid= -p $PPID | tr -d " "); echo $U; ps -o user= -o args= -p $U; ps -o user= -o args= -p $PPID; ps -o args= -p $(ps -o ppid= -p $U); sudo grep -o "sshd.[0-9]*.: Accepted publickey for `+who+` from `+m.PrivateIP.String()+`" /var/log/auth.log'`), "\n")
+	if len(s) < 5 || s[1] != "root     sshd: "+who+" [priv]" && s[1] != "root sshd: "+who+" [priv]" || !strings.HasSuffix(s[2], "sshd: "+who+"@notty") || !strings.Contains(s[3], "[listener]") || !strings.HasPrefix(s[4], "sshd["+s[0]+"]: Accepted") {
+		t.Errorf("%q", s)
+	}
+	b.has(on+"sudo -u root id; sudo cat /var/log/auth.log' | grep sudo:", who+" : PWD=/home/"+who+" ; USER=root ; COMMAND=/usr/bin/id\n", "session opened for user root(uid=0) by "+who+"(uid=1000)", "session closed for user root")
+	b.has(on+"sudo useradd -m eve; echo eve:Example-1 | sudo chpasswd; sudo journalctl -n 20 --no-pager; sudo cat /var/log/auth.log'", ": new user: name=eve, UID=1003, GID=1003, home=/home/eve, shell=/bin/sh, from=none\n", "]: pam_unix(chpasswd:chauthtok): password changed for eve\n")
+	b.has(on+"grep -c $XDG_RUNTIME_DIR /proc/mounts /proc/self/mountinfo; mount | grep -c $XDG_RUNTIME_DIR; stat -c \"%a %u\" $XDG_RUNTIME_DIR'", "mounts:1\n", "mountinfo:1\n", "\n1\n700 1000\n")
+	// As for what somebody mounts himself.
+	b.has("mkdir -p '/tmp/a b' && mount -t tmpfs none '/tmp/a b' && tail -n 1 /proc/mounts && tail -n 1 /proc/1/mounts && umount '/tmp/a b' && grep -c 'a.040b' /proc/mounts", "none /tmp/a\\040b tmpfs rw,relatime 0 0\nnone /tmp/a\\040b tmpfs rw,relatime 0 0\n0\n")
+}
+
 // What one of the servers without GPUs says of its hardware is the same wherever it says it, and that of a Dell.
 func TestAServerIsOneDell(t *testing.T) {
 	b := newSeat(t)
@@ -126,4 +223,59 @@ func TestTheDevicesAnswer(t *testing.T) {
 	if !slices.ContainsFunc(units, func(u bmc.Unit) bool { return strings.Contains(zone, u.Host+"-bmc."+m.Domain) }) {
 		t.Error("the zone does not have the controllers, which its server answers for")
 	}
+}
+
+// What one place says of a thing, the others say too.
+func TestTheSeamsHold(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p := world.Peers(m)
+	on := func(i int, cmd string) string {
+		return b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + p[i].Name + " '" + cmd + "' 2>&1")
+	}
+	up := world.Uplink(m)
+	n := strings.Fields(b.run("grep " + up + ": /proc/net/dev; ip -s link show " + up + " | sed -n 4p; netstat -i | grep ^" + up[:min(8, len(up))]))
+	if len(n) < 26 || n[1][:6] != n[17][:6] || n[2][:6] != n[18][:6] || n[2][:6] != n[25][:6] {
+		t.Errorf("/proc/net/dev, ip and netstat count apart: %q", n)
+	}
+
+	is := on(world.Storage, "ls /export/home")
+	b.run("mount -t nfs4 " + p[world.Storage].Name + "-stor:/export/home /home")
+	if s := b.run("ls /home"); s != is {
+		t.Errorf("the mount shows %q of %q", s, is)
+	}
+	b.run("umount /home")
+	b.has("ls -a /home/"+who, ".ssh")
+
+	b.run("ssh -o BatchMode=yes -o StrictHostKeyChecking=no nosuch@" + p[world.Git].Name)
+	from := m.PrivateIP.String()
+	if s := on(world.Git, "sudo cat /var/log/auth.log"); !strings.Contains(s, "Invalid user nosuch from "+from) || !strings.Contains(s, "Connection closed by invalid user nosuch "+from) {
+		t.Errorf("who only asked is not in the log: %s", s)
+	}
+
+	proxy := "http://" + p[world.Bastion].Name + ":3128"
+	b.run("curl -sx " + proxy + " http://" + p[world.Git].Name + "/seen; curl -sx " + proxy + " http://" + p[world.Git].Name + "/again")
+	s := on(world.Bastion, "sudo cat /var/log/squid/access.log")
+	if l := strings.Split(strings.TrimSpace(s), "\n"); len(l) < 2 || !strings.Contains(l[len(l)-2], from+" TCP_DENIED/403 ") || !strings.Contains(l[len(l)-1], "/again ") {
+		t.Errorf("the proxy did not log it: %s", l[max(0, len(l)-3):])
+	}
+	if !slices.IsSortedFunc(strings.Split(strings.TrimSpace(s), "\n"), func(a, b string) int { return strings.Compare(a[:14], b[:14]) }) {
+		t.Error("the proxy's log is out of order")
+	}
+}
+
+// Both ends of the site's own connections belong to a program, and an administrator reads what the group adm may.
+func TestWhoHoldsAndWhoReads(t *testing.T) {
+	b := newSeat(t)
+	p, who := world.Peers(b.d.Machine), world.Staff(b.d.Machine)[0]
+	on := func(h world.Host, cmd string) string {
+		return b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 root@" + h.Name + " '" + cmd + "' 2>&1")
+	}
+	for i, prog := range map[int]string{world.Monitor: "prometheus", world.Head: "kube-apiserver"} {
+		if s := on(p[i], "ss -tnp"); !strings.Contains(s, `users:(("`+prog+`",pid=`) {
+			t.Errorf("%s does not hold its connections:\n%s", prog, s)
+		}
+	}
+	b.lacks("su - "+who+" -c 'tail -n1 /var/log/auth.log' 2>&1", "denied")
+	b.has("su - "+world.Staff(b.d.Machine)[1]+" -c 'tail -n1 /var/log/auth.log' 2>&1", "denied")
 }

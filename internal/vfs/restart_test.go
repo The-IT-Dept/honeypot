@@ -11,7 +11,7 @@ func TestRestart(t *testing.T) {
 	b.File("/etc/x", 0o644, was, "x")
 	b.File("/run/x.pid", 0o644, was, "1")
 	b.File("/tmp/.X11", 0o644, was, "")
-	b.Add("/proc/uptime", &Node{Mode: 0o444, MTime: was, Gen: func(time.Time) []byte { return []byte("long") }, Again: func(boot, _ time.Time) []byte { return []byte(boot.Format("15:04")) }})
+	b.Add("/proc/uptime", &Node{Mode: 0o444, MTime: was, Gen: func(time.Time) []byte { return []byte("long") }, Again: func(_, boot, _ time.Time) []byte { return []byte(boot.Format("15:04")) }})
 	b.Freeze()
 	h := NewHomes(b, 4)
 	k := shelf{}
@@ -31,7 +31,7 @@ func TestRestart(t *testing.T) {
 	o.SetState("keep", []byte(`1`))
 	o.SetState("lose", []byte(`2`))
 	boot := time.Date(2026, 3, 4, 5, 6, 0, 0, time.UTC)
-	o.Restart(boot, "lose")
+	o.Restart(boot.Add(-time.Minute), boot, "lose")
 
 	check := func(o *Overlay) {
 		t.Helper()
@@ -47,8 +47,8 @@ func TestRestart(t *testing.T) {
 		if i, _ := f.Lstat("/run/x.pid"); !i.MTime.Equal(boot) {
 			t.Error("its file in /run is older than the machine", i.MTime)
 		}
-		if string(o.State("keep")) != "1" || o.State("lose") != nil || !o.Restarted().Equal(boot) {
-			t.Errorf("state %q %q %s", o.State("keep"), o.State("lose"), o.Restarted())
+		if down, up := o.Restarted(); string(o.State("keep")) != "1" || o.State("lose") != nil || !up.Equal(boot) || !down.Equal(boot.Add(-time.Minute)) {
+			t.Errorf("state %q %q %s %s", o.State("keep"), o.State("lose"), down, up)
 		}
 	}
 	check(o)
@@ -56,7 +56,8 @@ func TestRestart(t *testing.T) {
 	h = NewHomes(b, 4)
 	h.Keep(k)
 	check(h.For("a"))
-	if o := h.For("b"); !o.Restarted().IsZero() || o.State("keep") != nil {
+	other := h.For("b")
+	if _, up := other.Restarted(); !up.IsZero() || other.State("keep") != nil {
 		t.Error("another source's machine was restarted too")
 	}
 	held := o.Bytes()

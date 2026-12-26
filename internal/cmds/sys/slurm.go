@@ -28,13 +28,32 @@ import (
 // the node that it was given, as a login there would, and leaves its output where it was submitted.
 
 func init() {
-	bin(sinfo, "sinfo")
-	bin(squeue, "squeue")
-	bin(sbatch, "sbatch")
-	bin(srun, "srun", "salloc")
-	bin(scancel, "scancel")
-	bin(scontrol, "scontrol")
-	bin(sacct, "sacct")
+	const lost = "Unable to contact slurm controller (connect failure)"
+	bin(controlled(sinfo, "slurm_load_partitions: "+lost), "sinfo")
+	bin(controlled(squeue, "slurm_load_jobs error: "+lost), "squeue")
+	bin(controlled(sbatch, "sbatch: error: Batch job submission failed: "+lost), "sbatch")
+	bin(controlled(srun, "srun: error: Unable to allocate resources: "+lost), "srun")
+	bin(controlled(srun, "salloc: error: Job submit/allocate failed: "+lost), "salloc")
+	bin(controlled(scancel, "scancel: error: slurm_kill_jobs2 failed: "+lost), "scancel")
+	bin(controlled(scontrol, "slurm_load_ctl_conf error: "+lost), "scontrol")
+	bin(controlled(sacct, "sacct: error: slurm_persist_conn_open_without_init: failed to open persistent connection to host:‹head›:6819: No route to host\nsacct: error: Sending PersistInit msg: No route to host\nsacct: error: Problem talking to the database: No route to host"), "sacct")
+}
+
+// controlled is a command that says lost while the head node, on which the controller runs, is away.
+func controlled(f shell.Command, lost string) shell.Command {
+	return func(ctx context.Context, p *shell.Proc) int {
+		head := box.Home(p.Deps).Machine.Story.Host("head")
+		switch {
+		case p.Sess == nil || box.NoRoute(p.Deps, sourceOf(p), head) == "" || slices.Contains(p.Args, "-V") || slices.Contains(p.Args, "--version"):
+			return f(ctx, p)
+		case len(p.Args) > 0 && p.Args[0] == "ping":
+			put(p, "Slurmctld(primary) at "+head+" is DOWN\n")
+			return 1
+		case p.Sleep(ctx, 3*time.Second):
+			warn(p, "%s", strings.ReplaceAll(lost, "‹head›", head))
+		}
+		return 1
+	}
 }
 
 const slurmVersion = "slurm-wlm 23.11.4\n"
@@ -112,8 +131,42 @@ func slurmJobs(p *shell.Proc) []world.Queued {
 	for _, j := range r.Jobs {
 		l = append(slices.DeleteFunc(l, func(q world.Queued) bool { return q.ID == j.ID }), j.queued())
 	}
+	boots := box.OpenCluster(home(p)).Boots
+	for i := range l {
+		for _, n := range l[i].Nodes {
+			if at := boots[n]; at[1] > 0 {
+				l[i] = onLostNode(l[i], time.Unix(at[0], 0), time.Unix(at[1], 0).Add(box.ServesAfter), p.Now())
+			}
+		}
+	}
 	slices.SortStableFunc(l, func(a, b world.Queued) int { return b.ID - a.ID })
 	return l
+}
+
+const (
+	pinged       = 40 * time.Second // until the controller has missed a node
+	slurmdExpire = 5 * time.Minute  // SlurmdTimeout, after which it is down
+)
+
+// onLostNode is a job one of whose nodes was away from down to up. The controller gives the job up when it gives up the
+// node, or when the node comes back and knows nothing of it.
+func onLostNode(q world.Queued, down, up, now time.Time) world.Queued {
+	switch {
+	case q.Start.IsZero() || q.State == "CANCELLED" || !q.Start.Before(up) || !q.End.IsZero() && q.End.Before(down.Add(-2*time.Second)):
+	case !q.Start.Before(down) && now.Before(up): // nothing starts there
+		q.Start, q.End, q.State, q.Nodes = time.Time{}, time.Time{}, "PENDING", nil
+	case !q.Start.Before(down):
+		q.Start = up
+	default:
+		over := down.Add(slurmdExpire)
+		if up.Before(over) {
+			over = up
+		}
+		if q.State, q.End = "RUNNING", (time.Time{}); !now.Before(over) {
+			q.State, q.End = "NODE_FAIL", over
+		}
+	}
+	return q
 }
 
 // queued are the jobs in one of the states.
@@ -139,11 +192,20 @@ func slurmNodes(p *shell.Proc) (states []string, by map[string][]string) {
 			busy[n] = true
 		}
 	}
+	boots := box.OpenCluster(home(p)).Boots
 	for _, n := range computing(p) {
-		s := pick(box.NoRoute(p.Deps, sourceOf(p), n) != "", "down*", pick(busy[n], "alloc", "idle"))
+		s := pick(busy[n], "alloc", "idle")
+		if at := boots[n]; at[1] > 0 && p.Now().Before(time.Unix(at[1], 0).Add(box.ServesAfter)) {
+			switch gone := p.Now().Sub(time.Unix(at[0], 0)); {
+			case gone >= slurmdExpire:
+				s = "down*"
+			case gone >= pinged:
+				s += "*"
+			}
+		}
 		by[s] = append(by[s], n)
 	}
-	return []string{"down*", "alloc", "idle"}, by
+	return []string{"down*", "alloc*", "idle*", "alloc", "idle"}, by
 }
 
 func sinfo(_ context.Context, p *shell.Proc) int {
@@ -160,15 +222,23 @@ func sinfo(_ context.Context, p *shell.Proc) int {
 	if want := o.get("t", ""); want != "" {
 		states = slices.DeleteFunc(states, func(s string) bool { return !listed(want, strings.TrimSuffix(s, "*")) })
 	}
+	if o.has("n") {
+		only := unfold(o.get("n", ""))
+		for s := range by {
+			by[s] = slices.DeleteFunc(by[s], func(n string) bool { return !slices.Contains(only, n) })
+		}
+	}
 	head := !o.has("h")
 	switch {
 	case o.has("o"):
 		m := box.Home(p.Deps).Machine
 		row := func(state string, nodes []string) map[byte]string {
 			n := len(nodes)
-			count := map[string]string{"down*": fmt.Sprintf("0/0/%d/%[1]d", n*m.CPUs), "alloc": fmt.Sprintf("%d/0/0/%[1]d", n*m.CPUs), "idle": fmt.Sprintf("0/%d/0/%[1]d", n*m.CPUs)}
-			return map[byte]string{'P': "batch*", 'R': "batch", 'a': "up", 'l': "infinite", 'D': strconv.Itoa(n), 'F': fmt.Sprintf("%d/%d/%d/%d", pick(state == "alloc", n, 0), pick(state == "idle", n, 0), pick(state == "down*", n, 0), n), 't': state, 'T': pick(state == "alloc", "allocated", state), 'N': hostList(nodes), 'n': strings.Join(nodes, ","),
-				'c': strconv.Itoa(m.CPUs), 'C': cmp.Or(count[state], "0/0/0/0"), 'm': "2000000", 'G': "gpu:" + strings.ToLower(m.Model[4:]) + ":" + strconv.Itoa(len(m.GPUs)), 'E': "none", 'f': "(null)", 'g': "all", 'd': "0", 'O': "14.02", 'e': "1911204", 'z': "2:64:2"}
+			long := state
+			state = strings.TrimSuffix(state, "*")
+			count := map[string]string{"down": fmt.Sprintf("0/0/%d/%[1]d", n*m.CPUs), "alloc": fmt.Sprintf("%d/0/0/%[1]d", n*m.CPUs), "idle": fmt.Sprintf("0/%d/0/%[1]d", n*m.CPUs)}
+			return map[byte]string{'P': "batch*", 'R': "batch", 'a': "up", 'l': "infinite", 'D': strconv.Itoa(n), 'F': fmt.Sprintf("%d/%d/%d/%d", pick(state == "alloc", n, 0), pick(state == "idle", n, 0), pick(state == "down", n, 0), n), 't': long, 'T': strings.Replace(long, "alloc", "allocated", 1), 'N': hostList(nodes), 'n': strings.Join(nodes, ","),
+				'c': strconv.Itoa(m.CPUs), 'C': cmp.Or(count[state], "0/0/0/0"), 'm': "2000000", 'G': "gpu:" + strings.ToLower(m.Model[4:]) + ":" + strconv.Itoa(len(m.GPUs)), 'E': pick(state == "down", "Not responding", "none"), 'f': "(null)", 'g': "all", 'd': "0", 'O': "14.02", 'e': "1911204", 'z': "2:64:2"}
 		}
 		if head {
 			put(p, formatted(o.get("o", ""), map[byte]string{'P': "PARTITION", 'R': "PARTITION", 'a': "AVAIL", 'l': "TIMELIMIT", 'D': "NODES", 'F': "NODES(A/I/O/T)", 't': "STATE", 'T': "STATE", 'N': "NODELIST", 'n': "HOSTNAMES", 'c': "CPUS", 'C': "CPUS(A/I/O/T)", 'm': "MEMORY", 'G': "GRES", 'E': "REASON", 'f': "AVAIL_FEATURES", 'g': "GROUPS", 'd': "TMP_DISK", 'O': "CPU_LOAD", 'e': "FREE_MEM", 'z': "S:C:T"}))
@@ -184,7 +254,12 @@ func sinfo(_ context.Context, p *shell.Proc) int {
 			}
 		}
 	case o.has("R"):
-		put(p, "REASON               USER      TIMESTAMP           NODELIST\n")
+		if head {
+			put(p, "REASON               USER      TIMESTAMP           NODELIST\n")
+		}
+		for _, n := range by["down*"] {
+			say(p, "%-20s %-9s %-19s %s\n", "Not responding", "slurm", slurmLost(p, n), n)
+		}
 	case o.has("N"):
 		if head {
 			put(p, "NODELIST       NODES PARTITION STATE \n")
@@ -205,6 +280,11 @@ func sinfo(_ context.Context, p *shell.Proc) int {
 		}
 	}
 	return 0
+}
+
+// slurmLost is when the controller gave a node up.
+func slurmLost(p *shell.Proc, node string) string {
+	return time.Unix(box.OpenCluster(home(p)).Boots[node][0], 0).Add(slurmdExpire).UTC().Format("2006-01-02T15:04:05")
 }
 
 // formatted fills in one line of a -o format, %.18i and the like, with the fields of v.
@@ -819,12 +899,18 @@ func scontrol(_ context.Context, p *shell.Proc) int {
 			if a[2] != "" && a[2] != n {
 				continue
 			}
-			busy := slices.Contains(by["alloc"], n)
+			busy, silent := slices.Contains(by["alloc"], n) || slices.Contains(by["alloc*"], n), ""
+			state := pick(busy, "ALLOCATED", "IDLE")
+			if slices.Contains(by["down*"], n) {
+				state, silent = "DOWN+NOT_RESPONDING", "   Reason=Not responding [slurm@"+slurmLost(p, n)+"]\n"
+			} else if slices.Contains(by["alloc*"], n) || slices.Contains(by["idle*"], n) {
+				state += "+NOT_RESPONDING"
+			}
 			load := 0.0
 			if x := world.NodeOf(m, n); x != nil {
 				load = box.NodeLoad(p.Deps, sourceOf(p), p.Now())(x)
 			}
-			say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(busy, m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, pick(slices.Contains(by["down*"], n), "DOWN+NOT_RESPONDING", pick(busy, "ALLOCATED", "IDLE")))
+			say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n%[9]s\n", n, world.CPUOf(m).CoresPerSocket, pick(busy, m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, state, silent)
 		}
 	case a[0] == "show" && strings.HasPrefix(a[1], "part"):
 		all := computing(p)
@@ -864,7 +950,7 @@ func showJobs(p *shell.Proc, m *identity.Machine, only string) {
 			}
 		}
 		say(p, "JobId=%d JobName=%s\n   UserId=%s(%d) GroupId=%[3]s(%[4]d) MCS_label=N/A\n   JobState=%[5]s Reason=%[6]s Dependency=(null)\n   RunTime=%[7]s TimeLimit=UNLIMITED TimeMin=N/A\n   StartTime=%[8]s EndTime=%[15]s Deadline=N/A\n   Partition=batch AllocNode:Sid=%[9]s:%[10]d\n   NodeList=%[11]s\n   NumNodes=%[12]d NumCPUs=%[13]d NumTasks=%[12]d CPUs/Task=%[14]d\n   TresPerNode=gres/gpu:8\n%[16]s\n",
-			j.ID, j.Name, j.User, uid, j.State, pick(j.State == "PENDING", "Resources", pick(j.State == "FAILED", "NonZeroExitCode", "None")), j.Elapsed(p.Now()), stamp(j.Start), from, 4000+j.ID%9000, hostList(j.Nodes), j.Want, j.Want*m.CPUs, m.CPUs, stamp(j.End), more)
+			j.ID, j.Name, j.User, uid, j.State, pick(j.State == "PENDING", "Resources", pick(j.State == "FAILED", "NonZeroExitCode", pick(j.State == "NODE_FAIL", "NodeDown", "None"))), j.Elapsed(p.Now()), stamp(j.Start), from, 4000+j.ID%9000, hostList(j.Nodes), j.Want, j.Want*m.CPUs, m.CPUs, stamp(j.End), more)
 	}
 	if shown == 0 && only != "" {
 		warn(p, "slurm_load_jobs error: Invalid job id specified")
@@ -887,13 +973,13 @@ func sacct(_ context.Context, p *shell.Proc) int {
 	var r slurmed
 	box.Load(home(p), "slurm", &r)
 	only := strings.Split(o.get("j", ""), ",")
-	for _, j := range slices.Backward(queued(p, "RUNNING", "COMPLETED", "FAILED", "CANCELLED")) {
+	for _, j := range slices.Backward(queued(p, "RUNNING", "COMPLETED", "FAILED", "CANCELLED", "NODE_FAIL")) {
 		if !root(p) && j.User != p.User.Name || o.has("j") && !slices.Contains(only, strconv.Itoa(j.ID)) || o.has("u") && j.User != o.get("u", "") {
 			continue
 		}
-		code := pick(j.State == "FAILED", "1:0", "0:0")
+		code := pick(j.State == "FAILED" || j.State == "NODE_FAIL", "1:0", "0:0")
 		for _, x := range r.Jobs {
-			if x.ID == j.ID && x.End > 0 && !x.Cancelled {
+			if x.ID == j.ID && x.End > 0 && !x.Cancelled && j.State != "NODE_FAIL" && j.State != "RUNNING" {
 				code = fmt.Sprintf("%d:0", x.Exit)
 			}
 		}

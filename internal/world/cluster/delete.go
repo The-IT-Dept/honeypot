@@ -23,6 +23,13 @@ func Delete(d svc.Deps, sess *svc.Session, v View, k Obj) {
 		}
 	}
 	box.Unmake(d, sess, k.Key())
+	if web.Str(k.Obj, "metadata", "deletionTimestamp") == "" { // or another has its place already
+		again(d, sess, v, k)
+	}
+}
+
+// again has what made a pod make another.
+func again(d svc.Deps, sess *svc.Session, v View, k Obj) {
 	kind := web.Str(k.Obj, "metadata", "ownerReferences", "0", "kind")
 	if k.Res != "pods" || kind == "" || kind == "Job" || kind == "CronJob" || kind == "Workflow" {
 		return
@@ -31,7 +38,6 @@ func Delete(d svc.Deps, sess *svc.Session, v View, k Obj) {
 	name, node := k.Name, web.Str(k.Obj, "spec", "nodeName")
 	switch kind {
 	case "Node": // from a file, so it is the same one again
-
 		box.ChangeCluster(files, func(c *box.Cluster) { c.Gone = slices.DeleteFunc(c.Gone, func(s string) bool { return s == k.Key() }) })
 		return
 	case "StatefulSet":
