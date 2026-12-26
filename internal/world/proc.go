@@ -112,6 +112,10 @@ func procNetDev(m *identity.Machine, now time.Time) []byte {
 	b.WriteString("Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n")
 	line := func(name string, rx, tx float64) {
 		r, t := telemetry.Counter(m, name+"/rx", rx, now), telemetry.Counter(m, name+"/tx", tx, now)
+		if name == "lo" { // what is sent there arrives there
+			fmt.Fprintf(&b, "%6s: %7d %7d    0    0    0     0          0         0 %8d %7d    0    0    0     0       0          0\n", name, r, r/931, r, r/931)
+			return
+		}
 		fmt.Fprintf(&b, "%6s: %7d %7d    0    0    0     0          0         0 %8d %7d    0    0    0     0       0          0\n", name, r, r/931, t, t/1187)
 	}
 	line("lo", 31220, 31220)

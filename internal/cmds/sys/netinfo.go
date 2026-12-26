@@ -10,7 +10,6 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -608,13 +607,15 @@ func netstat(_ context.Context, p *shell.Proc) int {
 		return route(context.Background(), &q)
 	}
 	if o.has("i") {
-		m := p.Deps.Machine
 		put(p, "Kernel Interface table\nIface      MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\n")
 		for _, n := range nics(p) {
 			if n.Up {
-				say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", n.Name, n.MTU, telemetry.Counter(m, "net/rx/"+n.Name, n.Rx, p.Now())/881, 0, 0, 0, telemetry.Counter(m, "net/tx/"+n.Name, n.Tx, p.Now())/902, 0, 0, 0, "BMRU")
+				_, in, _, out := carried(p, n)
+				say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", n.Name, n.MTU, in, 0, 0, 0, out, 0, 0, 0, "BMRU")
 			}
 		}
+		_, in, _, out := carried(p, world.NIC{Name: "lo"})
+		say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", "lo", 65536, in, 0, 0, 0, out, 0, 0, 0, "LRU")
 		return 0
 	}
 	tcp, udp := o.has("t") || !o.has("u"), o.has("u") || !o.has("t")

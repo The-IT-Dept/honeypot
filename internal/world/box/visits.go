@@ -315,8 +315,8 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 			add(v.In, 61, unit, prog, v.PID, "Disconnecting %s: Too many authentication failures [preauth]", who)
 			return l
 		}
-		if v.UID < 0 && v.Method == "publickey" { // or a password has said so already
-			add(v.In, -600_000, unit, prog, v.PID, "Invalid user %s from %s", v.User, from)
+		if v.UID < 0 && (v.Method == "publickey" || v.Method == "") { // or a password has said so already
+			add(v.In, pick(v.Method == "", -40_000, -600_000), unit, prog, v.PID, "Invalid user %s from %s", v.User, from)
 		}
 		add(v.In, 0, unit, prog, v.PID, "Connection closed by %s [preauth]", who)
 		return l

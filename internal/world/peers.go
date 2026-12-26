@@ -449,7 +449,7 @@ func (b *builder) server() {
 	switch m.Role {
 	case "bastion":
 		t.Add("/var/log/squid", &vfs.Node{Mode: fs.ModeDir | 0o750, UID: 13, GID: 13, MTime: m.Boot})
-		t.Add("/var/log/squid/access.log", &vfs.Node{Mode: 0o640, UID: 13, GID: 13, MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte { return proxied(m, midnight(now), now) }})
+		t.Add("/var/log/squid/access.log", &vfs.Node{Mode: 0o640, UID: 13, GID: 13, MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte { return Fetched(m, midnight(now), now) }})
 		t.Add("/var/log/squid/cache.log", &vfs.Node{Mode: 0o640, UID: 13, GID: 13, MTime: m.Boot})
 		private, public := SSHKey(m, "user/"+s[0], s[0]+"@"+m.Hostname)
 		home := "/home/" + s[0]
@@ -469,8 +469,8 @@ func (b *builder) server() {
 	}
 }
 
-// proxied is the proxy's log: the machines fetch their packages through it.
-func proxied(m *identity.Machine, from, to time.Time) []byte {
+// Fetched is the proxy's log: the machines fetch their packages through it.
+func Fetched(m *identity.Machine, from, to time.Time) []byte {
 	var b bytes.Buffer
 	all := Hosts(m)
 	r := m.Own().Rand("squid/" + from.Format(time.DateOnly))

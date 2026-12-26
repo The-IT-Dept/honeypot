@@ -54,6 +54,25 @@ func (f *FS) Show(at string, from *FS, dir string, most int, readOnly bool) erro
 	return nil
 }
 
+// Cover hides what the machine came with in a directory, as a mount there does until Forget. Of a directory with more
+// than most files it hides nothing.
+func (f *FS) Cover(dir string, most int) {
+	l := slices.Clone(f.o.OriginalNames(dir))
+	for i := 0; i < len(l); i++ {
+		if len(l) > most {
+			return
+		}
+		for _, k := range f.o.OriginalNames(path.Join(dir, l[i])) {
+			l = append(l, path.Join(l[i], k))
+		}
+	}
+	quiet := *f
+	quiet.Quiet = true
+	for _, k := range f.o.OriginalNames(dir) {
+		quiet.Hide(path.Join(dir, k))
+	}
+}
+
 // Forget has a directory be as it came with the machine, whatever was done in it.
 func (o *Overlay) Forget(dir string) {
 	o.mu.Lock()

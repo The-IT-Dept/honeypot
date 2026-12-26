@@ -224,3 +224,42 @@ func TestTheDevicesAnswer(t *testing.T) {
 		t.Error("the zone does not have the controllers, which its server answers for")
 	}
 }
+
+// What one place says of a thing, the others say too.
+func TestTheSeamsHold(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p := world.Peers(m)
+	on := func(i int, cmd string) string {
+		return b.run("ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + p[i].Name + " '" + cmd + "' 2>&1")
+	}
+	up := world.Uplink(m)
+	n := strings.Fields(b.run("grep " + up + ": /proc/net/dev; ip -s link show " + up + " | sed -n 4p; netstat -i | grep ^" + up[:min(8, len(up))]))
+	if len(n) < 26 || n[1][:6] != n[17][:6] || n[2][:6] != n[18][:6] || n[2][:6] != n[25][:6] {
+		t.Errorf("/proc/net/dev, ip and netstat count apart: %q", n)
+	}
+
+	is := on(world.Storage, "ls /export/home")
+	b.run("mount -t nfs4 " + p[world.Storage].Name + "-stor:/export/home /home")
+	if s := b.run("ls /home"); s != is {
+		t.Errorf("the mount shows %q of %q", s, is)
+	}
+	b.run("umount /home")
+	b.has("ls -a /home/"+who, ".ssh")
+
+	b.run("ssh -o BatchMode=yes -o StrictHostKeyChecking=no nosuch@" + p[world.Git].Name)
+	from := m.PrivateIP.String()
+	if s := on(world.Git, "sudo cat /var/log/auth.log"); !strings.Contains(s, "Invalid user nosuch from "+from) || !strings.Contains(s, "Connection closed by invalid user nosuch "+from) {
+		t.Errorf("who only asked is not in the log: %s", s)
+	}
+
+	proxy := "http://" + p[world.Bastion].Name + ":3128"
+	b.run("curl -sx " + proxy + " http://" + p[world.Git].Name + "/seen; curl -sx " + proxy + " http://" + p[world.Git].Name + "/again")
+	s := on(world.Bastion, "sudo cat /var/log/squid/access.log")
+	if l := strings.Split(strings.TrimSpace(s), "\n"); len(l) < 2 || !strings.Contains(l[len(l)-2], from+" TCP_DENIED/403 ") || !strings.Contains(l[len(l)-1], "/again ") {
+		t.Errorf("the proxy did not log it: %s", l[max(0, len(l)-3):])
+	}
+	if !slices.IsSortedFunc(strings.Split(strings.TrimSpace(s), "\n"), func(a, b string) int { return strings.Compare(a[:14], b[:14]) }) {
+		t.Error("the proxy's log is out of order")
+	}
+}

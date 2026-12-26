@@ -206,9 +206,54 @@ func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.C
 // says, and turns the rest away.
 type squid struct{ p *shell.Proc }
 
+// log has a request in the source's copy of the proxy's log, after those of the other machines until then.
+func (s squid) log(c *svc.Conn, began time.Time, result string, size int, q *http.Request, to netip.Addr) {
+	const file = "/var/log/squid/access.log"
+	o, now := s.p.FS.Overlay(), s.p.Now().UTC()
+	defer box.Lock(o)()
+	f := o.As(13, 13) // proxy
+	i, err := f.Lstat(file)
+	if err != nil || !i.Mode.IsRegular() || len(i.Data) > 1<<20 {
+		return
+	}
+	var last time.Time
+	if i.Node != o.Original(file) {
+		box.Load(o, "squid", &last)
+	}
+	var b strings.Builder
+	for l := range strings.Lines(string(world.Fetched(box.Outside(s.p.Deps).Machine, now.Truncate(24*time.Hour), now))) {
+		if at, _, _ := strings.Cut(l, "."); at > strconv.FormatInt(last.Unix(), 10) {
+			b.WriteString(l)
+		}
+	}
+	took := time.Since(began).Milliseconds()
+	if to.IsValid() {
+		took += 9 + now.UnixNano()/1000%40 // the way out and back
+	}
+	from := c.Sess.From()
+	if from == c.Sess.Src.Addr() { // it was asked on the machine itself
+		from = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	}
+	method, what, peer := "NONE", "error:invalid-request", "HIER_NONE/-"
+	if q != nil {
+		method, what = q.Method, pick(q.Method == http.MethodConnect, q.Host, q.URL.String())
+	}
+	if to.IsValid() {
+		peer = "HIER_DIRECT/" + to.String()
+	}
+	fmt.Fprintf(&b, "%d.%03d %6d %s %s %d %s %s - %s %s\n", now.Unix(), now.UnixMilli()%1000, took, from, result, size,
+		clip(method, 20), clip(strings.Map(func(r rune) rune { return pick(r <= ' ', -1, r) }, what), 500), peer, pick(strings.HasPrefix(result, "TCP_TUNNEL"), "-", "text/html"))
+	if last.IsZero() {
+		_ = f.WriteFile(file, []byte(b.String()), 0o640)
+	} else {
+		_ = f.AppendFile(file, []byte(b.String()), 0o640)
+	}
+	box.Store(o, "squid", now)
+}
+
 func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 	_ = c.SetDeadline(time.Now().Add(time.Minute))
-	in := bufio.NewReader(io.LimitReader(c, 1<<20))
+	in, began := bufio.NewReader(io.LimitReader(c, 1<<20)), time.Now()
 	q, err := http.ReadRequest(in)
 	code, reason := 403, "ERR_ACCESS_DENIED 0"
 	if err != nil {
@@ -232,8 +277,11 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 				done()
 				g.head = append(g.head, "Via: 1.1 "+box.Outside(s.p.Deps).Machine.Hostname+" (squid/"+world.Squid.Version+")")
 				_, _ = io.WriteString(c, g.wire(q.Method))
+				code, _, _ := strings.Cut(g.status, " ")
+				s.log(c, began, "TCP_MISS/"+code, int(c.Sent()), q, at)
 				return
 			}
+			defer func() { s.log(c, began, "TCP_TUNNEL/200", int(c.Sent()), q, at) }()
 			_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
 			to.talk(ctx, &ahead{c, in})
 			return
@@ -250,6 +298,7 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		id, what, why, s.p.Now().UTC().Format(http.TimeFormat), name, world.Squid.Version)
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/"+world.Squid.Version+"\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/"+world.Squid.Version+")\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)
+	s.log(c, began, pick(code == 403, "TCP_DENIED", "NONE_NONE")+"/"+strconv.Itoa(code), int(c.Sent()), q, netip.Addr{})
 }
 
 // proxyGiven is the proxy that a client was given for u, or that of the environment.

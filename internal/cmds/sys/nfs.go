@@ -231,6 +231,9 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 			at, of = path.Join(dst, strings.TrimPrefix(x.Path, dir)), x.Path
 			_ = rootFS(p).MkdirAll(at, 0o755)
 		}
+		if !shown {
+			rootFS(p).Cover(dst, maxShown)
+		}
 		err := rootFS(p).Show(at, q.FS.Overlay().As(0, 0), of, maxShown, strings.HasPrefix(x.Options, "ro") || slices.Contains(strings.Split(opts, ","), "ro"))
 		if err != nil {
 			warn(p, "mount.nfs: mounting %s failed, reason given by server: No such file or directory", src)
@@ -265,4 +268,7 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 func unmountNFS(p *shell.Proc, m world.Mount) {
 	box.Shared(p.Deps, sourceOf(p), true)
 	rootFS(p).Unshow(m.Target)
+	if !slices.ContainsFunc(world.Mounts(p.Deps.Machine), func(x world.Mount) bool { return x.Target == m.Target }) {
+		rootFS(p).Overlay().Forget(m.Target) // what the mount hid is there again
+	}
 }
