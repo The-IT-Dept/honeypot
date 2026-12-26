@@ -11,11 +11,9 @@ listeners:
 
 `addr` is `":port"` for every address of the machine, or `"address:port"` for one. The same service may listen on many ports. A service that takes no options refuses any it is given, and `honeypot check` reports every mistake at once.
 
-Or take a ready set with `profile: gpu-node`, and list only what is to be different: [which ports](install.md#which-ports).
+`honeypot init` turns on a few that one GPU server might have open, and writes the rest as comments, in groups that `-profile` turns on. Or take a ready set with `profile: gpu-node`, and list only what is to be different. [Which ports](install.md#which-ports) has both.
 
-`honeypot init` turns on what one GPU server might have open, and writes the rest as comments, in groups that `-profile` turns on: [which ports](install.md#which-ports).
-
-All services share one pretend machine. The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH. Whatever is in `listen` has its process, unit, package, configuration and data on that machine too, so `ps`, `systemctl` and `/etc` show what a port scan shows, and `mysql`, `psql` and `redis-cli` there speak to the same databases as from outside. Small C programs that `gcc` built are followed from their source, never run.
+All services on Linux share one pretend machine, the first of [a cluster](cluster.md). The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH. Whatever is in `listen` has its process, unit, package, configuration and data on that machine too, so `ps`, `systemctl` and `/etc` show what a port scan shows, and `mysql`, `psql` and `redis-cli` there speak to the same databases as from outside. Small C programs that `gcc` built are followed from their source, never run.
 
 Programs that test whether the GPUs are real get their answers from the same cards as `nvidia-smi` and the metrics:
 
@@ -27,7 +25,7 @@ Programs that test whether the GPUs are real get their answers from the same car
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. The first password or key a source tries gets in, and stays the right one ([logins](install.md#who-gets-in)). Shell, `exec`, SCP, SFTP and `rsync`. Files of any size can be read to the end and taken up again where a transfer broke off, and are the same by every way ([what that costs](install.md#what-thieves-are-sent), [who took them](logs.md#what-was-taken)). Tunnels are recorded and never made. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `keyboard`: `true` also offers keyboard-interactive |
+| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. The first password or key a source tries gets in, and stays the right one ([logins](install.md#who-gets-in)). Shell, `exec`, SCP, SFTP and `rsync`. Files of any size can be read to the end and taken up again where a transfer broke off, and are the same by every way ([what that costs](install.md#what-thieves-are-sent), [who took them](logs.md#what-was-taken)). Tunnels are recorded, and never leave this process: at their end is one of [the pretend machines](cluster.md#from-one-to-the-next), or something that passes for the web or mail server that was asked for. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `keyboard`: `true` also offers keyboard-interactive |
 | `telnet` | 23, 2323 | The same machine through telnet, or a BusyBox router | `persona`: `linux` (the default) or `router`. |
 | `adb` | 5555 | An Android device with debugging open | |
 
@@ -164,7 +162,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Cra
 | --- | --- | --- | --- |
 | `docker` | 2375 | Docker Engine without TLS. A container is a pretend machine of its own with its image's files, in which the shell of this honeypot works: `apk`, `apt` and `yum` bring what they name, a mounted `/` is the host's, and `chroot` and `nsenter` lead out to it. A program from an image that somebody brings is listed, logged and recorded with its arguments and environment, and never runs | |
 | `registry` | 5000 | A container registry | |
-| `gitlab` | 443, 80 | GitLab: its API and git over HTTP, for whoever has the token that lies about. Port 80 leads to HTTPS, and every other has it. No listener is needed for the one [inside](#the-machines-behind-it) | |
+| `gitlab` | 443, 80 | GitLab: its API and git over HTTP, for whoever has the token that lies about. Port 80 leads to HTTPS, and every other has it. No listener is needed for the one [inside](cluster.md) | |
 | `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well: exec, attach, cp, port-forward, debug and top included. Pods and daemon sets are containers as above, on the node that they land on, whose disk and processes are its own. Each install lets strangers in by a mistake of its own in its roles, on one in six of them to read only; tokens, certificates and roles count as they would, and so do those that a visitor makes. Services and pods answer at their addresses from the nodes and from pods, there also by name | |
 | `ingress-nginx` | 8443 | The admission webhook of an ingress-nginx from before 1.11.5 (CVE-2025-1974). A configuration that somebody puts into an Ingress is recorded, and refused as nginx refuses it: no library is ever loaded | |
 | `argo-workflows` | 2746 | Argo Workflows' server without logins. A workflow is one of the cluster's, `kubectl get wf` has it too, and its steps are pods as above. Over HTTP only, not gRPC, which `argo` needs `ARGO_HTTP1=true` for | |
@@ -176,19 +174,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Cra
 
 ## The machines behind it
 
-The pretend machine belongs to a site, whose other machines its files, history and `/etc/hosts` name. They are there for whoever got in, and for nobody else: no listener is needed, nothing leaves the process, and one is only built when somebody first comes to it.
-
-| Machine | What answers there |
-| --- | --- |
-| The other GPU nodes | `ssh`, the exporters, the Slurm daemon and the kubelet, and a model on some |
-| The bastion | `ssh`, and the proxy |
-| The monitor | Prometheus, Alertmanager and Grafana |
-| The head | DNS for every name of the site in both directions, also as a whole zone; the Kubernetes API, etcd, Slurm, MLflow, and the PostgreSQL behind it, which has the database of the LiteLLM proxy too. The run whose checkpoints are on the disk is in both |
-| The file server | NFS exports, for `showmount` and `mount`, and MinIO with the files of MLflow's runs |
-| The git server | GitLab, with its `gitlab-ctl`, and the registry. Repositories can be cloned, and what is pushed stays there for the one who pushed it |
-| The switches and the management controllers | `ssh` with a password, their web pages and APIs, and IPMI. The gateway is one of the switches. A machine that is turned off through its controller is gone for whoever did it, until it is turned on again |
-
-`nc`, `curl`, `nmap`, `/dev/tcp`, `psql`, `git`, `ssh` and tunnels all find the same ports. `ssh` lets nobody guess: only a key that lies about, one the visitor added, or a password they set gets in, and then to a machine with a name, addresses, processes and files of its own, on which the same tools work. `ssh` goes into the background (`-f`, `-N`) and forwards local ports (`-L`); `-D` and `-R` are taken and do nothing. Large files are copied whole without being held in memory. Jobs that are given to Slurm run on the node it picks and leave their output, and a pod runs on the node that it names, with that node's disks, processes and addresses; those of a DaemonSet run on each. What a visitor changes on one of these machines is theirs alone, as everywhere. The events have the machine's name as [`machine`](logs.md#events).
+The pretend machine belongs to a site of eleven servers with their switches and management controllers, which its files, keys and tools lead to. They are there for whoever got in, and need no listener: [the pretend cluster](cluster.md).
 
 ## Databases, directories and files
 
@@ -254,7 +240,7 @@ In the shell there is `geth` (with `account`, `attach` and its console, which kn
 | `snmp`, `ssdp` | 161, 1900, both UDP | Answered with no more than was asked, or up to three times that to an address that had a TCP connection here in the last ten minutes. For SNMP the community `public` is right, and the first other one that a source tries | |
 | `bmc` | 443 on an address of its own; 4443 beside a web site | The management controller of the server: the small computer that turns it on and off. Its web page and Redfish API (`/redfish/v1`), with the sensors, GPUs and power of the machine that `nvidia-smi` shows. This machine's is NVIDIA's; the servers round it have others. A maker's own login (`ADMIN`, `root` and `calvin`, `USERID`) works on some installs, and so do the published holes: CVE-2024-54085 and CVE-2023-34329 in AMI's, CVE-2017-12542 in iLO 4, CVE-2018-1207 in iDRAC 8. Accounts that are made stay, for `ipmi` and `ipmitool` as well. Firmware that is sent is kept as a sample, the address of an image to mount is recorded, and whoever turns the server off or restarts it finds the machine away for some minutes on every other port. On the web ports the same answers to names that begin with `bmc.`, `ipmi.`, `idrac.`, `ilo.` or `xcc.` | `make`: `nvidia` (the default), `dell`, `hpe`, `supermicro` or `lenovo` |
 | `ipmi` | 623, UDP | The same controller for `ipmitool`: versions 1.5 and 2.0, sensors, users, boot device, power and the serial console, which leads to a login on the machine. The hash that a client gets before it logs in is made with the user's password, so that a cracked one works; for `admin` it is the one in the notes on the machine. Some installs take cipher 0, which asks for no proof. Before a login no answer is more than 44 bytes longer than its question | `make`: as for `bmc` |
-| `eapi` | 443 on an address of its own | One of the two Arista switches that the cluster hangs from, over their HTTP API (`/command-api`). From the machine they and the controllers of the other servers can be reached as well, with `ssh` too | `switch`: `1` (the default, which is the gateway) or `2` |
+| `eapi` | 443 on an address of its own | One of the two Arista switches that the cluster hangs from, over their HTTP API (`/command-api`). From the machine both, and the controllers of the other servers, can be [reached](cluster.md) without a listener, with `ssh` too | `switch`: `1` (the default, which is the gateway) or `2` |
 | `winbox`, `bgp` | 8291, 179 | A router | |
 | `x11` | 6000 | A display without access control, with a terminal of root's on it: pictures can be taken of it, and what is typed with XTEST or sent as key events runs in the shell, also by way of Alt+F2 | |
 | `irc`, `minecraft` | 6667, 25565 | | |
