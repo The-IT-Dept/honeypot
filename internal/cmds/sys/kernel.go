@@ -343,7 +343,7 @@ func modprobe(_ context.Context, p *shell.Proc) int {
 		return fail(p, 1, "FATAL: Module %s not found in directory /lib/modules/%s", clip(o.args[0], 200), kernel)
 	}
 	record(p, event.Event{Kind: Module, File: clip(o.args[0], 4096), Command: typed(p)})
-	if _, err := p.FS.Stat(world.NoIPoIB); err == nil && mod == "ib_ipoib" && name == "modprobe" && !o.has("n") {
+	if _, err := p.FS.Stat(world.NoIPoIB(p.Deps.Machine)); err == nil && mod == "ib_ipoib" && name == "modprobe" && !o.has("n") {
 		return fail(p, 1, "ERROR: ../libkmod/libkmod-module.c:1084 command_do() Error running install command '/bin/false' for module ib_ipoib: retcode 1\nmodprobe: ERROR: could not insert 'ib_ipoib': Invalid argument")
 	}
 	if i < 0 && !o.has("n") && len(st.Added) < 64 {

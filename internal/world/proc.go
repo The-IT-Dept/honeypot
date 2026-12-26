@@ -452,8 +452,10 @@ func (b *builder) partitions() string {
 	return o.String()
 }
 
-// NoIPoIB keeps the kernel from making network interfaces for the InfiniBand ports.
-const NoIPoIB = "/etc/modprobe.d/rdma-only.conf"
+// NoIPoIB is the file that keeps the kernel from making network interfaces for the InfiniBand ports.
+func NoIPoIB(m *identity.Machine) string {
+	return "/etc/modprobe.d/" + m.Pick("ipoib/file", "ib_ipoib", "ipoib", "no-ipoib", "blacklist-ipoib", "disable-ipoib", "local", "infiniband", m.Story.Slug) + ".conf"
+}
 
 // Module is a loaded kernel module.
 type Module struct {

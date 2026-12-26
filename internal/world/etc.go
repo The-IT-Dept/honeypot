@@ -336,7 +336,7 @@ func (b *builder) etc() {
 	f("/etc/sysctl.d/90-dgx.conf", "kernel.panic=10\nkernel.panic_on_oops=1\nkernel.numa_balancing=0\nvm.overcommit_memory=1\nvm.max_map_count=1048576\nfs.inotify.max_user_instances=8192\nfs.inotify.max_user_watches=1048576\n")
 	f("/etc/security/limits.conf", "# /etc/security/limits.conf\n*               soft    memlock         unlimited\n*               hard    memlock         unlimited\n*               hard    nofile          1048576\n")
 	f("/etc/modprobe.d/nvidia-graphics-drivers-kms.conf", "options nvidia_drm modeset=1\noptions nvidia NVreg_EnableStreamMemOPs=0\n")
-	f(NoIPoIB, "# The cluster ports are used as RDMA devices only.\ninstall ib_ipoib /bin/false\n")
+	f(NoIPoIB(m), "install ib_ipoib /bin/false\n")
 	f("/etc/modules-load.d/dgx.conf", "nvidia-peermem\nib_umad\nnvidia-fs\n")
 	f("/etc/profile", "# /etc/profile: system-wide .profile file for the Bourne shell (sh(1))\n# and Bourne compatible shells (bash(1), ksh(1), ash(1), ...).\n\nif [ \"${PS1-}\" ]; then\n  if [ \"${BASH-}\" ] && [ \"$BASH\" != \"/bin/sh\" ]; then\n    if [ -f /etc/bash.bashrc ]; then\n      . /etc/bash.bashrc\n    fi\n  fi\nfi\n\nif [ -d /etc/profile.d ]; then\n  for i in /etc/profile.d/*.sh; do\n    if [ -r $i ]; then\n      . $i\n    fi\n  done\n  unset i\nfi\n")
 	f("/etc/profile.d/cuda.sh", "export PATH=/usr/local/cuda/bin${PATH:+:${PATH}}\n")
