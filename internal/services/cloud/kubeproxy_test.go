@@ -7,6 +7,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 // The API server hands requests on to the kubelet of any node and to what listens in the cluster.
@@ -41,5 +42,20 @@ func TestKubeProxy(t *testing.T) {
 	w.JSON(404, "GET", "/api/v1/nodes/none/proxy/pods", "")
 	if s := web.Str(w.JSON(503, "GET", "/api/v1/nodes/"+n.Hostname+":9999/proxy/", ""), "message"); !strings.HasSuffix(s, ":9999: connect: connection refused") {
 		t.Errorf("%q", s)
+	}
+}
+
+// The list of a directory that the kubelet gives has names only: it waits for none of the keys in it.
+func TestKubeletListsWithoutKeys(t *testing.T) {
+	w := webtest.New(t, "kube-apiserver")
+	head := world.Peers(testMachine)[world.Head].Name
+	w.Do("GET", "/api/v1/nodes/"+head+"/proxy/logs/", "") // which needs that of the kubelet itself
+	defer prime.Recall(nil)
+	prime.Recall(nil)
+	if _, b := w.Do("GET", "/api/v1/nodes/"+head+"/proxy/logs/..%2f..%2fetc%2fkubernetes%2fpki%2f", ""); !strings.Contains(b, `<a href="front-proxy-ca.key">`) || !strings.Contains(b, `<a href="etcd/">`) {
+		t.Error(b)
+	}
+	if l := prime.Grown(); l != nil {
+		t.Errorf("it took %d primes", len(l))
 	}
 }

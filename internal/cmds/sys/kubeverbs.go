@@ -556,7 +556,7 @@ func kubeCopy(p *shell.Proc, o *opts, args []string, ns string) int {
 			if err != nil {
 				return err
 			}
-			if st.Size > 16<<20 { // which nobody holds whole
+			if st.Len() > 16<<20 { // which nobody holds whole
 				box.Copy(dst, b, src, a)
 				return nil
 			}

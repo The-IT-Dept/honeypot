@@ -3,6 +3,7 @@
 package hostkey
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -12,6 +13,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	gossh "golang.org/x/crypto/ssh"
 
@@ -21,28 +23,44 @@ import (
 
 var (
 	mu    sync.Mutex
-	cache = map[string]func() ([]gossh.Signer, error){} // making the RSA key takes a second
+	cache = map[string]*signers{} // making the RSA key takes a second
 )
+
+type signers struct {
+	get  func() ([]gossh.Signer, error)
+	made atomic.Bool
+}
 
 // Signers returns the RSA, ECDSA and Ed25519 keys, in OpenSSH's order.
 func Signers(m *identity.Machine) ([]gossh.Signer, error) {
+	return of(m).get() // whoever wants another machine's does not wait for this one
+}
+
+// Has reports whether Signers has nothing to make.
+func Has(m *identity.Machine) bool { return of(m).made.Load() }
+
+func of(m *identity.Machine) *signers {
 	id := m.Own().Hex("ssh/hostkeys", 64)
 	mu.Lock()
+	defer mu.Unlock()
 	k := cache[id]
 	if k == nil {
 		if len(cache) > 16 { // tests make many machines
 			clear(cache)
 		}
-		k = sync.OnceValues(func() ([]gossh.Signer, error) { return signers(m) })
+		k = new(signers)
+		k.get = sync.OnceValues(func() ([]gossh.Signer, error) {
+			defer k.made.Store(true)
+			return all(m)
+		})
 		cache[id] = k
 	}
-	mu.Unlock() // whoever wants another machine's does not wait for this one
-	return k()
+	return k
 }
 
 const rsaSize = 3072
 
-func signers(m *identity.Machine) ([]gossh.Signer, error) {
+func all(m *identity.Machine) ([]gossh.Signer, error) {
 	r, err := RSA(m.Own(), "ssh/rsa", rsaSize)
 	if err != nil {
 		return nil, err
@@ -62,18 +80,44 @@ func signers(m *identity.Machine) ([]gossh.Signer, error) {
 	return out, nil
 }
 
-// PublicFiles returns the content of /etc/ssh/ssh_host_*_key.pub by file name.
-func PublicFiles(m *identity.Machine) (map[string]string, error) {
-	keys, err := Signers(m)
+// Kinds are those of the keys, as the names of their files have them.
+var Kinds = []string{"rsa", "ecdsa", "ed25519"}
+
+// PublicFile is the content of /etc/ssh/ssh_host_*_key.pub. Only that of the RSA key takes time.
+func PublicFile(m *identity.Machine, kind string) (string, error) {
+	switch kind {
+	case "ecdsa":
+		k, err := ecdsaKey(m.Own())
+		if err != nil {
+			return "", err
+		}
+		return public(m, k.Public())
+	case "ed25519":
+		return public(m, ed25519.NewKeyFromSeed(raw(m.Own(), "ssh/ed25519")).Public())
+	}
+	l, err := Signers(m)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	out := map[string]string{}
-	for i, n := range []string{"rsa", "ecdsa", "ed25519"} {
-		line := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(keys[i].PublicKey())))
-		out["ssh_host_"+n+"_key.pub"] = line + " root@" + m.Hostname + "\n"
+	return line(m, l[0].PublicKey()), nil
+}
+
+// LikeRSA is a line as long as that of the RSA key, for whoever wants to know no more: every number of so many bits
+// takes as much room.
+func LikeRSA(m *identity.Machine) (string, error) {
+	return public(m, &rsa.PublicKey{N: new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), rsaSize), big.NewInt(1)), E: 65537})
+}
+
+func public(m *identity.Machine, k crypto.PublicKey) (string, error) {
+	p, err := gossh.NewPublicKey(k)
+	if err != nil {
+		return "", err
 	}
-	return out, nil
+	return line(m, p), nil
+}
+
+func line(m *identity.Machine, k gossh.PublicKey) string {
+	return strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k))) + " root@" + m.Hostname + "\n"
 }
 
 // Ed25519 is the public half of the machine's Ed25519 key, which takes no time to make.

@@ -23,6 +23,9 @@ type Node struct {
 	Target string                        // of a symlink; of a device, its "major, minor"
 	Gen    func(now time.Time) []byte    // content made when read: /proc/uptime and the like
 	Wrote  func(now time.Time) time.Time // when a Measured file was last added to, instead of MTime
+	// Slow reports whether Gen has something to make first that takes long, once, and is then there for everybody, as a
+	// key is. Whoever reads the file meanwhile only waits: see FS.Idle.
+	Slow func() bool
 	// Again makes the content instead of Gen once the machine has been started again, at boot, after it went down.
 	Again func(down, boot, now time.Time) []byte
 	// Size is a pretend size for a file too big to hold (model weights), which Data only begins and Tail ends. 0 means
@@ -36,6 +39,7 @@ type Node struct {
 	// Access, change and creation times. Zero means the same as MTime.
 	ATime, CTime, BTime time.Time
 	derived             bool          // see Overlay.Derive
+	length              func() int64  // of a Measured file, made when somebody asks: names alone cost nothing
 	used                *atomic.Int64 // of the array under Data, when there may be room after it; see grow
 }
 
@@ -71,6 +75,8 @@ func (n *Node) Len() int64 {
 		return int64(len(n.Target))
 	case n.Size > 0:
 		return n.Size
+	case n.Size == Measured && n.length != nil:
+		return n.length()
 	}
 	return int64(len(n.Data))
 }
@@ -176,10 +182,15 @@ var _ interface {
 func (n *Node) Reader() *File { return newFile(Info{Node: n}, time.Time{}) }
 
 func newFile(i Info, now time.Time) *File {
-	f := &File{Info: i, head: i.Data}
 	if i.Gen != nil {
-		f.head = i.Gen(now)
+		return fileOf(i, i.Gen(now))
 	}
+	return fileOf(i, i.Data)
+}
+
+// fileOf is a file that begins with head.
+func fileOf(i Info, head []byte) *File {
+	f := &File{Info: i, head: head}
 	f.size = int64(len(f.head))
 	if i.Size > 0 {
 		f.size = i.Size

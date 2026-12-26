@@ -842,7 +842,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 			if m.Source == src {
 				if b != nil && n.FS == "auto" { // the way out of a privileged container
 					tag(p, "container-escape")
-					b.Mount(m.Target, dst)
+					b.Mount(m.Target, dst, p.FS.Idle)
 					return 0
 				}
 				m.Target = dst

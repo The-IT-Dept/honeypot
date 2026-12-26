@@ -113,25 +113,48 @@ func Neighbour(m *identity.Machine, a netip.Addr) *identity.Machine {
 	return f.Another(roles[i-Bastion], p[i].Name, p[i].IP, p[i].MAC, false)
 }
 
-// Prepare finds the host keys of the neighbours, each of which takes a second that the first to log in there would wait.
-// It takes a fifth of the processor at most: there may be one core, and visitors at the door.
-func Prepare(ctx context.Context, m *identity.Machine) {
+// Prepare finds the keys of the site before anybody asks for them, each of which takes a second or more that the first
+// to do so would wait: those of the cluster, which a visitor finds in one directory, then those that the servers of its
+// machines show. more are labels of others that certs.RSA makes of the seed. It takes a fifth of the processor at most:
+// there may be one core, and visitors at the door.
+func Prepare(ctx context.Context, m *identity.Machine, more ...string) {
+	rest := rests(ctx)
+	certs.PKIOf(m).Prepare(rest)
+	siteAuthority(m).Prepare(rest)
+	near := []*identity.Machine{m.Front()}
+	for _, h := range Peers(m) {
+		near = append(near, Neighbour(m, h.IP))
+	}
+	for _, n := range near {
+		if Clustered(n) {
+			certs.Of(n, certs.Kubelet).Prepare(rest)
+		}
+		if n.Role == "head" { // its PostgreSQL
+			certs.Of(n, certs.Snakeoil).Prepare(rest)
+		}
+		hostkey.Search(n, rest)
+	}
+	for _, l := range more {
+		certs.Search(m.Seed.Rand(l).Uint64, rest)
+	}
+}
+
+// maxRest is for whoever comes for a key while the search for it rests. It would be four times as long as somebody has
+// waited for the last one, during which there was no rest.
+const maxRest = 500 * time.Millisecond
+
+// rests waits four times as long as it was since it did so last, and says whether to go on.
+func rests(ctx context.Context) func() bool {
 	last := time.Now()
-	rest := func() bool {
+	return func() bool {
 		if d := time.Since(last); d > time.Millisecond {
 			select {
-			case <-time.After(4 * d):
+			case <-time.After(min(4*d, maxRest)):
 			case <-ctx.Done():
 			}
 			last = time.Now()
 		}
 		return ctx.Err() == nil
-	}
-	for _, h := range Peers(m) {
-		if ctx.Err() != nil {
-			return
-		}
-		hostkey.Search(Neighbour(m, h.IP), rest)
 	}
 }
 
@@ -253,8 +276,10 @@ func Exports(m *identity.Machine) []Export {
 }
 
 // SiteCA is the certificate of the organisation's own authority, which every machine trusts, and SiteCAFile where it lies.
-func SiteCA(m *identity.Machine) string {
-	return certs.Of(Neighbour(m, Peers(m.Front())[Git].IP), certs.Site).Authority()
+func SiteCA(m *identity.Machine) string { return siteAuthority(m).Authority() }
+
+func siteAuthority(m *identity.Machine) *certs.SelfSigned {
+	return certs.Of(Neighbour(m, Peers(m.Front())[Git].IP), certs.Site)
 }
 
 // SiteCAFile is where the machines have SiteCA.
@@ -512,9 +537,9 @@ func (b *builder) omnibus() {
 `, key("workhorse", 64), key("shell", 128), key("base", 128), key("db", 128), key("otp", 128), key("settings", 128), key("kas", 64)))
 	crt := certs.Of(m, certs.Site)
 	for name, second := range map[string]bool{".crt": false, ".key": true} {
-		t.Gen("/etc/gitlab/ssl/git."+m.Domain+name, pick(second, fs.FileMode(0o600), 0o644), at, func(time.Time) []byte {
+		b.keyed("/etc/gitlab/ssl/git."+m.Domain+name, pick(second, fs.FileMode(0o600), 0o644), at, crt.Has, func() string {
 			c, k := crt.Files()
-			return []byte(pick(second, k, c))
+			return pick(second, k, c)
 		})
 	}
 	for _, x := range []string{"nginx/gitlab_error.log", "nginx/gitlab_access.log", "puma/current", "sidekiq/current", "gitaly/current"} {

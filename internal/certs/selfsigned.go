@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -89,6 +90,23 @@ type SelfSigned struct {
 	m  map[string]*tls.Certificate
 	// root is the authority's own certificate, once there is one of another.
 	root []byte
+	made atomic.Bool
+	// random gives the numbers that Make makes an RSA key of, for one that Of has.
+	random func(authority bool) func() uint64
+}
+
+// Has reports whether there is a certificate. The first one takes as long as its keys do.
+func (s *SelfSigned) Has() bool { return s.made.Load() }
+
+// Prepare finds the primes of its keys, as Search does.
+func (s *SelfSigned) Prepare(rest func() bool) {
+	if s.random == nil || s.Kind == Webhook {
+		return
+	}
+	Search(s.random(false), rest)
+	if s.Kind >= MySQL {
+		Search(s.random(true), rest)
+	}
 }
 
 // Authority is the certificate of the authority, as a file has it, for a kind that has one.
@@ -158,6 +176,7 @@ func (s *SelfSigned) Get(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		s.m = map[string]*tls.Certificate{}
 	}
 	s.m[name] = c
+	s.made.Store(true)
 	return c, nil
 }
 

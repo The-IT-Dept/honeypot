@@ -5,18 +5,31 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
+// zones are the time zones that were read from the disk, by name.
+var zones sync.Map
+
+func zoneOf(name string) *time.Location {
+	if z, ok := zones.Load(name); ok {
+		return z.(*time.Location) //nolint:forcetypeassert // nothing else is kept in it
+	}
+	z, err := time.LoadLocation(name)
+	if err != nil {
+		z = time.UTC
+	}
+	zones.Store(name, z)
+	return z
+}
+
 // atWork is so many seconds into the first working day after a moment, where the machine is.
 func (b *builder) atWork(after time.Time, second int) time.Time {
-	zone, err := time.LoadLocation(b.m.Story.Site.Zone)
-	if err != nil {
-		zone = time.UTC
-	}
+	zone := zoneOf(b.m.Story.Site.Zone)
 	d := after.In(zone).AddDate(0, 0, 1)
 	for d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
 		d = d.AddDate(0, 0, 1)

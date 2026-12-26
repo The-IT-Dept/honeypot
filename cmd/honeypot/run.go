@@ -45,6 +45,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/taken"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/bmc"
+	"github.com/the-it-dept/honeypot/internal/world/eos"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
@@ -657,7 +659,16 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			readBack(ctx, dir(eventDir), started, journal)
 		}
 	})
-	wg.Go(func() { world.Prepare(ctx, m) })
+	wg.Go(func() {
+		var more []string
+		for _, u := range bmc.All(m) {
+			more = append(more, u.KeyLabel())
+		}
+		for _, w := range eos.All(m) {
+			more = append(more, w.KeyLabel())
+		}
+		world.Prepare(ctx, m, more...)
+	})
 	wg.Go(func() {
 		d.Budget.Watch(ctx, func(s budget.Stopped) {
 			if !s.From.IsValid() {

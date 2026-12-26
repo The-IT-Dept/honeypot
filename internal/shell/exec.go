@@ -782,7 +782,9 @@ func (r *runner) command(ctx context.Context, p *process, args []string) *Proc {
 	p.mu.Lock()
 	p.about.env = env
 	p.mu.Unlock()
-	return &Proc{Sys: r.sys.forProcess(p, r.umask), PID: p.pid, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0),
+	sys := r.sys.forProcess(p, r.umask)
+	sys.FS.Idle = task{ctx, r.b}.idle
+	return &Proc{Sys: sys, PID: p.pid, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0),
 		Stdout: r.stream(ctx, 1), Stderr: r.stream(ctx, 2), Sh: r.sh, Environ: func() []string { return slices.Clone(env()) }, Getenv: getenv(env),
 		fds: r.fds.given(), ash: r.ash}
 }

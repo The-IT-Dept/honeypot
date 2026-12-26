@@ -1,13 +1,17 @@
 package world
 
 import (
+	"context"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 func nodeFile(t *testing.T, m *identity.Machine, p string, now time.Time) string {
@@ -100,5 +104,86 @@ func TestNodes(t *testing.T) {
 	})
 	if hosts := nodeFile(t, worker, "/etc/hosts", now); !strings.Contains(hosts, m.PrivateIP.String()+" "+m.FQDN()) || strings.Contains(hosts, worker.PrivateIP.String()) {
 		t.Error(hosts)
+	}
+}
+
+// Nobody waits for an RSA key before he reads one: a machine is made without any, and says how long the files are that
+// have a key of the server's in them.
+func TestMachinesAreMadeWithoutKeys(t *testing.T) {
+	now := time.Now()
+	m := identity.New(identity.Seed("no-keys"), "", netip.Addr{}, now)
+	defer prime.Recall(nil)
+	prime.Recall(nil)
+	for _, h := range []int{2, Bastion, Head, Git} {
+		n := Neighbour(m, Peers(m)[h].IP)
+		f := vfs.NewOverlay(Build(n, now), vfs.DefaultLimits).As(0, 0)
+		size := map[string]int64{}
+		for _, p := range []string{"/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_rsa_key.pub", "/etc/ssh/ssh_host_ecdsa_key"} {
+			i, err := f.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size[p] = i.Len()
+		}
+		for _, d := range []string{"/etc/kubernetes/pki", "/var/lib/kubelet/pki", "/etc/gitlab/ssl", "/usr/local/share/ca-certificates"} {
+			_, _ = f.ReadDir(d)
+		}
+		if l := prime.Grown(); l != nil {
+			t.Errorf("%s took %d primes", n.Hostname, len(l))
+		}
+		if h != Bastion {
+			continue
+		}
+		for p, want := range size {
+			if b, err := f.ReadFile(p); err != nil || int64(len(b)) != want {
+				t.Errorf("%s has %d bytes and says %d: %v", p, len(b), want, err)
+			}
+		}
+		if prime.Grown() == nil {
+			t.Error("no key was made")
+		}
+	}
+}
+
+// After Prepare there is nothing left to look for in what a visitor finds on the control plane.
+func TestPrepare(t *testing.T) {
+	m := identity.New(identity.Seed("prepare"), "", netip.Addr{}, time.Now())
+	defer prime.Recall(nil)
+	prime.Recall(nil)
+	pki, node := certs.PKIOf(m), Neighbour(m, Peers(m)[1].IP)
+	pki.Prepare(func() bool { return true })
+	siteAuthority(m).Prepare(func() bool { return true })
+	certs.Of(node, certs.Kubelet).Prepare(func() bool { return true })
+	if prime.Grown() == nil {
+		t.Fatal("nothing was found")
+	}
+	for _, n := range []string{"admin", "super-admin", "controller-manager", "scheduler"} {
+		_ = AdminConf(m, n)
+	}
+	_, _ = certs.Of(node, certs.Kubelet).Files()
+	if _, err := pki.Key("sa"); err != nil || SiteCA(m) == "" {
+		t.Error(err)
+	}
+	if l := prime.Grown(); l != nil {
+		t.Errorf("there is more to find: %d in all", len(l))
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	began := time.Now()
+	if Prepare(gone, identity.New(identity.Seed("prepare/2"), "", netip.Addr{}, time.Now()), "more"); time.Since(began) > raced.Limit(5*time.Second) {
+		t.Error("it goes on after the end")
+	}
+}
+
+// Whoever comes for a key while the search for it rests does not wait as long as the last one took.
+func TestTheSearchRestsShortly(t *testing.T) {
+	rest := rests(t.Context())
+	time.Sleep(2 * maxRest)
+	began := time.Now()
+	if !rest() {
+		t.Error("it gave up")
+	}
+	if d := time.Since(began); d < maxRest || d > 5*maxRest {
+		t.Errorf("it rested for %v", d)
 	}
 }

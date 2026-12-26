@@ -167,7 +167,7 @@ func (p *Proc) As(u User) *Proc {
 	c := p.With("HOME="+u.Home, "USER="+u.Name, "LOGNAME="+u.Name, "SHELL="+or(u.Shell, "/bin/bash"))
 	c.Sys = &Sys{Deps: p.Deps, Sess: p.Sess, User: u, FS: fs, Start: p.Start, TTY: p.TTY, Now: p.Now, Procs: p.Procs,
 		parent: p.first(), visit: p.visit, mask: p.mask}
-	c.FS.Live = p.FS.Live
+	c.FS.Live, c.FS.Idle = p.FS.Live, p.FS.Idle
 	c.watched(c.FS)
 	return c
 }

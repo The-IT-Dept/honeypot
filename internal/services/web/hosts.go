@@ -102,17 +102,22 @@ func serviceAccount(m *identity.Machine) string {
 
 // rsaKey is a key of 2048 bits that r leads to, the same each time, which rsa.GenerateKey takes care not to give.
 func rsaKey(r *rand.Rand) *rsa.PrivateKey {
-	one, e := big.NewInt(1), big.NewInt(65537)
+	one, two, e := big.NewInt(1), big.NewInt(2), big.NewInt(65537)
 	next := func() *big.Int {
 		b := make([]byte, 128)
 		for i := range b {
 			b[i] = byte(r.Uint32())
 		}
 		b[0], b[127] = b[0]|0xc0, b[127]|1
-		p := new(big.Int).SetBytes(b)
-		for !prime.ForRSA(p) {
-			p.Add(p, big.NewInt(2))
-		}
+		var last *big.Int
+		p, _ := prime.First(func() *big.Int {
+			if last == nil {
+				last = new(big.Int).SetBytes(b)
+			} else {
+				last = new(big.Int).Add(last, two)
+			}
+			return last
+		}, nil)
 		return p
 	}
 	p, q := next(), next()

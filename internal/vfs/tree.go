@@ -73,7 +73,7 @@ func (t *Tree) Again(p string, f func(down, boot, now time.Time) []byte) {
 func (t *Tree) Drop(paths ...string) {
 	for p := range t.nodes {
 		for _, d := range paths {
-			if p == d || strings.HasPrefix(p, d+"/") {
+			if strings.HasPrefix(p, d) && (len(p) == len(d) || p[len(d)] == '/') { // to join them each time is most of the work
 				delete(t.nodes, p)
 				delete(t.same, p)
 			}

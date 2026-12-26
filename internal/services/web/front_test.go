@@ -222,6 +222,7 @@ func TestFrontHoles(t *testing.T) {
 	o.check(o.do("PROPFIND", "/remote.php/webdav/", "", "Authorization", basic("admin:"+pass[1])), 207, "<d:multistatus", ".csv")
 	o.check(o.do("PUT", "/remote.php/webdav/zq.txt", "hello zq", "Authorization", basic("admin:"+pass[1]), "Content-Type", "text/plain"), 201)
 	o.check(o.get("/remote.php/webdav/zq.txt", "Authorization", basic("admin:"+pass[1])), 200, "hello zq")
+	o.check(o.do("PROPFIND", "/remote.php/webdav/", "", "Authorization", basic("admin:"+pass[1])), 207, "zq.txt", "<d:getcontentlength>8</d:getcontentlength>")
 	o.check(o.do("PROPFIND", "/remote.php/webdav/", ""), 401, `Basic realm="ownCloud"`)
 	o.check(o.get("/status.php"), 200, `"versionstring":"10.`, `"edition":"Community","productname":"ownCloud"`)
 	if !slices.ContainsFunc(bait.Of(b.d.Machine), func(i bait.Item) bool { return i.Value == pass[1] }) {

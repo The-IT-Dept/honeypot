@@ -57,6 +57,7 @@ func (b *builder) authorities() {
 		return []byte(s.String())
 	}})
 	own := SiteCAFile(b.m) // and the organisation's own
-	b.t.Gen(own, 0o644, b.m.Installed, func(time.Time) []byte { return []byte(SiteCA(b.m)) })
+	ca := siteAuthority(b.m)
+	b.keyed(own, 0o644, b.m.Installed, ca.Has, ca.Authority)
 	b.t.Link(to+strings.TrimSuffix(path.Base(own), ".crt")+".pem", own, b.m.Installed)
 }

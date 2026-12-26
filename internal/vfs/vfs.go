@@ -369,6 +369,8 @@ type FS struct {
 	By     any
 	OnLost func(w Written)
 	Quiet  bool // what this one changes is no news for Moved
+	// Idle, if set, is called before a wait for what is made for everybody, and what it returns after it.
+	Idle func() (back func())
 }
 
 // As returns the view of a user. Now nil means time.Now.
@@ -518,17 +520,27 @@ func (f *FS) info(name, p string, n *Node) Info {
 	return i
 }
 
-// measured fills in the size of a log, which has to be made to know it. The overlay must not be locked.
+// measured has a log tell its size, for which it has to be made: that is done when somebody asks for the size, and then
+// once. The overlay must not be locked at that time.
 func (f *FS) measured(i Info) Info {
 	if i.Size == Measured && i.Gen != nil {
-		c := *i.Node
-		c.Size = int64(len(c.Gen(f.now())))
+		n, now := i.Node, f.now()
+		c := *n
+		c.length = sync.OnceValue(func() int64 { return int64(len(f.gen(n, now))) })
 		if c.Wrote != nil {
-			c.MTime = c.Wrote(f.now())
+			c.MTime = c.Wrote(now)
 		}
 		i.Node = &c
 	}
 	return i
+}
+
+// gen makes the content of a file with a Gen.
+func (f *FS) gen(n *Node, now time.Time) []byte {
+	if f.Idle != nil && n.Slow != nil && n.Slow() {
+		defer f.Idle()()
+	}
+	return n.Gen(now)
 }
 
 // Resolve returns p with every symlink followed.
@@ -610,20 +622,38 @@ func (f *FS) Links(i Info) int {
 
 // Open reads a file, whatever its size, without holding all of it.
 func (f *FS) Open(p string) (*File, error) {
+	i, err := f.readable(p)
+	if err != nil {
+		return nil, err
+	}
+	head := i.Data
+	if i.Gen != nil {
+		head = f.gen(i.Node, f.now())
+	}
+	r := fileOf(i, head)
+	r.mark, r.own = f.o.mark, f.o.base.nodes[i.Path] == nil
+	return r, nil
+}
+
+// MayRead is the error that Open would give, for whoever does not want what is in the file.
+func (f *FS) MayRead(p string) error {
+	_, err := f.readable(p)
+	return err
+}
+
+func (f *FS) readable(p string) (Info, error) {
 	i, err := f.look(p, true)
 	switch {
 	case err != nil:
-		return nil, perr("open", p, err)
+		return i, perr("open", p, err)
 	case i.Mode.IsDir():
-		return nil, perr("read", p, syscall.EISDIR)
+		return i, perr("read", p, syscall.EISDIR)
 	case !f.can(i.Node, 4):
-		return nil, perr("open", p, syscall.EACCES)
+		return i, perr("open", p, syscall.EACCES)
 	case i.Mode&fs.ModeSocket != 0:
-		return nil, perr("open", p, syscall.ENXIO)
+		return i, perr("open", p, syscall.ENXIO)
 	}
-	r := newFile(i, f.now())
-	r.mark, r.own = f.o.mark, f.o.base.nodes[i.Path] == nil
-	return r, nil
+	return i, nil
 }
 
 // ReadFile returns a file's content, but no more than the first 8 MiB of one that only claims its size. The caller must

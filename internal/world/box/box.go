@@ -371,7 +371,7 @@ func (b *Box) bind(t builder) {
 func (b *Box) share(t *vfs.Tree, at, from string, n *vfs.Node) {
 	c := *n
 	t.Add(at, &c)
-	if n.Gen == nil && !kernel(from) {
+	if (n.Gen == nil || n.Slow != nil) && !kernel(from) {
 		b.pairs[at], b.seen[side{false, from}] = from, n
 	}
 }
@@ -453,6 +453,9 @@ func moved(p, a, z string) (string, bool) {
 	return path.Join(z, rest), ok && (rest == "" || rest[0] == '/')
 }
 
+// maxPut is the largest file made when read that Put copies the content of.
+const maxPut = 1 << 20
+
 // Put writes a file as it is elsewhere, and returns its node here.
 func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 	_ = f.MkdirAll(path.Dir(p), 0o755)
@@ -464,7 +467,13 @@ func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 		_ = f.Remove(p)
 		_ = f.Symlink(i.Target, p)
 	default:
-		if i.Body != nil {
+		if i.Gen != nil {
+			if b := i.Gen(time.Now()); len(b) <= maxPut { // or it would have the size and nothing of what is in it
+				_ = f.WriteFile(p, b, i.Mode.Perm())
+			} else {
+				_ = f.WriteSized(p, nil, int64(len(b)), i.Rest, i.Mode.Perm())
+			}
+		} else if i.Body != nil {
 			_ = f.WriteBody(p, i.Body, false, i.Mode.Perm())
 		} else if i.Len() > int64(len(i.Data)) {
 			_ = f.WriteSized(p, i.Data, i.Len(), i.Rest, i.Mode.Perm())
@@ -483,24 +492,20 @@ func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 }
 
 // Mount shows a disk of the host's at a directory inside, for a privileged container. Only what people look for on it is
-// there.
-func (b *Box) Mount(from, at string) {
-	b.mu.Lock()
-	f, host := b.FS(), b.host()
-	for _, x := range b.binds() {
-		if x.at == at {
-			b.mu.Unlock()
-			return
-		}
+// there. idle is as in vfs.FS.
+func (b *Box) Mount(from, at string, idle func() (back func())) {
+	host := b.host()
+	host.Idle = idle
+	type entry struct {
+		p string
+		i vfs.Info
 	}
-	b.bound.Lock()
-	b.Binds = append(slices.Clone(b.Binds), from+":"+at)
-	b.bound.Unlock()
+	var all []entry
 	left := 1500
 	todo := []string{"/etc", "/root", "/home", "/opt", "/var/spool/cron", "/var/log", "/usr/local", "/srv", "/tmp"}
 	top, _ := host.ReadDir(from)
 	for _, i := range top {
-		b.see(f, path.Join(at, i.Name), path.Join(from, i.Name), i)
+		all = append(all, entry{path.Join(from, i.Name), i})
 	}
 	if from != "/" {
 		todo = []string{from}
@@ -509,15 +514,31 @@ func (b *Box) Mount(from, at string) {
 		l, _ := host.ReadDir(todo[0])
 		for _, i := range l {
 			p := path.Join(todo[0], i.Name)
-			q, _ := moved(p, from, at)
-			b.see(f, q, p, i)
+			if i.Slow != nil && i.Slow() {
+				_, _ = host.Open(p) // the wait is over before the lock: whoever is idle may have to wait for its turn again
+			}
+			all = append(all, entry{p, i})
 			if left--; i.Mode.IsDir() {
 				todo = append(todo, p)
 			}
 		}
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, x := range b.binds() {
+		if x.at == at {
+			return
+		}
+	}
+	b.bound.Lock()
+	b.Binds = append(slices.Clone(b.Binds), from+":"+at)
+	b.bound.Unlock()
+	f := b.FS()
+	for _, x := range all {
+		q, _ := moved(x.p, from, at)
+		b.see(f, q, x.p, x.i)
+	}
 	b.size = map[bool]int64{true: f.Overlay().Bytes(), false: host.Overlay().Bytes()}
-	b.mu.Unlock()
 }
 
 func (b *Box) see(f *vfs.FS, at, from string, i vfs.Info) {

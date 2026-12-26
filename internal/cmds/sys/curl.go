@@ -101,7 +101,10 @@ func bodySize(p *shell.Proc, o *opts, most int) (n int64) {
 			f, ok = x[1], true
 		}
 		if i, err := p.FS.Stat(p.Path(f)); ok && err == nil {
-			n = min(n+i.Size, int64(most))
+			if i.Size == vfs.Measured {
+				n += i.Len()
+			}
+			n = min(n+max(i.Size, 0), int64(most))
 		}
 	}
 	return n

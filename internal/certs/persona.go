@@ -36,15 +36,18 @@ func Of(m *identity.Machine, k Kind) *SelfSigned {
 	label := fmt.Sprint("certs/", int(k))
 	// Some day between the installation and the last boot, when somebody set the program up.
 	at := m.Installed.Add(time.Duration(m.Own().Int(label+"/at", int(m.Boot.Sub(m.Installed)/time.Second))) * time.Second)
-	s := &SelfSigned{Kind: k, Default: m.FQDN(), Since: at, Make: func(authority bool) (crypto.Signer, error) {
+	random := func(authority bool) func() uint64 {
 		l := label + "/key"
 		if authority {
 			l = label + "/authority"
 		}
+		return m.Own().Rand(l).Uint64
+	}
+	s := &SelfSigned{Kind: k, Default: m.FQDN(), Since: at, random: random, Make: func(authority bool) (crypto.Signer, error) {
 		if k == Webhook {
-			return elliptic256(m.Own().Rand(l).Uint64)
+			return elliptic256(random(authority))
 		}
-		return RSA(m.Own().Rand(l).Uint64)
+		return RSA(random(authority))
 	}}
 	switch k {
 	case OpenSSL:

@@ -10,6 +10,7 @@ import (
 	"golang.org/x/text/unicode/runenames"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // This file is the modules under the language itself: _abc, _codecs, _weakref, _contextvars, _string, _imp, gc, atexit
@@ -1774,7 +1775,11 @@ func smallModules() {
 // readFile is a file of the machine, which can be as large as a visitor could make it.
 func (t *Thread) readFile(name string) ([]byte, error) {
 	if i, err := t.in.os.FS().Stat(name); err == nil {
-		t.sized(int(min(i.Size, maxOne+1)))
+		n := i.Size
+		if n == vfs.Measured {
+			n = i.Len()
+		}
+		t.sized(int(min(n, maxOne+1)))
 	}
 	return t.in.os.FS().ReadFile(name)
 }

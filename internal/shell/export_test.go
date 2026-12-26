@@ -87,3 +87,6 @@ func Pieces(a, b string) {
 	m.match(a, b)
 	decodeRaw(encodeRaw(a))
 }
+
+// Worked is how long the shell has run, as its limits count it.
+func (s *Shell) Worked() time.Duration { return time.Duration(s.lim.work.Load()) }

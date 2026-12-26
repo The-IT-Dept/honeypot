@@ -139,7 +139,7 @@ func certificate(m *identity.Machine, u bmc.Unit, dia dialect) *certs.SelfSigned
 		return s.(*certs.SelfSigned)
 	}
 	s := &certs.SelfSigned{Kind: certs.OpenSSL, Default: dia.common, Subject: dia.cert, Since: u.Booted(m), Make: func(bool) (crypto.Signer, error) {
-		return certs.RSA(m.Seed.Rand(u.Site("key")).Uint64)
+		return certs.RSA(m.Seed.Rand(u.KeyLabel()).Uint64)
 	}}
 	got, _ := made.LoadOrStore(key, s)
 	return got.(*certs.SelfSigned)

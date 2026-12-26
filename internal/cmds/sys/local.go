@@ -21,11 +21,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 )
 
 // socketAt finds what listens on a port of this machine at one of its addresses.
@@ -147,11 +150,25 @@ func joinTheirs(ctx context.Context, p *shell.Proc, s world.Socket, port uint16)
 		x = httpd{p, f}
 	} else if port == world.ProxyPort {
 		x = squid{p}
-	} else if y := box.Service(p.Deps, name); y != nil {
-		x = y
+	} else {
+		if name == "ssh" {
+			hostKeys(ctx, box.Outside(p.Deps).Machine)
+		}
+		if y := box.Service(p.Deps, name); y != nil {
+			x = y
+		}
 	}
 	c, err := svc.JoinLocal(ctx, p.Sess, port, cmp.Or(name, s.Proc), x)
 	return c, pick(err == nil, fine, refused)
+}
+
+// hostKeys has the SSH server of a machine make its keys, if nobody has been there. As in peerAt, that is no work of the
+// visitor's program.
+func hostKeys(ctx context.Context, m *identity.Machine) {
+	if !hostkey.Has(m) {
+		defer budget.Away(ctx)()
+		_, _ = hostkey.Signers(m) // the server says what is wrong with them
+	}
 }
 
 // joinBox connects to what a program in a container of the visitor's listens on, by the port that Docker publishes it

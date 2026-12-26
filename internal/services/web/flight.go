@@ -196,7 +196,7 @@ func (d jsDisk) Stat(p string) (size int64, dir, ok bool) {
 	if err != nil {
 		return 0, false, false
 	}
-	return i.Size, i.Mode.IsDir(), true
+	return i.Len(), i.Mode.IsDir(), true
 }
 
 func (d jsDisk) List(p string) (names []string, ok bool) {

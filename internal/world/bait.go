@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 )
 
 // Secrets are the pretend credentials left about the machine. They are made from the seed, look right, and open nothing.
@@ -89,7 +92,7 @@ func keyFile(blob, comment string, check uint32, fields ...string) string {
 	return b.String()
 }
 
-// hostPrivate is the private file beside a line of hostkey.PublicFiles. The public half in it is the server's, which is
+// hostPrivate is the private file beside a line of hostkey.PublicFile. The public half in it is the server's, which is
 // what ssh-keygen -y and -l print; the secret numbers are noise of the right length.
 func hostPrivate(m *identity.Machine, public string) string {
 	f := strings.Fields(public)
@@ -119,6 +122,32 @@ func hostPrivate(m *identity.Machine, public string) string {
 		fields = append(fields, number(32))
 	}
 	return keyFile(string(blob), "root@"+m.Hostname, r.Uint32(), fields...)
+}
+
+// hostKeys lays out the keys of the SSH server. That of RSA takes a while to make, and is when somebody reads it; how long
+// its files are is known before.
+func (b *builder) hostKeys(at time.Time) {
+	t, m := b.t, b.m
+	must := func(s string, err error) string {
+		if err != nil {
+			panic(err) // from a seed that is the same at every start, so a test would have seen it
+		}
+		return s
+	}
+	for _, k := range hostkey.Kinds {
+		p := "/etc/ssh/ssh_host_" + k + "_key"
+		if k != "rsa" {
+			line := must(hostkey.PublicFile(m, k))
+			t.File(p, 0o600, at, hostPrivate(m, line))
+			t.File(p+".pub", 0o644, at, line)
+			continue
+		}
+		slow := func() bool { return !hostkey.Has(m) }
+		read := func() string { return must(hostkey.PublicFile(m, k)) }
+		like := must(hostkey.LikeRSA(m))
+		t.Add(p, &vfs.Node{Mode: 0o600, MTime: at, Size: int64(len(hostPrivate(m, like))), Slow: slow, Gen: func(time.Time) []byte { return []byte(hostPrivate(m, read())) }})
+		t.Add(p+".pub", &vfs.Node{Mode: 0o644, MTime: at, Size: int64(len(like)), Slow: slow, Gen: func(time.Time) []byte { return []byte(read()) }})
+	}
 }
 
 // The keys of model providers that the machine's programs share, whichever file or service one is found in.

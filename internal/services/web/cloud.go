@@ -130,7 +130,7 @@ func (q *req) cloudFiles(user string) (l []cloudFile) {
 	more, _ := fs.ReadDir(dir)
 	for _, i := range more[:min(len(more), 200)] {
 		if x, err := fs.Stat(dir + "/" + i.Name); err == nil && x.Mode.IsRegular() {
-			l = append(slices.DeleteFunc(l, func(f cloudFile) bool { return f.Name == i.Name }), cloudFile{Name: i.Name, Size: x.Size, At: x.MTime.UTC()})
+			l = append(slices.DeleteFunc(l, func(f cloudFile) bool { return f.Name == i.Name }), cloudFile{Name: i.Name, Size: x.Len(), At: x.MTime.UTC()})
 		}
 	}
 	return l

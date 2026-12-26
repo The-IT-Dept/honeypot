@@ -3,7 +3,9 @@ package prime
 import (
 	"math/big"
 	"math/rand/v2"
+	"sync"
 	"testing"
+	"time"
 )
 
 // The keys of machines that are out there must not change, so it has to agree with what was asked before.
@@ -81,5 +83,80 @@ func TestFirst(t *testing.T) {
 	next, _ = draw()
 	if p, _ := First(next, func() bool { return false }); p != nil {
 		t.Error("it did not stop")
+	}
+}
+
+// numbers gives the same candidates each time.
+func numbers(seed uint64) func() *big.Int {
+	r := rand.New(rand.NewPCG(seed, 1)) //nolint:gosec // a test
+	return func() *big.Int {
+		b := make([]byte, 128)
+		for i := range b {
+			b[i] = byte(r.Uint32())
+		}
+		b[0], b[127] = b[0]|0xc0, b[127]|1
+		return new(big.Int).SetBytes(b)
+	}
+}
+
+// A search that somebody waits for does not take its time any more, and is not made a second time.
+func TestASearchIsShared(t *testing.T) {
+	defer Recall(nil)
+	Recall(nil)
+	want, at := First(numbers(8), nil)
+	if at < 20 {
+		t.Fatalf("a prime after %d is no search", at)
+	}
+	Recall(nil)
+	began, asked, rests := make(chan struct{}), make(chan struct{}), 0
+	var slow sync.WaitGroup
+	slow.Go(func() {
+		p, _ := First(numbers(8), func() bool {
+			if rests++; rests == 1 {
+				close(began)
+				<-asked
+			}
+			return true
+		})
+		if p.Cmp(want) != 0 {
+			t.Error("the first found another")
+		}
+	})
+	<-began
+	var others sync.WaitGroup
+	for range 5 {
+		others.Go(func() {
+			if p, _ := First(numbers(8), nil); p.Cmp(want) != 0 {
+				t.Error("they found another")
+			}
+		})
+	}
+	for waits := int32(0); waits < 5; time.Sleep(time.Millisecond) {
+		searches.Lock()
+		for _, s := range searches.m {
+			waits = s.eager.Load()
+		}
+		searches.Unlock()
+	}
+	close(asked)
+	slow.Wait()
+	others.Wait()
+	if rests != 1 {
+		t.Errorf("it rested %d times", rests)
+	}
+	if len(searches.m) != 0 {
+		t.Errorf("%d searches are left", len(searches.m))
+	}
+}
+
+// Whoever waits for a search that is given up goes on with it.
+func TestASearchThatIsGivenUp(t *testing.T) {
+	defer Recall(nil)
+	Recall(nil)
+	if p, _ := First(numbers(8), func() bool { return false }); p != nil {
+		t.Fatal("it was not given up")
+	}
+	if p, _ := First(numbers(8), nil); p == nil {
+		t.Fatal("nobody finds it any more")
 	}
 }

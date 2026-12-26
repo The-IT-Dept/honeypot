@@ -51,7 +51,7 @@ var made sync.Map
 func App(d svc.Deps, w eos.Switch) *web.App {
 	key := string(d.Machine.Seed) + "/" + w.Name
 	cert, _ := made.LoadOrStore(key, &certs.SelfSigned{Kind: certs.OpenSSL, Default: "self.signed", Subject: pkix.Name{}, Since: d.Machine.Installed, Make: func(bool) (crypto.Signer, error) {
-		return certs.RSA(d.Machine.Seed.Rand("eapi/key/" + w.Name).Uint64)
+		return certs.RSA(d.Machine.Seed.Rand(w.KeyLabel()).Uint64)
 	}})
 	a := &web.App{Deps: d, Anonymous: true, MaxBody: 1 << 20, TLS: cert.(*certs.SelfSigned).Config(), Style: web.Style{
 		Order: []string{"Server", "Date", "Content-Type", "Content-Length", "Connection", "*"}, Fixed: map[string]string{"Server": "nginx"},

@@ -214,6 +214,9 @@ func (u Unit) Booted(m *identity.Machine) time.Time {
 // Site is the seed for what else it has.
 func (u Unit) Site(what string) string { return u.label + "/" + what }
 
+// KeyLabel is what the key of its web server is made of, with the seed.
+func (u Unit) KeyLabel() string { return u.Site("key") }
+
 // Unlock tells the policy of the password that lies about. The inventory has the one for all the machines with GPUs.
 func Unlock(m *identity.Machine, a *access.Policy) {
 	for _, u := range All(m) {

@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -58,6 +59,59 @@ func TestBindsGoBothWays(t *testing.T) {
 	}
 	if o := box.Outside(b.Deps); o.Homes != d.Homes || box.Of(b.Deps) != b || box.Of(d) != nil {
 		t.Error("inside and outside are mixed up")
+	}
+}
+
+// A copy of a file that is made when read has what is in it, and not only its size.
+func TestCopiesOfFilesThatAreMade(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	host := d.Homes.For(shell.HomeKey(src)).As(0, 0)
+	in := box.Open(d, src, spec("a", "alpine")).FS()
+	for _, p := range []string{"/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_rsa_key.pub", world.SiteCAFile(d.Machine)} {
+		want, err := host.ReadFile(p)
+		if err != nil || len(want) == 0 {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if !box.Copy(in, "/tmp/x", host, p) {
+			t.Fatalf("%s was not copied", p)
+		}
+		if got, err := in.ReadFile("/tmp/x"); string(got) != string(want) {
+			t.Errorf("%s: %v\n%.200q", p, err, got)
+		}
+	}
+}
+
+// The host's SSH key is made when read, and a container has it as any other file: a disk shows what is in it, whoever
+// mounts one does not pay for a key that has to be made first, and what is removed inside is gone outside.
+func TestKeysInsideAContainer(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	away, slow, charged := false, true, false
+	tr := world.Build(d.Machine, testkit.Now)
+	tr.Add("/etc/late.key", &vfs.Node{Mode: 0o600, Size: vfs.Measured, Slow: func() bool { return slow }, Gen: func(time.Time) []byte { charged = charged || slow && !away; slow = false; return []byte("late\n") }})
+	d.Homes = vfs.NewHomes(tr.Freeze(), 16)
+	host := d.Homes.For(shell.HomeKey(src)).As(0, 0)
+	const key = "/etc/ssh/ssh_host_rsa_key"
+	want, err := host.ReadFile(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := box.Open(d, src, spec("disk", "alpine"))
+	b.Mount("/", "/m", func() func() { away = true; return func() { away = false } })
+	if got, err := b.FS().ReadFile("/m" + key); string(got) != string(want) {
+		t.Errorf("%v\n%.200q", err, got)
+	}
+	if got, err := b.FS().ReadFile("/m/etc/late.key"); string(got) != "late\n" || charged || away {
+		t.Errorf("%q %v, charged: %v, still away: %v", got, err, charged, away)
+	}
+	b = box.Open(d, src, spec("bind", "alpine", "/etc:/e"))
+	if err := b.FS().Remove("/e/ssh/ssh_host_rsa_key"); err != nil {
+		t.Fatal(err)
+	}
+	b.Sync(true)
+	if _, err := host.Stat(key); err == nil {
+		t.Error("what was removed inside is still there outside")
 	}
 }
 

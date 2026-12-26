@@ -46,7 +46,22 @@ var (
 
 func nanos(t time.Time) int64 { return t.UnixNano() }
 
+// kindOnly reports whether the library asks only of what kind a file is, for os.path.isdir and the like. What that says
+// goes no further, and to make a file for its size would take a while.
+func (t *Thread) kindOnly() bool {
+	if t.frame == nil {
+		return false
+	}
+	c := t.frame.code
+	return c.src != nil && c.src.frozen && strings.Contains(c.src.name, "genericpath") && slices.Contains([]string{"exists", "isfile", "isdir", "islink"}, c.name)
+}
+
 func (t *Thread) statOf(i vfs.Info) Value {
+	if i.Size == vfs.Measured && t.kindOnly() {
+		n := *i.Node
+		n.Size, n.Gen = 0, nil
+		i.Node = &n
+	}
 	dev, rdev := unix.Device(i)
 	links := 1
 	if i.Path != "" {
@@ -344,7 +359,7 @@ func init() {
 			if i.Mode.IsDir() {
 				_, err = f.ReadDir(p)
 			} else if i.Mode.IsRegular() {
-				_, err = f.Open(p)
+				err = f.MayRead(p)
 			}
 			return err == nil
 		}

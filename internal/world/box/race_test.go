@@ -18,7 +18,7 @@ func TestMountsWhileOthersLook(t *testing.T) {
 	var all sync.WaitGroup
 	all.Go(func() {
 		for i := range 5 {
-			b.Mount("/etc/ssh", fmt.Sprint("/mnt", i))
+			b.Mount("/etc/ssh", fmt.Sprint("/mnt", i), nil)
 		}
 	})
 	for range 2 {

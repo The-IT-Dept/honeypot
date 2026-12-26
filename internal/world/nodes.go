@@ -201,17 +201,25 @@ func overlayNICs(m *identity.Machine) []NIC {
 		{Name: "cni0", MAC: m.Own().MAC("mac/cni", bridge), Driver: "bridge", MTU: 1450, Addr: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, n, 1}), 24), Up: true, Rx: 1311, Tx: 2210}}
 }
 
+// keyed adds a file that has a key in it, or something that a key has signed. It is made when somebody asks for its size
+// or its content; there reports whether that takes no time any more.
+func (b *builder) keyed(p string, mode fs.FileMode, at time.Time, there func() bool, f func() string) {
+	b.t.Add(p, &vfs.Node{Mode: mode, MTime: at, Size: vfs.Measured, Slow: func() bool { return !there() }, Gen: func(time.Time) []byte { return []byte(f()) }})
+}
+
 // podFiles is what the kubelet keeps on the disk of its pods: their logs, and the tokens of their service accounts.
 func (b *builder) podFiles() {
 	t, m := b.t, b.m
 	home := m.Front()
-	ca := certs.PKIOf(m).CertFile("ca")
+	pki, own := certs.PKIOf(m), certs.Of(m, certs.Kubelet)
+	ca := func() string { return pki.CertFile("ca") }
+	hasCA := func() bool { return pki.HasCert("ca") }
 	joined := Joined(m)
 	at := func(p Pod) time.Time { return p.Started }
 	t.Dir("/var/lib/kubelet/pki", 0o755, joined)
-	t.Gen("/var/lib/kubelet/pki/kubelet.crt", 0o644, joined, func(time.Time) []byte { c, _ := certs.Of(m, certs.Kubelet).Files(); return []byte(c) })
-	t.Gen("/var/lib/kubelet/pki/kubelet.key", 0o600, joined, func(time.Time) []byte { _, k := certs.Of(m, certs.Kubelet).Files(); return []byte(k) })
-	t.File("/etc/kubernetes/pki/ca.crt", 0o644, joined, ca)
+	b.keyed("/var/lib/kubelet/pki/kubelet.crt", 0o644, joined, own.Has, func() string { c, _ := own.Files(); return c })
+	b.keyed("/var/lib/kubelet/pki/kubelet.key", 0o600, joined, own.Has, func() string { _, k := own.Files(); return k })
+	b.keyed("/etc/kubernetes/pki/ca.crt", 0o644, joined, hasCA, ca)
 	ip := m.PrivateIP.As4()
 	t.File("/run/flannel/subnet.env", 0o644, m.Boot, fmt.Sprintf("FLANNEL_NETWORK=10.244.0.0/16\nFLANNEL_SUBNET=10.244.%d.1/24\nFLANNEL_MTU=1450\nFLANNEL_IPMASQ=true\n", 1+int(ip[3])))
 	t.File("/etc/cni/net.d/10-flannel.conflist", 0o644, m.Boot, "{\n  \"name\": \"cbr0\",\n  \"cniVersion\": \"0.3.1\",\n  \"plugins\": [\n    {\n      \"type\": \"flannel\",\n      \"delegate\": {\n        \"hairpinMode\": true,\n        \"isDefaultGateway\": true\n      }\n    },\n    {\n      \"type\": \"portmap\",\n      \"capabilities\": {\n        \"portMappings\": true\n      }\n    }\n  ]\n}\n")
@@ -230,9 +238,9 @@ func (b *builder) podFiles() {
 			continue
 		}
 		v := d + "/volumes/kubernetes.io~projected/kube-api-access-" + PodHash(home, "volume/"+p.Name, 5) + "/"
-		t.File(v+"ca.crt", 0o644, at(p), ca)
+		b.keyed(v+"ca.crt", 0o644, at(p), hasCA, ca)
 		t.File(v+"namespace", 0o644, at(p), p.NS)
-		t.Add(v+"token", &vfs.Node{Mode: 0o600, MTime: at(p), Size: vfs.Measured, Gen: func(now time.Time) []byte {
+		t.Add(v+"token", &vfs.Node{Mode: 0o600, MTime: at(p), Size: vfs.Measured, Slow: func() bool { return !pki.HasKey("sa") }, Gen: func(now time.Time) []byte {
 			made := now.Truncate(40 * time.Minute) // the kubelet asks for a new one before the hour is over
 			return []byte(ServiceToken(m, Bound{NS: p.NS, Account: p.Account, Pod: p.Name, Node: m.Hostname}, made, 365*24*time.Hour))
 		}})
@@ -334,23 +342,20 @@ func (b *builder) control() {
 	t, m := b.t, b.m
 	at := ClusterMade(m)
 	pki := certs.PKIOf(m)
-	conf := func(name string) func(time.Time) []byte { // each key takes a moment to make, so none is before somebody looks
-		return func(time.Time) []byte { return []byte(AdminConf(m, name)) }
-	}
-	secret := func(p string, mode fs.FileMode, size int64, f func(time.Time) []byte) {
-		t.Add(p, &vfs.Node{Mode: mode, MTime: at, Size: size, Gen: f})
+	conf := func(p, name string) {
+		b.keyed(p, 0o600, at, func() bool { return pki.HasCert("ca") && pki.HasCert(name) && pki.HasKey(name) }, func() string { return AdminConf(m, name) })
 	}
 	const dir = "/etc/kubernetes/"
 	for _, n := range pki.Names() {
-		secret(dir+"pki/"+n+".crt", 0o644, vfs.Measured, func(time.Time) []byte { return []byte(pki.CertFile(n)) })
-		secret(dir+"pki/"+n+".key", 0o600, vfs.Measured, func(time.Time) []byte { return []byte(pki.KeyFile(n)) })
+		b.keyed(dir+"pki/"+n+".crt", 0o644, at, func() bool { return pki.HasCert(n) }, func() string { return pki.CertFile(n) })
+		b.keyed(dir+"pki/"+n+".key", 0o600, at, func() bool { return pki.HasKey(n) }, func() string { return pki.KeyFile(n) })
 	}
-	secret(dir+"pki/sa.key", 0o600, vfs.Measured, func(time.Time) []byte { return []byte(pki.KeyFile("sa")) })
-	secret(dir+"pki/sa.pub", 0o600, vfs.Measured, func(time.Time) []byte { return []byte(pki.PublicFile("sa")) })
+	b.keyed(dir+"pki/sa.key", 0o600, at, func() bool { return pki.HasKey("sa") }, func() string { return pki.KeyFile("sa") })
+	b.keyed(dir+"pki/sa.pub", 0o600, at, func() bool { return pki.HasKey("sa") }, func() string { return pki.PublicFile("sa") })
 	for _, n := range []string{"admin", "super-admin", "controller-manager", "scheduler"} {
-		secret(dir+n+".conf", 0o600, vfs.Measured, conf(n))
+		conf(dir+n+".conf", n)
 	}
-	secret("/root/.kube/config", 0o600, vfs.Measured, conf("admin"))
+	conf("/root/.kube/config", "admin")
 	t.Add("/root/.kube", &vfs.Node{Mode: fs.ModeDir | 0o755, MTime: at})
 	for _, p := range Pods(m) {
 		if p.Account == "" {

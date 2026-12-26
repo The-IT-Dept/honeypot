@@ -217,3 +217,33 @@ func TestOwnListsOnlyTheAttackersFiles(t *testing.T) {
 		t.Fatalf("%+v", own)
 	}
 }
+
+// Names cost nothing: a file that is made when read is made when somebody asks how long it is, and then once.
+func TestSizesAreMadeWhenAskedFor(t *testing.T) {
+	made, slow, waits := 0, true, 0
+	tr := NewTree(time.Unix(0, 0))
+	tr.Add("/keys/one", &Node{Mode: 0o600, Size: Measured, Slow: func() bool { return slow }, Gen: func(time.Time) []byte { made++; slow = false; return []byte("a key\n") }})
+	tr.Gen("/keys/log", 0o644, time.Unix(0, 0), func(time.Time) []byte { made++; return []byte("a line\n") })
+	f := NewOverlay(tr.Freeze(), DefaultLimits).As(0, 0)
+	f.Idle = func() func() { waits++; return func() { waits += 10 } }
+	l, err := f.ReadDir("/keys")
+	if err != nil || len(l) != 2 || made != 0 {
+		t.Fatal(l, err, made)
+	}
+	if i, err := f.Stat("/keys/one"); err != nil || !i.Mode.IsRegular() || made != 0 {
+		t.Fatal(i, err, made)
+	}
+	if l[0].Len() != 7 || l[1].Len() != 6 || l[1].Len() != 6 || l[1].Blocks() != 8 || made != 2 {
+		t.Errorf("%d and %d long, made %d times", l[0].Len(), l[1].Len(), made)
+	}
+	if waits != 11 {
+		t.Errorf("the wait for the key was noted as %d", waits)
+	}
+	if b, err := f.ReadFile("/keys/one"); string(b) != "a key\n" || err != nil || waits != 11 {
+		t.Errorf("%q %v %d", b, err, waits)
+	}
+	slow = true
+	if b, err := f.ReadFile("/keys/one"); string(b) != "a key\n" || err != nil || waits != 22 {
+		t.Errorf("%q %v %d", b, err, waits)
+	}
+}

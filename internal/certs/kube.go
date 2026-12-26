@@ -11,18 +11,46 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
 // PKI is what kubeadm keeps in /etc/kubernetes/pki of the control plane: the keys of the cluster's authorities, and what
-// they signed. All of it follows from the seed, and each part is made when somebody first asks for it.
+// they signed. All of it follows from the seed, and each part is made once, when somebody first asks for it. Whoever
+// wants another part does not wait for it.
 type PKI struct {
 	m  *identity.Machine
 	mu sync.Mutex
-	k  map[string]*rsa.PrivateKey
-	c  map[string][]byte
+	k  map[string]*once[*rsa.PrivateKey]
+	c  map[string]*once[[]byte]
+}
+
+// once is something that takes a while to make.
+type once[T any] struct {
+	sync.Once
+	there atomic.Bool
+	v     T
+	err   error
+}
+
+func (o *once[T]) get(f func() (T, error)) (T, error) {
+	o.Do(func() {
+		o.v, o.err = f()
+		o.there.Store(true)
+	})
+	return o.v, o.err
+}
+
+// part is the one of a name in l, which mu guards.
+func part[T any](mu *sync.Mutex, l map[string]*once[T], name string) *once[T] {
+	mu.Lock()
+	defer mu.Unlock()
+	if l[name] == nil {
+		l[name] = new(once[T])
+	}
+	return l[name]
 }
 
 var pkis sync.Map
@@ -32,7 +60,7 @@ func PKIOf(m *identity.Machine) *PKI {
 	m = m.Front()
 	p, ok := pkis.Load(string(m.Seed) + m.FQDN())
 	if !ok {
-		p, _ = pkis.LoadOrStore(string(m.Seed)+m.FQDN(), &PKI{m: m, k: map[string]*rsa.PrivateKey{}, c: map[string][]byte{}})
+		p, _ = pkis.LoadOrStore(string(m.Seed)+m.FQDN(), &PKI{m: m, k: map[string]*once[*rsa.PrivateKey]{}, c: map[string]*once[[]byte]{}})
 	}
 	return p.(*PKI) //nolint:forcetypeassert // nothing else is kept in it
 }
@@ -61,15 +89,11 @@ func (p *PKI) Names() []string {
 
 // Key is one of the private keys. "sa" signs the tokens of service accounts.
 func (p *PKI) Key(name string) (*rsa.PrivateKey, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.key(name)
+	return part(&p.mu, p.k, name).get(func() (*rsa.PrivateKey, error) { return RSA(p.random(name)) })
 }
 
-func (p *PKI) key(name string) (*rsa.PrivateKey, error) {
-	if k := p.k[name]; k != nil {
-		return k, nil
-	}
+// random gives the numbers that a key is made of.
+func (p *PKI) random(name string) func() uint64 {
 	label := "kube/pki/" + name
 	switch name { // these two the server shows already
 	case "ca":
@@ -77,11 +101,38 @@ func (p *PKI) key(name string) (*rsa.PrivateKey, error) {
 	case "apiserver":
 		label = fmt.Sprint("certs/", int(Kubernetes), "/key")
 	}
-	k, err := RSA(p.m.Seed.Rand(label).Uint64)
-	if err == nil {
-		p.k[name] = k
+	return p.m.Seed.Rand(label).Uint64
+}
+
+// HasKey reports whether Key has nothing to make.
+func (p *PKI) HasKey(name string) bool { return part(&p.mu, p.k, name).there.Load() }
+
+// HasCert is HasKey for Cert.
+func (p *PKI) HasCert(name string) bool {
+	if name == "ca" || name == "apiserver" {
+		return Of(p.m, Kubernetes).Has()
 	}
-	return k, err
+	return part(&p.mu, p.c, name).there.Load()
+}
+
+// Prepare finds all the keys and makes them, for those who come later. It calls rest between two steps, and ends when
+// that says no.
+func (p *PKI) Prepare(rest func() bool) {
+	names := append(p.Names(), "sa")
+	for n := range p.issued() {
+		if !slices.Contains(names, n) { // those in the configuration files
+			names = append(names, n)
+		}
+	}
+	for _, n := range names {
+		Search(p.random(n), rest)
+		if !rest() {
+			return
+		}
+		if p.KeyFile(n); n != "sa" {
+			p.CertFile(n)
+		}
+	}
 }
 
 // KeyFile is a private key as a file has it, and PublicFile the other half.
@@ -114,7 +165,7 @@ func (p *PKI) CertFile(name string) string {
 
 // Cert is a certificate.
 func (p *PKI) Cert(name string) ([]byte, error) {
-	switch s := Of(p.m, Kubernetes); name {
+	switch s := Of(p.m, Kubernetes); name { // the server shows these two, and makes them again when they run out
 	case "ca":
 		b, _ := pem.Decode([]byte(s.Authority()))
 		if b == nil {
@@ -128,20 +179,15 @@ func (p *PKI) Cert(name string) ([]byte, error) {
 		}
 		return c.Certificate[0], nil
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.cert(name)
+	return part(&p.mu, p.c, name).get(func() ([]byte, error) { return p.cert(name) })
 }
 
 func (p *PKI) cert(name string) ([]byte, error) {
-	if c := p.c[name]; c != nil {
-		return c, nil
-	}
 	x, ok := p.issued()[name]
 	if !ok {
 		return nil, fmt.Errorf("certs: no %s", name)
 	}
-	k, err := p.key(name)
+	k, err := p.Key(name)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +204,7 @@ func (p *PKI) cert(name string) ([]byte, error) {
 	parent, signer := t, k
 	if x.by != "" {
 		parent = authority(x.by, p.issued()[x.by].name)
-		if signer, err = p.key(x.by); err != nil {
+		if signer, err = p.Key(x.by); err != nil {
 			return nil, err
 		}
 		t = &x509.Certificate{SerialNumber: serial(name), Subject: pkix.Name{CommonName: x.name, Organization: x.groups}, NotBefore: since, NotAfter: since.Add(year), BasicConstraintsValid: true,
@@ -173,11 +219,7 @@ func (p *PKI) cert(name string) ([]byte, error) {
 	if parent.SubjectKeyId, err = keyID(&signer.PublicKey); err != nil {
 		return nil, err
 	}
-	der, err := x509.CreateCertificate(nil, t, parent, &k.PublicKey, signer)
-	if err == nil {
-		p.c[name] = der
-	}
-	return der, err
+	return x509.CreateCertificate(nil, t, parent, &k.PublicKey, signer)
 }
 
 // Who reads the user and the groups out of a certificate that the cluster's authority signed. ok is false for any other.

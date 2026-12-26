@@ -224,7 +224,7 @@ func (r *runner) open(ctx context.Context, name, op string) (*file, error) {
 		return f, err
 	}
 	if op == "<" {
-		return r.openRead(path)
+		return r.openRead(ctx, path)
 	}
 	ufs := quiet(r.sys.FS)
 	mode := fs.FileMode(0o666 &^ r.umask)
@@ -256,8 +256,10 @@ func (r *runner) open(ctx context.Context, name, op string) (*file, error) {
 }
 
 // openRead opens a file, or a directory, which fails only when it is read.
-func (r *runner) openRead(path string) (*file, error) {
-	f, err := r.sys.FS.Open(path)
+func (r *runner) openRead(ctx context.Context, path string) (*file, error) {
+	ufs := *r.sys.FS
+	ufs.Idle = task{ctx, r.b}.idle
+	f, err := ufs.Open(path)
 	if errors.Is(err, syscall.EISDIR) {
 		return newFile(folder{path: path}), nil
 	}

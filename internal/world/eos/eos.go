@@ -46,6 +46,9 @@ func All(m *identity.Machine) []Switch {
 	return l
 }
 
+// KeyLabel is what the key of its web server is made of, with the seed.
+func (w Switch) KeyLabel() string { return "eapi/key/" + w.Name }
+
 // At is the switch that has an address.
 func At(m *identity.Machine, a netip.Addr) (Switch, bool) {
 	for _, w := range All(m) {

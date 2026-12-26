@@ -10,7 +10,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
-	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 )
 
 func (b *builder) layout() {
@@ -289,14 +288,7 @@ func (b *builder) etc() {
 	t.File("/etc/ssh/sshd_config.d/50-cloud-init.conf", 0o600, at, "PasswordAuthentication yes\n")
 	f("/etc/ssh/ssh_config", "\nInclude /etc/ssh/ssh_config.d/*.conf\n\nHost *\n    SendEnv LANG LC_*\n    HashKnownHosts yes\n    GSSAPIAuthentication yes\n")
 	f("/etc/ssh/moduli", "#    $OpenBSD: moduli,v 1.37 2023/09/01 05:04:19 dtucker Exp $\n# Time Type Tests Tries Size Generator Modulus\n")
-	keys, err := hostkey.PublicFiles(m)
-	if err != nil {
-		panic(err) // from a seed that is the same at every start, so a test would have seen it
-	}
-	for name, text := range keys {
-		f("/etc/ssh/"+name, text)
-		t.File("/etc/ssh/"+strings.TrimSuffix(name, ".pub"), 0o600, at, hostPrivate(m, text))
-	}
+	b.hostKeys(at)
 
 	// Accounts and scheduled jobs.
 	t.File("/etc/sudoers", 0o440, at, "#\n# This file MUST be edited with the 'visudo' command as root.\n#\nDefaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin\"\nDefaults\tuse_pty\n\n# User privilege specification\nroot\tALL=(ALL:ALL) ALL\n\n# Members of the admin group may gain root privileges\n%admin ALL=(ALL) ALL\n\n# Allow members of group sudo to execute any command\n%sudo\tALL=(ALL:ALL) ALL\n\n@includedir /etc/sudoers.d\n")

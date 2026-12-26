@@ -230,7 +230,8 @@ func grep(ctx context.Context, p *shell.Proc) int {
 						i.Node = t.Node
 					}
 				}
-				if !i.Mode.IsRegular() || i.Gen != nil || anyMatch(f.all("exclude"), i.Name) || f.has("include") && !anyMatch(f.all("include"), i.Name) {
+				made := i.Gen != nil && i.Slow == nil // the keys are what people look for this way
+				if !i.Mode.IsRegular() || made || anyMatch(f.all("exclude"), i.Name) || f.has("include") && !anyMatch(f.all("include"), i.Name) {
 					return true
 				}
 				g.file(ctx, show, i.Path)
