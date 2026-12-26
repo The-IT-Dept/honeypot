@@ -206,7 +206,7 @@ func TestLogsAreText(t *testing.T) {
 	f := view(t, m)
 	guesses := 0
 	for _, x := range must(f.ReadDir("/var/log")) {
-		if x.Mode.IsDir() || slices.Contains([]string{"wtmp", "btmp", "lastlog", "faillog", "ubuntu-advantage.log"}, x.Name) {
+		if x.Mode.IsDir() || x.Mode&fs.ModeSymlink != 0 || slices.Contains([]string{"wtmp", "btmp", "lastlog", "faillog", "ubuntu-advantage.log"}, x.Name) {
 			continue
 		}
 		s := read(t, f, x.Path)

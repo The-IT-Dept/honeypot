@@ -47,7 +47,7 @@ func TestNoBaitIsGivenAway(t *testing.T) {
 	for _, s := range texts(m, now) {
 		for _, f := range split(s) {
 			f = strings.Trim(f, ".:")
-			if len(f) >= 8 && len(f) <= 100 && !other[strings.ToLower(f)] && strings.ContainsAny(f, "0123456789") {
+			if len(f) >= 8 && len(f) <= 100 && !other[strings.ToLower(f)] && strings.ContainsAny(f, "0123456789") && !isDate(f) {
 				values = append(values, f)
 			}
 		}
@@ -113,4 +113,10 @@ func TestCommonWordsAreNotOurs(t *testing.T) {
 	if Ours(identity.New(identity.Seed("zz1"), "", netip.MustParseAddr("192.0.2.1"), now.Add(-time.Hour)), now).In("drop.example") {
 		t.Error("drop.example is said to be ours")
 	}
+}
+
+// isDate reports whether s is a day, which is in the logs of anybody who was at work then.
+func isDate(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+	return err == nil
 }
