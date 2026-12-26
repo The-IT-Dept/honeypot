@@ -37,6 +37,10 @@ func socketAt(p *shell.Proc, a netip.Addr, port int, udp bool) (s world.Socket, 
 	if outerAddr(p, a) {
 		l = sockets(p)
 	}
+	return socketIn(l, a, port, udp)
+}
+
+func socketIn(l []world.Socket, a netip.Addr, port int, udp bool) (s world.Socket, ok bool) {
 	for _, x := range l {
 		l := x.Local.Addr()
 		if int(x.Local.Port()) != port || x.UDP != udp || a.Is4() != l.Is4() && !x.V6Any {
@@ -142,7 +146,18 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 
 // joinTheirs is join for what listens on another machine than the one that the network reaches.
 func joinTheirs(ctx context.Context, p *shell.Proc, s world.Socket, port uint16) (net.Conn, netErr) {
-	name := cmp.Or(world.Behind(box.Outside(p.Deps).Machine, port), map[uint16]string{9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt", 3306: "mysql"}[port])
+	name := theirName(box.Outside(p.Deps).Machine, port)
+	c, err := svc.JoinLocal(ctx, p.Sess, port, cmp.Or(name, s.Proc), theirs(ctx, p, s, port))
+	return c, pick(err == nil, fine, refused)
+}
+
+func theirName(m *identity.Machine, port uint16) string {
+	return cmp.Or(world.Behind(m, port), map[uint16]string{9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt", 3306: "mysql"}[port])
+}
+
+// theirs is what listens there.
+func theirs(ctx context.Context, p *shell.Proc, s world.Socket, port uint16) svc.Service {
+	name := theirName(box.Outside(p.Deps).Machine, port)
 	var x svc.Service = mute{}
 	if f := small[int(port)]; f != nil {
 		x = httpd{p, f}
@@ -158,8 +173,77 @@ func joinTheirs(ctx context.Context, p *shell.Proc, s world.Socket, port uint16)
 			x = y
 		}
 	}
-	c, err := svc.JoinLocal(ctx, p.Sess, port, cmp.Or(name, s.Proc), x)
-	return c, pick(err == nil, fine, refused)
+	return x
+}
+
+// late is a service of a machine that is made only when somebody has something to say to it. Whoever scans the network
+// closes what he opens, and would else wait for eleven machines.
+type late struct {
+	greeting string // with which the service begins, if that is known without the machine
+	service  func(context.Context) svc.Service
+}
+
+const (
+	// lateBy is how long it waits for the client's first byte, or for its end. After that it may be one that listens first.
+	lateBy = 250 * time.Millisecond
+	// graceTime is sshd's LoginGraceTime.
+	graceTime = 2 * time.Minute
+)
+
+func (l late) Serve(ctx context.Context, c *svc.Conn) {
+	wait := lateBy
+	if l.greeting != "" { // at once: who asks eleven machines for it gives each a second, in which they cannot all be made
+		if wait = graceTime; !said(c, l.greeting) {
+			return
+		}
+	}
+	b := make([]byte, 1)
+	_ = c.SetReadDeadline(time.Now().Add(wait))
+	c.Hold.Off() // as c.Read has it, which would count the byte twice
+	n, err := c.Conn.Read(b)
+	c.Hold.On()
+	if slow, ok := errors.AsType[net.Error](err); err != nil && (l.greeting != "" || !ok || !slow.Timeout()) {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	c.Conn = &begun{c.Conn, b[:n], []byte(l.greeting)}
+	if s := l.service(ctx); s != nil {
+		s.Serve(ctx, c)
+	}
+}
+
+func said(c *svc.Conn, s string) bool {
+	_, err := io.WriteString(c, s)
+	return err == nil
+}
+
+// begun is a connection of which somebody has read the beginning, and written that of the other direction.
+type begun struct {
+	net.Conn
+	b    []byte
+	said []byte
+}
+
+func (c *begun) Read(p []byte) (int, error) {
+	if len(c.b) > 0 {
+		n := copy(p, c.b)
+		c.b = c.b[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
+
+// Write leaves out what has been said already, with which the service begins.
+func (c *begun) Write(p []byte) (int, error) {
+	if len(c.said) == 0 {
+		return c.Conn.Write(p)
+	}
+	rest, ok := bytes.CutPrefix(p, c.said)
+	if c.said = nil; ok && len(rest) == 0 {
+		return len(p), nil
+	}
+	n, err := c.Conn.Write(rest)
+	return len(p) - len(rest) + n, err
 }
 
 // hostKeys has the SSH server of a machine make its keys, if nobody has been there. As in peerAt, that is no work of the

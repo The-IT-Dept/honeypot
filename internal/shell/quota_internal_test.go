@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,4 +236,56 @@ func TestThreadsDoNotWaitForOtherPrograms(t *testing.T) {
 	if b.active != 0 || b.waiting != 0 || b.threads != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 || len(b.entering) != 0 {
 		t.Errorf("left over: %d %d %d %d %d %d %d", b.active, b.waiting, b.threads, b.resting, b.asking, b.unasked, len(b.entering))
 	}
+}
+
+// On a busy processor a program waits for its turn most of the time. That is not what it has used.
+func TestWaitingForTheProcessorIsFree(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	b := testQuota(t)
+	var over atomic.Bool
+	var all sync.WaitGroup
+	for range 3 { // what the honeypot does for others
+		all.Go(func() {
+			for !over.Load() {
+				for at := time.Now(); time.Since(at) < 2*time.Millisecond; {
+					continue
+				}
+				runtime.Gosched()
+			}
+		})
+	}
+	b.enter()
+	start := time.Now()
+	for time.Since(start) < 400*time.Millisecond {
+		b.rest()
+	}
+	real, used := time.Since(start), b.spentTime()
+	b.leave()
+	over.Store(true)
+	all.Wait()
+	if used > real/2 || used < real/100 {
+		t.Errorf("%v on the clock in %v, of which others had three quarters", used, real)
+	}
+	if b.aside != 0 {
+		t.Error("it still stands aside")
+	}
+}
+
+// A thread that computes while another of its program stands aside is on the clock.
+func TestThreadsAreNotFreeWhileOneStandsAside(t *testing.T) {
+	b := testQuota(t)
+	b.enter()
+	b.change(1, 0, 1)
+	on := b.stand()
+	at := b.spentTime()
+	time.Sleep(20 * time.Millisecond)
+	both := b.spentTime() - at
+	b.change(-1, 0, -1)
+	at = b.spentTime()
+	time.Sleep(20 * time.Millisecond)
+	if alone := b.spentTime() - at; both < 20*time.Millisecond || alone > 0 {
+		t.Errorf("%v while another computes, and %v when none does", both, alone)
+	}
+	on()
+	b.leave()
 }

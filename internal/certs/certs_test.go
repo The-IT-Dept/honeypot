@@ -23,6 +23,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 // shake makes a TLS connection to c's configuration and returns the certificate and how long it took.
@@ -492,5 +493,22 @@ func TestOrderOfExtensions(t *testing.T) {
 		if s := strings.Join(got, " "); s != want {
 			t.Errorf("kind %d: %s, want %s", k, s, want)
 		}
+	}
+}
+
+// What was looked for in advance is all that a kubelet's certificate takes time for.
+func TestPrepareAKubelet(t *testing.T) {
+	defer prime.Recall(nil)
+	m := machine("search")
+	prime.Recall(nil)
+	Of(m, Kubelet).Prepare(func() bool { return true })
+	if len(prime.Grown()) != 4 {
+		t.Fatal("two keys have four primes")
+	}
+	if _, err := Of(m, Kubelet).Get(&tls.ClientHelloInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	if l := prime.Grown(); l != nil {
+		t.Errorf("it had to look for %d more", len(l))
 	}
 }

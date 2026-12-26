@@ -110,6 +110,7 @@ type pattern struct {
 	size    int // instructions, those inside others too
 	bytes   bool
 	first   rune // that every match begins with, or -1
+	filter  *filter
 }
 
 type match struct {
@@ -148,7 +149,11 @@ func (p *pattern) weight(w *weigher) int {
 	w.add(p.text)
 	w.add(p.names)
 	w.list(p.index)
-	return 4*len(p.code) + rxSize*p.size + 200
+	n := 4*len(p.code) + rxSize*p.size + 200
+	if p.filter != nil {
+		n += ahead * 256
+	}
+	return n
 }
 func (m *sreTemplate) weight(w *weigher) int { w.list(m.parts); return 0 }
 
@@ -182,6 +187,9 @@ func subjectOf(t *Thread, v Value) *subject {
 	}
 	if !t.isBytes(v) {
 		t.raise(TypeError, "expected string or bytes-like object, got '%s'", t.typeName(v))
+	}
+	if b, ok := base(v).(Bytes); ok {
+		return &subject{s: string(b), n: len(b)}
 	}
 	b := t.bytesOf(v)
 	return &subject{s: t.copied(b), n: len(b), own: true}
@@ -848,6 +856,17 @@ func (p *pattern) find(r *rxRun, pos int) (from, to int, ok bool) {
 				}
 				pos += i
 			}
+			if f := p.filter; f != nil && pos+ahead <= r.end && !f.here(r.s, pos) {
+				if pos&255 == 0 {
+					r.t.step(16)
+				}
+				continue
+			}
+		} else if p.filter != nil {
+			at := pos
+			if pos = p.filter.skip(r, pos); pos > at {
+				r.moved = -1
+			}
 		}
 		if to, ok := p.at(r, pos); ok {
 			return pos, to, true
@@ -1356,6 +1375,9 @@ func init() {
 				p.first = x.c
 			}
 			break
+		}
+		if p.filter = filterOf(p.prog); p.filter != nil {
+			t.charge(ahead * 256)
 		}
 		return p
 	})

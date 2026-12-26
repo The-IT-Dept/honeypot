@@ -11,6 +11,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -100,7 +101,7 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		for _, x := range [][2]string{{world.AppDB(m), b.DBPassword}, {"mlflow", b.DBPassword}, {"litellm", world.ProxyDB(m)}, {"slurm", world.SlurmDB(m)}, {b.S3ID, b.S3Secret}, {"ci", b.Registry}} {
 			d.Access.Own(x[0], x[1])
 		}
-		svc.Remember(main.Memory, "peer-"+m.Hostname, d.Homes)
+		svc.Remember(main.Memory, shelfOf(m), d.Homes)
 		peers.Lock()
 		p.deps, p.ready = d, true
 		if peers.m[k] == p {
@@ -125,6 +126,23 @@ func Forget(d svc.Deps) {
 		return true
 	})
 }
+
+// Unmade is the machine at an address as long as Peer would have to make it and src has left nothing there before the
+// honeypot last started, and otherwise nil. It listens where world.Listens says, then.
+func Unmade(d svc.Deps, src, a netip.Addr) *identity.Machine {
+	if Made(d, a) {
+		return nil
+	}
+	main := Home(d)
+	m := world.Neighbour(main.Machine, a)
+	if main.Memory != nil && len(main.Memory.Load(shelfOf(m), shell.HomeKey(src))) > 0 {
+		return nil
+	}
+	return m
+}
+
+// shelfOf is what the files of visitors on a neighbour are kept as.
+func shelfOf(m *identity.Machine) string { return "peer-" + m.Hostname }
 
 // Made reports whether Peer has nothing to make for an address.
 func Made(d svc.Deps, a netip.Addr) bool {

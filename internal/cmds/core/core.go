@@ -16,6 +16,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -291,7 +292,25 @@ type lines struct {
 
 func newLines(ctx context.Context, r io.Reader, o *out) *lines {
 	held := shell.Charge(ctx, maxLine) // or ctx ends, and there is no next
-	return &lines{ctx: ctx, r: bufio.NewReaderSize(r, maxLine), delim: '\n', out: o, held: held}
+	b, _ := spare.Get().(*bufio.Reader)
+	if b == nil {
+		b = bufio.NewReaderSize(r, maxLine)
+	} else {
+		b.Reset(r)
+	}
+	return &lines{ctx: ctx, r: b, delim: '\n', out: o, held: held}
+}
+
+// spare has the buffers of files that somebody is through with. Without it a search of a thousand small files clears
+// 256 MB of memory for them.
+var spare sync.Pool
+
+// free is done for a command that has no more use for the last line either: the next file gets its buffer.
+func (l *lines) free() {
+	l.done()
+	l.r.Reset(nil)
+	spare.Put(l.r)
+	l.r = nil
 }
 
 // done takes the buffer off the bill, for a command that goes on to the next of a thousand files.

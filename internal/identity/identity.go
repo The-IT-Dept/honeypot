@@ -4,7 +4,6 @@
 package identity
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -20,10 +19,26 @@ import (
 // Seed is the private root of an install's identity.
 type Seed []byte
 
+// sum is the HMAC-SHA-256 of label. It is written out, as crypto/hmac leaves seven pieces of memory behind, and to make a
+// neighbour takes thousands of these.
 func (s Seed) sum(label string) []byte {
-	m := hmac.New(sha256.New, s)
-	m.Write([]byte(label))
-	return m.Sum(nil)
+	const block = sha256.BlockSize
+	var key [block]byte
+	if len(s) > block {
+		k := sha256.Sum256(s)
+		copy(key[:], k[:])
+	} else {
+		copy(key[:], s)
+	}
+	var in [4 * block]byte // room for nearly every label
+	var out [block + sha256.Size]byte
+	for i, b := range key {
+		in[i], out[i] = b^0x36, b^0x5c
+	}
+	inner := sha256.Sum256(append(in[:block], label...))
+	copy(out[block:], inner[:])
+	h := sha256.Sum256(out[:])
+	return h[:]
 }
 
 // Of is the seed for all that comes of label.

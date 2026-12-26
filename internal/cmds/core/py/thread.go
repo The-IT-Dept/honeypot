@@ -7,6 +7,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
 // Interp is one running program.
@@ -71,6 +72,7 @@ type Interp struct {
 	gone        bool    // by os._exit or exec, so nothing more happens
 	quit        *exit   // the os._exit of a thread that is not the first
 	sweeping    *Thread // the one that is in sweep
+	dropped     int     // see drop
 	watching    bool    // something of what has been made is watched
 	ast         map[string]*astClass
 	registered  int64 // classes, with abstract ones
@@ -229,9 +231,15 @@ func (t *Thread) acquire() {
 	if !t.hold {
 		return
 	}
-	in.waiting.Add(1)
-	in.lock <- struct{}{}
-	in.waiting.Add(-1)
+	select {
+	case in.lock <- struct{}{}:
+	default: // to wait for it is no work: the thread that has it is on the clock
+		in.waiting.Add(1)
+		back := shell.Aside(in.os.Ctx)
+		in.lock <- struct{}{}
+		back()
+		in.waiting.Add(-1)
+	}
 	t.hold = false
 }
 

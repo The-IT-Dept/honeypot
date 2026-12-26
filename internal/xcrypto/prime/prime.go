@@ -41,7 +41,18 @@ type group struct {
 // ForRSA reports whether p, which is random and much larger than 2^64, is a prime that goes with the exponent 65537. It
 // says what p.ProbablyPrime(20) would: no composite is known that passes the one test of Baillie, Pomerance, Selfridge
 // and Wagstaff, and somebody would have to look for it.
-func ForRSA(p *big.Int) bool {
+func ForRSA(p *big.Int) bool { return sifted(p) && p.ProbablyPrime(0) }
+
+// stands is ForRSA for a number that has passed it before, or else the file with what was found is damaged. A random
+// composite as large as this passes Fermat's test less than once in 2^100, and it takes a quarter of the time: a machine
+// with one slow core has forty of these to go through before all its neighbours are up.
+func stands(p *big.Int) bool {
+	two, one := big.NewInt(2), big.NewInt(1)
+	return p.Cmp(two) > 0 && sifted(p) && two.Exp(two, new(big.Int).Sub(p, one), p).Cmp(one) == 0
+}
+
+// sifted reports whether p has no small factor, and is not one more than a multiple of 65537.
+func sifted(p *big.Int) bool {
 	b := p.Bytes()
 	words := make([]uint64, (len(b)+7)/8) // the first is the highest
 	for i, x := range b {
@@ -65,7 +76,7 @@ func ForRSA(p *big.Int) bool {
 			}
 		}
 	}
-	return p.ProbablyPrime(0) && rest(65537) != 1
+	return rest(65537) != 1
 }
 
 // found is how many candidates came before each prime that was looked for, by the first of them: with it the next start of
@@ -120,10 +131,10 @@ func join(id string, eager bool) (s *search, leave func()) {
 // one is held while a number is tried: however many keys are looked for, and for whomever, they take one processor.
 var one sync.Mutex
 
-func try(p *big.Int) bool {
+func try(is func(*big.Int) bool, p *big.Int) bool {
 	one.Lock()
 	defer one.Unlock()
-	return ForRSA(p)
+	return is(p)
 }
 
 // First is the first of the numbers that next gives which is a prime for RSA, and how many came before it. It is nil if
@@ -148,7 +159,7 @@ func First(next func() *big.Int, rest func() bool) (*big.Int, int) {
 				l = append(l, p)
 			}
 		}
-		if at >= 0 && at < len(l) && try(l[at]) {
+		if at >= 0 && at < len(l) && try(stands, l[at]) {
 			return l[at], at
 		}
 	}
@@ -159,7 +170,7 @@ func First(next func() *big.Int, rest func() bool) (*big.Int, int) {
 		} else if p = next(); p == nil {
 			return nil, i
 		}
-		if try(p) {
+		if try(ForRSA, p) {
 			found.Lock()
 			if found.at == nil {
 				found.at = map[string]int{}

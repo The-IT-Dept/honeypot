@@ -173,6 +173,17 @@ func Idle(ctx context.Context) func() {
 	return task{ctx, f.b}.idle()
 }
 
+// Aside is for a thread that waits for another of its program, which computes meanwhile: the wait is taken off the clock, but
+// the program keeps its place in the line for the processor, or threads that take turns would stand in line at each of them.
+// Call what it returns after the wait.
+func Aside(ctx context.Context) func() {
+	f, ok := frameOf(ctx)
+	if !ok || f.b == nil {
+		return func() {}
+	}
+	return f.b.stand()
+}
+
 // spent reports whether the login has used all it may; its shell then ends.
 func (l *limits) spent() bool {
 	work, alone := l.work.Load(), l.alone.Load()
@@ -202,6 +213,7 @@ type quota struct {
 	active   int
 	resting  int                        // places that are lent to somebody, or not given yet
 	waiting  int                        // goroutines that would be active if they did not wait
+	aside    int                        // active ones that let others have the processor just now
 	threads  int                        // all goroutines but the first of each program
 	entering map[*process]chan struct{} // by who asks for a place, or nil for the shell: closed once the last has it
 	asking   int                        // how many stand in line for one
@@ -229,7 +241,7 @@ func newQuota(ctx context.Context, lim *limits) *quota {
 
 func (b *quota) advance() {
 	now := time.Now()
-	d := now.Sub(b.since) * time.Duration(max(b.places()-b.resting, 0))
+	d := now.Sub(b.since) * time.Duration(max(min(b.places()-b.resting, b.active-b.aside), 0))
 	b.used += d
 	b.lim.work.Add(int64(d))
 	b.since = now
@@ -405,6 +417,7 @@ func (b *quota) changeOf(who *process, active, waiting, threads int) {
 
 // rest lets others run when it is their turn.
 func (b *quota) rest() {
+	b.lim.turn.Stand(b.stand)
 	if !b.lim.turn.Due() {
 		return
 	}
@@ -412,6 +425,19 @@ func (b *quota) rest() {
 	b.lim.turn.Leave()
 	b.lim.turn.Enter(b.ctx)
 	b.lend(-1)
+}
+
+// stand takes one goroutine off the clock while others run. If another of its program computes meanwhile, that is counted.
+func (b *quota) stand() func() {
+	b.asides(1)
+	return func() { b.asides(-1) }
+}
+
+func (b *quota) asides(n int) {
+	b.mu.Lock()
+	b.advance()
+	b.aside += n
+	b.mu.Unlock()
 }
 
 // lend takes n places off the clock.

@@ -161,9 +161,17 @@ func rests(ctx context.Context) func() bool {
 // Open reports whether the neighbour at a listens on a port where the others can reach it.
 func Open(m *identity.Machine, a netip.Addr, port int) bool {
 	n := Neighbour(m, a)
-	return n != nil && slices.ContainsFunc(Sockets(n, nil), func(s Socket) bool {
+	return n != nil && slices.ContainsFunc(Listens(n), func(s Socket) bool {
 		return !s.UDP && int(s.Local.Port()) == port && !s.Local.Addr().IsLoopback()
 	})
+}
+
+var listensKept kept[which, []Socket]
+
+// Listens is Sockets for a neighbour that no visitor has changed. It is kept, as a scan asks for each port, and to be read
+// only.
+func Listens(n *identity.Machine) []Socket {
+	return listensKept.of(whichOf(n), func() []Socket { return Sockets(n, nil) })
 }
 
 // rolePorts are the services of a neighbour that are not among every machine's own.

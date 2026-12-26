@@ -73,6 +73,7 @@ var shallow = map[string]string{
 	"sre.go isElse":           "the parts of a program, of which make lets a thousand into one another",
 	"sre.go try":              "the parts of a program, of which make lets a thousand into one another",
 	"sre.go make":             "it counts them itself",
+	"sreskip.go from":         "it looks at each instruction for each of four characters, and at 2000 of them",
 	"xmlmod.go call":          "for the text before it",
 	"xmlmod.go expand":        "it stops at 100",
 }

@@ -331,7 +331,7 @@ func head(ctx context.Context, p *shell.Proc) int {
 					i++
 				}
 			}
-			l.done()
+			l.free()
 		}
 		if !o.ok {
 			return 1

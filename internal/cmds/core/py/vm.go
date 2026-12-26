@@ -945,7 +945,7 @@ func (t *Thread) exec(entry *Frame) (ret Value, err *Object) {
 		f.pc++
 		if dead != nil {
 			if o, ok := dead.(*Object); ok && o.watched {
-				t.sweep()
+				t.drop(o)
 			}
 			dead = nil
 		}

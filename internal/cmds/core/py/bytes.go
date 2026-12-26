@@ -232,27 +232,74 @@ func (t *Thread) needle(v Value) string {
 	return t.view(v)
 }
 
+// where is the place of a[0] in v, between a[1] and a[2] if given, or -1. Nothing is copied, and what counts is how far it
+// had to look: a program may ask for each place of one byte in a large file.
+func (t *Thread) where(v Value, a []Value, last bool) int {
+	var b []byte
+	var common *sync.Mutex
+	switch x := base(v).(type) {
+	case *ByteArray:
+		b = x.b
+	case *mapping:
+		b, common = x.b, x.common
+	default:
+		s, sub := t.view(v), t.needle(a[0])
+		lo, hi := t.span(a[1], a[2], len(s))
+		if lo > hi {
+			return -1
+		}
+		find := strings.Index
+		if last {
+			find = strings.LastIndex
+		}
+		return t.found(find(s[lo:hi], sub), lo, hi, last)
+	}
+	x := t.octets(t.needle(a[0]))
+	lo, hi := t.span(a[1], a[2], len(b))
+	if lo > hi {
+		return -1
+	}
+	find := bytes.Index
+	if last {
+		find = bytes.LastIndex
+	}
+	if common != nil {
+		common.Lock()
+	}
+	i := find(b[lo:hi], x)
+	if common != nil {
+		common.Unlock()
+	}
+	return t.found(i, lo, hi, last)
+}
+
+// found is where i, counted from lo, is in the whole. It counts how far that was.
+func (t *Thread) found(i, lo, hi int, last bool) int {
+	n := hi - lo
+	switch {
+	case i >= 0 && last:
+		n -= i
+	case i >= 0:
+		n = i
+	}
+	t.step(n / 1024)
+	if i < 0 {
+		return -1
+	}
+	return lo + i
+}
+
 func bytesMethods(c *Type) {
 	find := func(what string, last, must bool) {
 		c.def(what, "sub, start=, end=, /", func(t *Thread, a []Value) Value {
-			s, x := t.view(a[0]), t.needle(a[1])
-			lo, hi := t.span(a[2], a[3], len(s))
-			i := -1
-			t.step(len(s) / 1024)
-			if lo <= hi {
-				if last {
-					i = strings.LastIndex(s[lo:hi], x)
-				} else {
-					i = strings.Index(s[lo:hi], x)
-				}
-			}
+			i := t.where(a[0], a[1:], last)
 			if i < 0 {
 				if must {
 					t.raise(ValueError, "subsection not found")
 				}
 				return int64(-1)
 			}
-			return int64(lo + i)
+			return int64(i)
 		})
 	}
 	find("find", false, false)

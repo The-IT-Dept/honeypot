@@ -837,6 +837,43 @@ func (t *Thread) sweep() {
 	t.step(int(n / 200))
 }
 
+// drop is sweep for when o has lost a name. A worker of a pool lets go of the pool after each thing that it does, and to
+// go through all of the program each time was a quarter of what a scan of a few hundred ports took: as long as some frame
+// has o in plain sight, nothing has come to its end. Every so often it is looked at all the same, for what others have lost.
+func (t *Thread) drop(o *Object) {
+	if in := t.in; in.dropped < 16 && in.sees(o) {
+		in.dropped++
+		return
+	}
+	t.in.dropped = 0
+	t.sweep()
+}
+
+// sees reports whether a function that runs has o in a variable or in the making.
+func (in *Interp) sees(o *Object) bool {
+	is := func(v Value) bool {
+		if c, ok := v.(*cell); ok {
+			v = c.v
+		}
+		x, ok := v.(*Object)
+		return ok && x == o
+	}
+	most := 4096
+	for _, x := range in.threads {
+		for f := x.frame; f != nil && most > 0; f = f.back {
+			if slices.ContainsFunc(f.locals, is) || slices.ContainsFunc(f.stack, is) {
+				return true
+			}
+			if most -= 1 + len(f.locals) + len(f.stack); f.names != nil {
+				if most -= len(f.names.ents); most > 0 && slices.ContainsFunc(f.names.ents, func(e ent) bool { return e.n != nil && is(e.v) }) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // del1 calls __del__.
 func (t *Thread) del1(o *Object) {
 	if f := t.special(o, "__del__"); f != nil {

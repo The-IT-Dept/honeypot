@@ -637,9 +637,9 @@ func (p *Proc) Sweep() {
 func (ps *Procs) find(pid int) (x Process, live *process, ok bool) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	for _, p := range ps.list {
-		if p.PID == pid {
-			return p, ps.running[pid], true
+	for i := range ps.list { // without a copy of each: a listing of /proc asks for every one of them
+		if ps.list[i].PID == pid {
+			return ps.list[i], ps.running[pid], true
 		}
 	}
 	return x, nil, false

@@ -381,7 +381,7 @@ func (g *grepper) file(ctx context.Context, name, file string) {
 
 func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 	l := newLines(ctx, r, g.o)
-	defer l.done()
+	defer l.free()
 	if g.end == "\x00" {
 		l.delim = 0
 	}

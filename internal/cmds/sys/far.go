@@ -2,6 +2,7 @@ package sys
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -104,6 +106,10 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		if l, ok := gearPorts(box.Outside(p.Deps).Machine, a); ok {
 			return a, pick(slices.Contains(l, port), fine, refused)
 		}
+		if m := box.Unmade(p.Deps, sourceOf(p), a); m != nil {
+			_, ok := socketIn(world.Listens(m), a, port, false)
+			return a, pick(ok, fine, refused)
+		}
 		q := onPeer(ctx, p, a)
 		if q == nil {
 			return a, refused
@@ -165,7 +171,7 @@ func placeAt(p *shell.Proc, d *svc.Deps) svc.Place {
 type greeter string
 
 func (g greeter) Serve(_ context.Context, c *svc.Conn) {
-	_ = c.SetDeadline(time.Now().Add(2 * time.Minute)) // LoginGraceTime
+	_ = c.SetDeadline(time.Now().Add(graceTime))
 	if _, err := io.WriteString(c, "SSH-2.0-"+string(g)+"\r\n"); err != nil {
 		return
 	}
@@ -196,6 +202,9 @@ func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.C
 		c, err := svc.JoinLocal(svc.At(ctx, on), p.Sess, uint16(port), name, x) //nolint:gosec // a port
 		return c, pick(err == nil, fine, refused)
 	}
+	if m := box.Unmade(p.Deps, sourceOf(p), a); m != nil {
+		return joinUnmade(ctx, p, m, a, port)
+	}
 	q := onPeer(ctx, p, a)
 	if q == nil {
 		return nil, refused
@@ -206,6 +215,28 @@ func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.C
 	at := placeAt(p, &q.Deps)
 	at.Long = port == 22
 	return join(svc.At(ctx, at), q, a, port)
+}
+
+// joinUnmade is joinPeer for a machine that nobody has got to.
+func joinUnmade(ctx context.Context, p *shell.Proc, m *identity.Machine, a netip.Addr, port int) (net.Conn, netErr) {
+	s, ok := socketIn(world.Listens(m), a, port, false)
+	if !ok {
+		return nil, refused
+	}
+	n := uint16(port) //nolint:gosec // a port
+	at := svc.Place{From: box.Outside(p.Deps).Machine.PrivateIP, Machine: m.Hostname, Long: port == 22}
+	name, greeting := theirName(m, n), ""
+	if name == "ssh" {
+		greeting = "SSH-2.0-" + world.OpenSSH(m) + "\r\n"
+	}
+	c, err := svc.JoinLocal(svc.At(ctx, at), p.Sess, n, cmp.Or(name, s.Proc), late{greeting, func(ctx context.Context) svc.Service {
+		q := onPeer(ctx, p, a)
+		if q == nil {
+			return nil
+		}
+		return theirs(ctx, q, s, n)
+	}})
+	return c, pick(err == nil, fine, refused)
 }
 
 // squid is the proxy on the bastion. It lets everybody out to what the package managers use, which is what names.Reaches

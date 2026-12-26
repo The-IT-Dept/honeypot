@@ -160,3 +160,37 @@ func TestASearchThatIsGivenUp(t *testing.T) {
 		t.Fatal("nobody finds it any more")
 	}
 }
+
+// What was found before is looked at again, for a quarter of the price.
+func TestStands(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6)) //nolint:gosec // a test
+	var p *big.Int
+	for n := 0; n < 3; {
+		b := make([]byte, 128)
+		for i := range b {
+			b[i] = byte(r.Uint32())
+		}
+		b[0], b[127] = b[0]|0xc0, b[127]|1
+		x := new(big.Int).SetBytes(b)
+		if ForRSA(x) != stands(x) {
+			t.Fatalf("%v: prime is %v", x, !stands(x))
+		}
+		if stands(x) {
+			p, n = x, n+1
+		}
+	}
+	took := func(f func(*big.Int) bool) time.Duration {
+		best := time.Hour
+		for range 10 {
+			at := time.Now()
+			f(p)
+			best = min(best, time.Since(at))
+		}
+		return best
+	}
+	if all, again := took(ForRSA), took(stands); again > all/2 {
+		t.Errorf("it took %v, and %v to find it", again, all)
+	} else {
+		t.Log(all, again)
+	}
+}

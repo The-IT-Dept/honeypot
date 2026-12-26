@@ -133,13 +133,22 @@ func (r *Runner) Due() bool {
 	if r.t == nil {
 		return false
 	}
+	r.Stand(nil)
 	now := time.Now().UnixNano()
-	if now-r.stood.Load() > int64(aside/2) { // half, as Rest asks only that often
-		runtime.Gosched()
-		now = time.Now().UnixNano()
-		r.stood.Store(now)
-	}
 	return r.t.waiting.Load() > 0 && now-r.since.Load()-(r.t.lost(now)-r.stall.Load()) > int64(slice) && r.yields()
+}
+
+// Stand has r stand aside for a moment if it has not done so of late. Due does that too, but here off is called before the
+// others run and what it returns after them: on a busy processor that is most of the time, and none of it is the program's.
+func (r *Runner) Stand(off func() (on func())) {
+	if r.t == nil || time.Now().UnixNano()-r.stood.Load() <= int64(aside/2) { // half, as Rest asks only that often
+		return
+	}
+	if off != nil {
+		defer off()()
+	}
+	runtime.Gosched()
+	r.stood.Store(time.Now().UnixNano())
 }
 
 // yields reports whether somebody who waits comes before r, as next has it. A login on a busy machine is past its slice

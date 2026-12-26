@@ -1,6 +1,7 @@
 package py
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"math/big"
@@ -541,6 +542,35 @@ func (m *mapping) part(t *Thread, lo, hi int) []byte {
 	return b
 }
 
+// seek finds x between lo and hi in what is too much to hold, a piece at a time. The first is small, for who asks for the
+// next of many.
+func (m *mapping) seek(t *Thread, x []byte, lo, hi int, last bool) int {
+	for n := max(4096, 2*len(x)); hi-lo >= len(x) && lo >= 0; n = min(2*n, max(1<<20, 2*len(x))) {
+		making, roots := t.making, len(t.roots)
+		from, to := lo, min(hi, lo+n)
+		if last {
+			from, to = max(lo, hi-n), hi
+		}
+		b := m.part(t, from, to)
+		t.step(len(b) / 1024)
+		i := bytes.Index(b, x)
+		if last {
+			i = bytes.LastIndex(b, x)
+		}
+		switch t.round(making, roots); {
+		case i >= 0:
+			return from + i
+		case to-from == hi-lo:
+			return -1
+		case last:
+			hi = from + len(x) - 1
+		default:
+			lo = to - len(x) + 1
+		}
+	}
+	return -1
+}
+
 func (m *mapping) put(at int, b []byte) { store(m.common, m.b[at:], b) }
 
 func (m *mapping) save(t *Thread) {
@@ -643,16 +673,15 @@ func mmaps() {
 	c.def("size", "", func(t *Thread, a []Value) Value { return int64(of(t, a[0]).size()) })
 	c.def("__getitem__", "key, /", func(t *Thread, a []Value) Value {
 		x := of(t, a[0])
-		if x.far == 0 {
-			return t.item(Bytes(t.copied(t.bytesOf(x))), a[1])
-		}
 		s, ok := a[1].(*Slice)
 		if !ok {
 			at := t.place(a[1], x.size(), "mmap")
 			return int64(x.part(t, at, at+1)[0])
 		}
 		lo, hi, step := t.bounds(s, x.size())
-		if step != 1 {
+		if step != 1 && x.far == 0 {
+			return t.item(Bytes(t.copied(t.bytesOf(x))), a[1])
+		} else if step != 1 {
 			t.raise(MemoryError, "")
 		}
 		return Bytes(t.copied(x.part(t, lo, max(lo, hi))))
@@ -741,23 +770,17 @@ func mmaps() {
 	})
 	c.def("tell", "", func(t *Thread, a []Value) Value { return int64(of(t, a[0]).pos) })
 	for _, s := range []string{"find", "rfind"} {
-		c.defRaw(s, func(t *Thread, a []Value, _ *Kw) Value {
+		c.def(s, "sub, start=, end=, /", func(t *Thread, a []Value) Value {
 			x := of(t, a[0])
-			if s == "find" && len(a) == 2 {
-				a = t.push(t.clone(a), int64(x.pos))
+			if a[2] == nil && s == "find" {
+				a = t.clone(a)
+				a[2] = int64(x.pos)
 			}
-			if x.far > 0 && s == "find" { // the first that comes in what can be held
-				from := min(max(int(t.index(a[2])), 0), x.size())
-				at := t.method(Bytes(t.copied(x.part(t, from, min(x.size(), from+maxText/2)))), s, a[1]).(int64)
-				if at < 0 && x.size() > from+maxText/2 {
-					t.raise(MemoryError, "")
-				}
-				if at >= 0 {
-					at += int64(from)
-				}
-				return at
+			if x.far == 0 {
+				return int64(t.where(x, a[1:], s == "rfind"))
 			}
-			return t.method(Bytes(t.copied(t.bytesOf(x))), s, a[1:]...)
+			lo, hi := t.span(a[2], a[3], x.size())
+			return int64(x.seek(t, t.octets(t.needle(a[1])), lo, hi, s == "rfind"))
 		})
 	}
 	c.def("flush", "offset=, size=, /", func(t *Thread, a []Value) Value { of(t, a[0]).save(t); return None })
