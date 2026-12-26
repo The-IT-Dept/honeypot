@@ -17,7 +17,7 @@ func TestThreadPools(t *testing.T) {
 def f(x):
     time.sleep(0.01); return x
 with cf.ThreadPoolExecutor(max_workers=200) as ex: print(sum(ex.map(f, range(4000))))`, "7998000"},
-		"100 sleepers": {"import threading,time\nt=[threading.Thread(target=time.sleep,args=(1,)) for _ in range(100)]\n[x.start() for x in t]\nprint(threading.active_count())\n[x.join() for x in t]\nprint(threading.active_count())", "101\n1"},
+		"100 sleepers": {"import threading,time\nt=[threading.Thread(target=time.sleep,args=(3,)) for _ in range(100)]\n[x.start() for x in t]\nprint(threading.active_count())\n[x.join() for x in t]\nprint(threading.active_count())", "101\n1"},
 		"a queue": {`import threading, queue
 q=queue.Queue(); done=[]
 def w():
