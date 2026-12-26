@@ -147,7 +147,7 @@ func TestPrometheusPages(t *testing.T) {
 	}
 	_, text := w.Do("GET", "/metrics", "")
 	want := regexp.MustCompile(`(?m)^(prometheus_tsdb_head_series|process_open_fds) .*$`)
-	has(t, "metrics", text, "\nprometheus_build_info{branch=\"HEAD\",goarch=\"amd64\"", `scrape_job="`+world.Scraped(m)[3][0]+`"`, `scrape_job="prometheus"`)
+	has(t, "metrics", text, "\nprometheus_build_info{branch=\"HEAD\",goarch=\"amd64\"", `scrape_job="`+world.Scraped(m)[3].Name+`"`, `scrape_job="prometheus"`)
 	if len(want.FindAllString(text, -1)) != 2 {
 		t.Error("the page lacks families")
 	}
@@ -163,7 +163,7 @@ func TestPrometheusPages(t *testing.T) {
 		t.Errorf("%d %v", res.StatusCode, res.Header)
 	}
 	res, conf := w.Do("GET", "/api/v1/status/config", "")
-	has(t, "config", conf, "scrape_protocols", "job_name: "+world.Scraped(m)[0][0])
+	has(t, "config", conf, "scrape_protocols", "job_name: "+world.Scraped(m)[0].Name)
 	if len(res.TransferEncoding) != 1 { // Go does not wait for the end of a long answer
 		t.Errorf("%v", res.Header)
 	}

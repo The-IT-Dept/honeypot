@@ -352,7 +352,7 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 	}
 	prom += "rule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
 	for _, j := range Scraped(m) {
-		prom += "- job_name: " + j[0] + "\n  static_configs:\n  - targets: ['" + j[1] + "']\n"
+		prom += "- job_name: " + j.Name + "\n  static_configs:\n  - targets: ['" + strings.Join(j.Targets, "', '") + "']\n"
 	}
 	more := coinWords(m)
 	if m.Role != "" {

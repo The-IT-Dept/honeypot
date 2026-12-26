@@ -31,7 +31,7 @@ func TestTheDisksHaveWhatTheServicesHave(t *testing.T) {
 		t.Errorf("%q", s)
 	}
 	// The weights are the ones of the model, behind the sum of the first MiB.
-	one := world.Served(m) + "/" + strings.Fields(b.run("cd "+world.SharedDir(m)+"/"+world.Served(m)+"; ls | grep safetensors$"))[0]
+	one := world.Served(m) + "/" + strings.Fields(b.run("cd " + world.SharedDir(m) + "/" + world.Served(m) + "; ls | grep safetensors$"))[0]
 	want := on(nas, "head -c 100000 /export/models/"+one+" | tail -c 5000 | md5sum")
 	if got := on(nas, "head -c 100032 /export/minio/models/"+one+"/*/part.1 | tail -c 5000 | md5sum"); got != want {
 		t.Errorf("%s has %s and %s", one, got, want)

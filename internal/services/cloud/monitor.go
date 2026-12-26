@@ -225,7 +225,8 @@ func prometheus(d svc.Deps) *web.App {
 		if q := parsed(r); q != nil {
 			var res promql.Result
 			var err error
-			budget.Work(r.Context(), promTimeout, func(ctx context.Context) { res, err = q.Instant(ctx, newScrapes(r, own), t) })
+			s := newScrapes(r, own)
+			budget.Work(r.Context(), promTimeout, func(ctx context.Context) { res, err = q.Instant(ctx, s, t) })
 			answer(r, res, err, t)
 		}
 	}
@@ -268,8 +269,9 @@ func prometheus(d svc.Deps) *web.App {
 		}
 		var res promql.Result
 		var err error
+		s := newScrapes(r, own)
 		budget.Work(r.Context(), promTimeout, func(ctx context.Context) {
-			res, err = q.Range(ctx, newScrapes(r, own), from, to, max(step, 0.001))
+			res, err = q.Range(ctx, s, from, to, max(step, 0.001))
 		})
 		answer(r, res, err, 0)
 	}
@@ -367,7 +369,7 @@ func prometheus(d svc.Deps) *web.App {
 		get("/-/reload", status(405, "Only POST or PUT requests allowed")), get("/-/quit", status(405, "Only POST or PUT requests allowed")),
 		get("/metrics", func(r *web.Req) {
 			s := newScrapes(r, own)
-			r.Metrics(s.page(2, r.Now, nil))
+			r.Metrics(s.page(s.self(), r.Now, nil))
 		}),
 		get("/federate", promFederate(own)),
 		get("/consoles/{name...}", func(r *web.Req) {
@@ -414,7 +416,7 @@ func prometheus(d svc.Deps) *web.App {
 		get("/api/v1/scrape_pools", func(r *web.Req) {
 			l := []string{}
 			for _, x := range world.Scraped(r.M) {
-				l = append(l, x[0])
+				l = append(l, x.Name)
 			}
 			slices.Sort(l)
 			ok(r, web.O{"scrapePools", l})
@@ -424,7 +426,7 @@ func prometheus(d svc.Deps) *web.App {
 			s, l := newScrapes(r, own), web.A{}
 			for _, x := range promFamilies(s) {
 				if m := r.Q("metric"); m == "" || m == x.name {
-					o := web.O{"target", web.O{"instance", s.jobs[x.job][1], "job", s.jobs[x.job][0]}, "metric", x.name, "type", x.kind, "help", x.help, "unit", ""}
+					o := web.O{"target", web.O{"instance", s.jobs[x.job].addr, "job", s.jobs[x.job].job}, "metric", x.name, "type", x.kind, "help", x.help, "unit", ""}
 					if m != "" {
 						o = web.O{"target", o[1], "type", x.kind, "help", x.help, "unit", ""}
 					}
@@ -572,8 +574,8 @@ func promConfig(m *identity.Machine) string {
 	}
 	s += "rule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
 	for _, j := range world.Scraped(m) {
-		s += "- job_name: " + j[0] + "\n  honor_timestamps: true\n  track_timestamps_staleness: false\n  scrape_interval: 15s\n  scrape_timeout: 10s\n" + protocols("  ") + native +
-			"  always_scrape_classic_histograms: false\n  convert_classic_histograms_to_nhcb: false\n  metrics_path: /metrics\n  scheme: http\n  enable_compression: true\n  metric_name_validation_scheme: utf8\n  metric_name_escaping_scheme: allow-utf-8\n  follow_redirects: true\n  enable_http2: true\n  static_configs:\n  - targets:\n    - " + j[1] + "\n"
+		s += "- job_name: " + j.Name + "\n  honor_timestamps: true\n  track_timestamps_staleness: false\n  scrape_interval: 15s\n  scrape_timeout: 10s\n" + protocols("  ") + native +
+			"  always_scrape_classic_histograms: false\n  convert_classic_histograms_to_nhcb: false\n  metrics_path: /metrics\n  scheme: http\n  enable_compression: true\n  metric_name_validation_scheme: utf8\n  metric_name_escaping_scheme: allow-utf-8\n  follow_redirects: true\n  enable_http2: true\n  static_configs:\n  - targets:\n    - " + strings.Join(j.Targets, "\n    - ") + "\n"
 	}
 	return s + end
 }
@@ -581,22 +583,25 @@ func promConfig(m *identity.Machine) string {
 func promTargets(own *web.Scrape) web.Handler {
 	return func(r *web.Req) {
 		s, l, dropped := newScrapes(r, own), web.A{}, map[string]any{}
-		order := []int{0, 1, 2, 3}
-		slices.SortFunc(order, func(a, b int) int { return strings.Compare(s.jobs[a][0], s.jobs[b][0]) })
+		order := make([]int, len(s.jobs))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortStableFunc(order, func(a, b int) int { return strings.Compare(s.jobs[a].job, s.jobs[b].job) })
 		state := r.Q("state")
 		for _, j := range order {
 			x := s.jobs[j]
-			dropped[x[0]] = 0
-			if p := r.Q("scrapePool"); p != "" && p != x[0] || state == "dropped" {
+			dropped[x.job] = 0
+			if p := r.Q("scrapePool"); p != "" && p != x.job || state == "dropped" {
 				continue
 			}
-			u, k := "http://"+x[1]+"/metrics", s.last(j, float64(r.Now.UnixMilli())/1000)
+			u, k := "http://"+x.addr+"/metrics", s.last(j, float64(r.Now.UnixMilli())/1000)
 			at := clock(s.when(j, k))
 			up := s.up(j, at)
 			took := s.took(j, at, up)
 			at = at.Add(time.Duration((k*7919 + int64(j)*271828) % 999983))
-			l = append(l, web.O{"discoveredLabels", web.O{"__address__", x[1], "__metrics_path__", "/metrics", "__scheme__", "http", "__scrape_interval__", "15s", "__scrape_timeout__", "10s", "job", x[0]}, "labels", web.O{"instance", x[1], "job", x[0]}, "scrapePool", x[0], "scrapeUrl", u, "globalUrl", strings.Replace(u, "localhost", r.M.Hostname, 1),
-				"lastError", pick(up, "", "Get \""+u+"\": dial tcp "+x[1]+": connect: connection refused"), "lastScrape", at.Format(time.RFC3339Nano), "lastScrapeDuration", took, "health", pick(up, "up", "down"), "scrapeInterval", "15s", "scrapeTimeout", "10s"})
+			l = append(l, web.O{"discoveredLabels", web.O{"__address__", x.addr, "__metrics_path__", "/metrics", "__scheme__", "http", "__scrape_interval__", "15s", "__scrape_timeout__", "10s", "job", x.job}, "labels", web.O{"instance", x.addr, "job", x.job}, "scrapePool", x.job, "scrapeUrl", u, "globalUrl", strings.Replace(u, "localhost", r.M.Hostname, 1),
+				"lastError", pick(up, "", "Get \""+u+"\": dial tcp "+x.addr+": connect: "+pick(s.off(j, at), "no route to host", "connection refused")), "lastScrape", at.Format(time.RFC3339Nano), "lastScrapeDuration", took, "health", pick(up, "up", "down"), "scrapeInterval", "15s", "scrapeTimeout", "10s"})
 		}
 		o := web.O{"activeTargets", l, "droppedTargets", web.A{}, "droppedTargetCounts", dropped}
 		if state == "active" {

@@ -3,6 +3,7 @@ package world
 import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/story"
+	"net/netip"
 )
 
 // AppDB is the database of the service in front of the models, and the user it logs in as: a file with its password in
@@ -29,14 +30,31 @@ func ServingOf(m *identity.Machine) Serving {
 	return x
 }
 
-// Scraped is what the Prometheus here reads, with what somebody called each job: the cards, the machine, itself and the
-// model. The one on the monitoring machine reads the first machine's.
-func Scraped(m *identity.Machine) [4][2]string {
-	at := m
-	if m.Role == "monitor" { // which watches the first machine
-		at = m.Front()
+// Scrape is a job of Prometheus: what somebody called it, and the targets.
+type Scrape struct {
+	Name    string
+	Targets []string
+}
+
+// Scraped is what the Prometheus here reads: the cards, the machine, itself and the model. The one on the monitoring
+// machine reads those of all machines.
+func Scraped(m *identity.Machine) [4]Scrape {
+	pick := func(what string, choices ...string) string { return m.Pick("scrape/"+what, choices...) }
+	at, cards := []netip.Addr{m.PrivateIP}, 1
+	model := m.PrivateIP
+	if m.Role == "monitor" {
+		at = nil
+		for _, h := range Hosts(m.Front()) {
+			at = append(at, h.IP)
+		}
+		model, cards = m.Front().PrivateIP, 1+Bastion
 	}
-	ip, pick := at.PrivateIP.String(), func(what string, choices ...string) string { return m.Pick("scrape/"+what, choices...) }
-	return [4][2]string{{pick("cards", "dcgm", "dcgm-exporter", "gpu", "gpus", "nvidia"), ip + ":9400"}, {pick("node", "node", "node-exporter", "node_exporter", "hosts", "linux"), ip + ":9100"},
-		{"prometheus", "localhost:9090"}, {pick("model", "vllm", "inference", "llm", m.Story.Word("inference"), "models"), ip + ":8000"}}
+	on := func(l []netip.Addr, port string) (out []string) {
+		for _, a := range l {
+			out = append(out, a.String()+":"+port)
+		}
+		return out
+	}
+	return [4]Scrape{{pick("cards", "dcgm", "dcgm-exporter", "gpu", "gpus", "nvidia"), on(at[:cards], "9400")}, {pick("node", "node", "node-exporter", "node_exporter", "hosts", "linux"), on(at, "9100")},
+		{"prometheus", []string{"localhost:9090"}}, {pick("model", "vllm", "inference", "llm", m.Story.Word("inference"), "models"), on([]netip.Addr{model}, "8000")}}
 }
