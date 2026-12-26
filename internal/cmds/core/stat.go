@@ -57,7 +57,12 @@ func stat(_ context.Context, p *shell.Proc) int {
 			seed := p.Deps.Machine.Seed
 			kind, total := "ext2/ext3", int64(460_000_000+seed.Int("rootfs/blocks", 8_000_000))
 			if pseudo(i.Path) {
-				kind, total = "proc", 0
+				switch kind, total = "proc", 0; {
+				case i.Path == "/sys/fs/cgroup" || strings.HasPrefix(i.Path, "/sys/fs/cgroup/"):
+					kind = "cgroup2fs"
+				case strings.HasPrefix(i.Path, "/sys"):
+					kind = "sysfs"
+				}
 			} else if strings.HasPrefix(i.Path, "/dev") || strings.HasPrefix(i.Path, "/run") {
 				kind, total = "tmpfs", 264_000_000
 			}

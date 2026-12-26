@@ -178,6 +178,8 @@ type process struct {
 	up        func()   // tells who started it that it is what it was started for
 	stays     *Process // what is left in the table under its number when it is over
 	unit      string   // of systemd's that it belongs to
+	sys       *Sys     // of the login that started it
+	lasting   bool     // it is a shell that somebody types at
 	pipes     map[*file]bool
 }
 
@@ -227,6 +229,13 @@ func (p *process) signal(sig int) {
 	if p.login != nil {
 		p.login.signal(sigHUP)
 	}
+}
+
+// over reports whether a signal has ended the process.
+func (p *process) over() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dead != 0
 }
 
 // serve makes b the budget of a shell that runs a line at a time, and interrupt what Ctrl-C does to the line. What it
@@ -386,7 +395,7 @@ func (g *group) stopped(sig int) {
 
 // live makes ctx that of a new process with an entry in the table, whose parent is parent. end must be called.
 func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *process, g *group) (p *process, end func()) {
-	p = &process{b: b, outer: ctx, wake: make(chan struct{}), uid: s.User.UID}
+	p = &process{b: b, outer: ctx, wake: make(chan struct{}), uid: s.User.UID, sys: s}
 	if parent != nil {
 		parent.mu.Lock()
 		p.ignored, p.unit = parent.ignored, parent.unit

@@ -1145,6 +1145,8 @@ func fsType(name string) string {
 	switch m := vfs.Mount(name); {
 	case m == "/proc":
 		return "proc"
+	case name == "/sys/fs/cgroup", strings.HasPrefix(name, "/sys/fs/cgroup/"):
+		return "cgroup2"
 	case m == "/sys":
 		return "sysfs"
 	case m == "/dev":

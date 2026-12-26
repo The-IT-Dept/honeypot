@@ -386,7 +386,7 @@ func serverDmesg(m *identity.Machine) (out []KernelLine) {
 	at := 0.0
 	add := func(step float64, f string, a ...any) {
 		at += step * (0.8 + float64(m.Own().Int(fmt.Sprint("dmesg/", len(out)), 400))/1000)
-		out = append(out, KernelLine{at, fmt.Sprintf(f, a...)})
+		out = append(out, KernelLine{At: at, Text: fmt.Sprintf(f, a...)})
 	}
 	fw, c, n := FirmwareOf(m), CPUOf(m), NICs(m)
 	mem := telemetry.MemoryAt(m, m.Boot).Total

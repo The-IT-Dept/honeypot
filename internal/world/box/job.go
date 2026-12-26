@@ -344,14 +344,15 @@ func InPod(m *identity.Machine, c world.Container, at time.Time) (shim, first sh
 
 // Began puts what runs because a container does in the process table of the source, and notes in the record that it runs.
 func Began(s *shell.Sys, src netip.Addr, c world.Container, tty bool, now time.Time) (pid int) {
-	shim := s.Procs.Add(shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1238364, RSS: 13212,
+	shim := s.Procs.Add(shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1238364, RSS: 13212, Cgroup: "system.slice/containerd.service",
 		Args: "/usr/bin/containerd-shim-runc-v2 -namespace moby -id " + c.ID + " -address /run/containerd/containerd.sock"})
 	x := firstProcess(s.Deps.Machine, c, tty, now)
-	x.PPID = shim
+	x.PPID, x.Cgroup = shim, "system.slice/docker-"+c.ID+".scope"
+	own := x.Cgroup
 	pid = s.Procs.Add(x)
 	pids := []int{pid}
 	for _, x := range tree(s.Deps.Machine, c, now) {
-		x.PPID = pids[x.PPID]
+		x.PPID, x.Cgroup = pids[x.PPID], own
 		pids = append(pids, s.Procs.Add(x))
 	}
 	if !c.HostNet {
@@ -364,7 +365,7 @@ func Began(s *shell.Sys, src netip.Addr, c world.Container, tty bool, now time.T
 		at := cmp.Or(c.Address, Address(s.Deps.Machine, c.ID))
 		for _, n := range c.Ports {
 			for i, ip := range []string{"0.0.0.0", "::"} {
-				s.Procs.Add(shell.Process{PPID: docker, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1893456 - int64(i)*256, RSS: 4224 - int64(i)*128,
+				s.Procs.Add(shell.Process{PPID: docker, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1893456 - int64(i)*256, RSS: 4224 - int64(i)*128, Cgroup: "system.slice/docker.service",
 					Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip %s -host-port %d -container-ip %s -container-port %d -use-listen-fd", ip, n[0], at, n[1])})
 			}
 		}

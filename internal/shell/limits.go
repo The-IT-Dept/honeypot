@@ -43,7 +43,9 @@ const (
 	copyCost       = 120       // of each variable that a fork copies
 	maxFD          = 1024
 	maxSleep       = 60 * time.Second
-	slowAfter      = 20_000 // steps after which a line is slowed down, so a runaway loop does not end at once
+	eased          = 3                     // one part in so many of its running time, and a line has every second slice only
+	easeSlice      = 20 * time.Millisecond // that one
+	slowAfter      = 20_000                // steps after which a line is slowed down, so a runaway loop does not end at once
 )
 
 // Variables so that tests need not wait.
@@ -150,6 +152,7 @@ func Charge(ctx context.Context, n int64) bool {
 func outOfMemory(ctx context.Context) {
 	if f, ok := frameOf(ctx); ok && f.proc != nil {
 		f.b.note("memory")
+		f.proc.starved()
 		f.proc.signal(sigKILL)
 	}
 }
@@ -206,7 +209,9 @@ type quota struct {
 	halts  atomic.Int64 // processes stopped by Ctrl-Z
 	taking taking
 	wanted func() bool
-	turn   func() // rest
+	turn   func()       // rest
+	ease   atomic.Bool  // see rest
+	eased  atomic.Int64 // when its last pause is over, in Unix nanoseconds
 
 	mu       sync.Mutex
 	refs     int // the line itself and its background jobs
@@ -221,6 +226,8 @@ type quota struct {
 	behind   []chan struct{}            // threads that wait for entering, or for the place of one that stops
 	programs []*process                 // those that run, oldest first
 	mercy    int64                      // programs killed for the line
+	shell    *process                   // that runs the line
+	told     bool                       // see starve
 	hit      []string                   // the limits that were reached, for the log
 	since    time.Time
 	used     time.Duration
@@ -257,7 +264,12 @@ func (b *quota) tick() {
 	b.advance()
 	more, mercy := time.Duration(b.mercy)*moreWork+time.Duration(b.lim.extra.Load())+b.taking.earned(), b.mercy
 	spent := b.lim.spent()
-	over := b.used > maxWork+more || b.used > tiredWork+more && b.lim.turn.Tired() || spent
+	most := maxWork + more
+	if b.used > (tiredWork+more)/eased && b.lim.turn.Tired() {
+		most = tiredWork + more
+	}
+	over := b.used > most || spent
+	b.ease.Store(b.used > most/eased)
 	if b.refs > 0 && b.ctx.Err() == nil && !spent {
 		b.timer.Reset(250 * time.Millisecond)
 	}
@@ -292,7 +304,29 @@ func (b *quota) reached() string {
 // kill ends the line.
 func (b *quota) kill(limit string) {
 	b.note(limit)
+	b.starve()
 	b.cancel(errKilled)
+}
+
+// starve has the logs say why the line ends: of the program that was started last, or of its shell if none is left. It
+// is once at most for a line.
+func (b *quota) starve() {
+	b.mu.Lock()
+	last, told, programs := b.shell, b.told, slices.Clone(b.programs)
+	b.told = true
+	b.mu.Unlock()
+	if told || b.ctx.Err() != nil {
+		return
+	}
+	for _, p := range slices.Backward(programs) {
+		if !p.over() {
+			last = p
+			break
+		}
+	}
+	if last != nil {
+		last.starved()
+	}
 }
 
 // over is for a limit that a program of the line has reached. The kernel would kill that program and not the shell, so
@@ -310,14 +344,13 @@ func (b *quota) over(limit string, mercy int64) {
 	programs := slices.Clone(b.programs)
 	b.mu.Unlock()
 	if last {
+		b.starve()
 		b.cancel(errKilled)
 		return
 	}
 	for _, p := range slices.Backward(programs) {
-		p.mu.Lock()
-		dead := p.dead != 0
-		p.mu.Unlock()
-		if !dead {
+		if !p.over() {
+			p.starved()
 			p.signal(sigKILL)
 			return
 		}
@@ -415,14 +448,26 @@ func (b *quota) changeOf(who *process, active, waiting, threads int) {
 	}
 }
 
-// rest lets others run when it is their turn.
+// rest lets others run when it is their turn. A line that is on its way to its limit also leaves the processor alone for as
+// long as it has just had it, whether anybody waits or not: to whoever started it the machine is slow, a program with a
+// time limit of its own reaches that first, and the rest of us, who stand in no line, are not kept busy at every moment.
+// It is off the clock, and no more running time for the line.
 func (b *quota) rest() {
 	b.lim.turn.Stand(b.stand)
-	if !b.lim.turn.Due() {
+	pause := b.easing()
+	if !b.lim.turn.Due() && pause == 0 {
 		return
 	}
 	b.lend(1)
 	b.lim.turn.Leave()
+	if pause > 0 {
+		t := time.NewTimer(pause)
+		select {
+		case <-t.C:
+		case <-b.ctx.Done():
+		}
+		t.Stop()
+	}
 	b.lim.turn.Enter(b.ctx)
 	b.lend(-1)
 }
@@ -438,6 +483,27 @@ func (b *quota) asides(n int) {
 	b.advance()
 	b.aside += n
 	b.mu.Unlock()
+}
+
+// easing is how long whoever asks is to leave the processor alone now. All programs of the line do so at the same time, or
+// one of them would run in the pause of another.
+func (b *quota) easing() time.Duration {
+	if !b.ease.Load() {
+		return 0
+	}
+	now, until := time.Now().UnixNano(), b.eased.Load()
+	left := time.Duration(until - now)
+	switch {
+	case left > 0 && left <= easeSlice:
+	case left < 0 && -left <= easeSlice:
+		return 0
+	default: // its slice is over, or somebody has set the clock
+		left = easeSlice
+	}
+	if !b.lim.turn.Has() || left == easeSlice && !b.eased.CompareAndSwap(until, now+int64(easeSlice)) {
+		return 0
+	}
+	return left
 }
 
 // lend takes n places off the clock.

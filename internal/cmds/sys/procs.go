@@ -130,9 +130,7 @@ func init() {
 	str("CMD", 15, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + world.Name(x) }, "ucmd")
 	str("COMMAND", 27, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + x.Args }, "args", "command")
 	str("CMD", 27, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + x.Args }, "cmd")
-	str("CGROUP", 27, false, text(func(x shell.Process) string {
-		return pick(strings.HasPrefix(x.Args, "["), "0::/", "0::/system.slice/"+world.Name(x)+".service")
-	}), "cgroup")
+	str("CGROUP", 27, false, func(c *psCtx, x shell.Process) string { return "0::/" + c.p.Cgroup(x.PID) }, "cgroup")
 	str("EXE", 27, false, text(func(x shell.Process) string { return cmp.Or(world.Exe(x.Args), "-") }), "exe")
 }
 

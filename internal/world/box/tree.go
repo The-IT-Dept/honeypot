@@ -379,9 +379,7 @@ func (b *Box) furnish(t builder, m *identity.Machine) {
 	b.graft(t, o, "/dev/pts/ptmx")
 	t.Dir("/dev/shm", fs.ModeSticky|0o777, b.Started)
 	t.Dir("/dev/mqueue", fs.ModeSticky|0o777, b.Started)
-	for _, n := range []string{"cgroup.controllers", "cgroup.procs", "memory.max", "cpu.max", "pids.max"} {
-		t.File("/sys/fs/cgroup/"+n, 0o444, b.Started, map[string]string{"cgroup.controllers": "cpuset cpu io memory hugetlb pids rdma misc\n", "cgroup.procs": "1\n", "cpu.max": "max 100000\n"}[n]+pick(strings.HasSuffix(n, "y.max") || n == "pids.max", "max\n", ""))
-	}
+	world.ContainerCgroup(t.Tree, b.Deps.Machine, b.Started, b.processes(b.Started))
 	for _, d := range []string{"block", "class", "devices", "kernel", "module"} {
 		if b.Privileged || d == "class" {
 			b.graft(t, o, "/sys/"+d)

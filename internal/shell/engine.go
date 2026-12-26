@@ -62,6 +62,7 @@ func New(o Options) *Shell {
 	sys := &Sys{Deps: o.Deps, Sess: o.Sess, User: u, FS: Files(over, u), Start: utc(), Now: utc,
 		cols: o.Cols, rows: o.Rows, bare: o.Bare != nil}
 	sys.FS.Now = utc
+	sys.login, sys.number = o.Remote != "", o.Env["XDG_SESSION_ID"]
 	if o.TTY {
 		sys.TTY = or(o.Line, "pts/0") // before arrive, whose jobs may look at it at once
 	}
@@ -80,7 +81,7 @@ func New(o Options) *Shell {
 		env["SSH_CONNECTION"] = o.Remote
 		env["SSH_CLIENT"] = f[0] + " " + f[1] + " " + f[3]
 		env["XDG_SESSION_TYPE"], env["XDG_SESSION_CLASS"], env["MOTD_SHOWN"] = "tty", "user", "pam"
-		env["XDG_SESSION_ID"] = fmt.Sprint(3 + int(sys.Now().Sub(o.Deps.Machine.Boot).Minutes())/9)
+		env["XDG_SESSION_ID"] = sys.session()
 		env["XDG_RUNTIME_DIR"] = fmt.Sprintf("/run/user/%d", u.UID)
 		env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + env["XDG_RUNTIME_DIR"] + "/bus"
 		if o.TTY {
@@ -185,7 +186,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 		pid = 1
 	}
 	p, done := ps.live(ctx, s.sys, Process{PID: pid, PPID: r.ppid, User: u, TTY: who, Stat: "Ss", Start: now, VSZ: 11148, RSS: 5376, Args: args}, r.b, daemon, &group{})
-	p.outer = life
+	p.outer, p.lasting = life, s.tty != nil
 	for _, x := range []*process{above, daemon} {
 		if x != nil {
 			x.mu.Lock()
@@ -290,6 +291,9 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 	dir := r.dir
 	p := r.proc
 	b := newQuota(p.outer, s.lim) // what it leaves in the background does not end with the shell
+	b.mu.Lock()
+	b.shell = p
+	b.mu.Unlock()
 	b.enter()
 	defer b.release()
 	defer b.leave()

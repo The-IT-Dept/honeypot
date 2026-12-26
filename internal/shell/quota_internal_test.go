@@ -289,3 +289,51 @@ func TestThreadsAreNotFreeWhileOneStandsAside(t *testing.T) {
 	on()
 	b.leave()
 }
+
+// A line that has used a third of its time has the processor half of the time at most, though nobody else wants it, and
+// what it may have in all is the same.
+func TestALineIsSlowedBeforeItsEnd(t *testing.T) {
+	b := testQuota(t)
+	b.enter()
+	defer b.leave()
+	share := func() float64 {
+		b.mu.Lock()
+		b.advance()
+		from := b.used
+		b.mu.Unlock()
+		start := time.Now()
+		for time.Since(start) < 400*time.Millisecond {
+			for at := time.Now(); time.Since(at) < time.Millisecond; {
+			}
+			b.rest()
+		}
+		return float64(b.spentTime()-from) / float64(time.Since(start))
+	}
+	b.tick()
+	if n := share(); n < 0.9 {
+		t.Errorf("a new line has the processor for %.2f of the time", n)
+	}
+	b.mu.Lock()
+	b.used = maxWork/eased + time.Second
+	b.mu.Unlock()
+	b.tick()
+	if n := share(); n > 0.7 || n < 0.2 {
+		t.Errorf("one with a third behind it has it for %.2f of the time", n)
+	}
+	b.change(1, 0, 0) // a second program, which would else run while the first one rests
+	var other float64
+	done := make(chan struct{})
+	go func() { other = share(); close(done) }()
+	both := share()
+	if <-done; max(both, other) > 1.4 {
+		t.Errorf("two programs of one have two places for %.2f of the time", max(both, other)/2)
+	}
+	b.change(-1, 0, 0)
+	wake := b.idle()
+	b.eased.Store(0)
+	b.rest() // what writes for a program that waits must not take a place, for nobody would give it back
+	if b.lim.turn.Has() {
+		t.Error("it has a place while it waits")
+	}
+	wake()
+}

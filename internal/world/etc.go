@@ -380,6 +380,7 @@ func (b *builder) etc() {
 		t.File(dir+u.Name+".service", 0o644, at, UnitFile(u))
 		t.Link("/etc/systemd/system/multi-user.target.wants/"+u.Name+".service", dir+u.Name+".service", at)
 	}
+	b.memoryLimits()
 	t.Link("/etc/systemd/system/default.target", "/usr/lib/systemd/system/graphical.target", at)
 	t.File("/run/docker.pid", 0o644, m.Boot, fmt.Sprint(b.pidOf("docker")))
 	t.File("/run/sshd.pid", 0o644, m.Boot, fmt.Sprintln(b.pidOf("ssh")))

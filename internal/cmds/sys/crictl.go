@@ -19,9 +19,9 @@ const crictlVersion = "v1.34.0"
 
 // contained is a container of a pod on this machine, as containerd has it.
 type contained struct {
-	id, image, imageID, name, state, pod, podID, ns, text string
-	tries                                                 int
-	began                                                 time.Time
+	id, image, imageID, name, state, pod, podID, uid, ns, text string
+	tries                                                      int
+	began                                                      time.Time
 }
 
 // crictl asks this machine's containerd what the kubelet has it run.
@@ -134,7 +134,7 @@ func held(p *shell.Proc) (l []contained) {
 		if api.Str(k.Obj, "spec", "nodeName") != m.Hostname {
 			continue
 		}
-		c := contained{pod: k.Name, ns: k.NS, podID: p.Deps.Machine.Seed.Hex("kube/sandbox/"+k.Name, 64)}
+		c := contained{pod: k.Name, ns: k.NS, uid: api.Str(k.Obj, "metadata", "uid"), podID: p.Deps.Machine.Seed.Hex("kube/sandbox/"+k.Name, 64)}
 		if !v.Did.Has("pods/" + k.NS + "/" + k.Name) {
 			for _, x := range world.Pods(m) {
 				if x.NS == k.NS && x.Name == k.Name {

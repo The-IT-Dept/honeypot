@@ -27,7 +27,7 @@ func (p *Proc) Desk(in io.Reader, out io.Writer, tty string, cols, rows int, lin
 		o.Commands, o.CPU, o.Life = p.Sh.o.Commands, p.Sh.o.CPU, p.Sh.o.Life
 	}
 	fs := *p.FS
-	sys := &Sys{Deps: p.Deps, Sess: p.Sess, User: p.User, FS: &fs, Start: p.Now(), TTY: tty, Now: p.Now, Procs: p.Procs, cols: cols, rows: rows, bare: p.bare, visit: p.visit, mask: p.mask}
+	sys := &Sys{Deps: p.Deps, Sess: p.Sess, User: p.User, FS: &fs, Start: p.Now(), TTY: tty, Now: p.Now, Procs: p.Procs, cols: cols, rows: rows, bare: p.bare, visit: p.visit, mask: p.mask, group: p.cgroup()}
 	s := attach(sys, o)
 	vars := map[string]string{}
 	for _, kv := range p.environ() {

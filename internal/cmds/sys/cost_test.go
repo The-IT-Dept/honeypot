@@ -47,7 +47,7 @@ func TestOrdinaryProgramsAreCheap(t *testing.T) {
 	first := newSeat(t)
 	for _, h := range world.Peers(first.d.Machine) {
 		box.Peer(first.d, h.IP)
-		certs.Search(world.Neighbour(first.d.Machine, h.IP), func() bool { return true })
+		certs.Of(world.Neighbour(first.d.Machine, h.IP), certs.Kubelet).Prepare(func() bool { return true })
 	}
 	first.stop()
 	box.Forget(first.d)

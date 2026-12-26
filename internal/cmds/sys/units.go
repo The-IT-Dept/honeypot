@@ -2,6 +2,7 @@ package sys
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -24,6 +25,7 @@ import (
 // unitFile is what matters of a unit's file.
 type unitFile struct {
 	desc, kind, user, dir, restart, out string
+	oom                                 string // OOMPolicy
 	docs, wanted                        []string
 	env, envFiles                       []string
 	pre, start, post                    []string
@@ -81,6 +83,8 @@ func parseUnit(b []byte) (f unitFile) {
 			f.out = v
 		case "[Service]KillMode":
 			f.loose = v == "process" || v == "none"
+		case "[Service]OOMPolicy":
+			f.oom = v
 		case "[Service]RemainAfterExit":
 			f.remain = truth(v)
 		case "[Service]RestartSec":
@@ -600,7 +604,7 @@ func (v *supervisor) exec(ctx context.Context, which, line string, began func(in
 	r = ran{Which: which, Line: clip(line, 1024), Over: true}
 	p, u := v.p, shell.User{Name: "root"}
 	fails := func(code int) (ran, bool) { // systemd's own child, before it becomes the program
-		r.PID = p.Procs.Add(shell.Process{PPID: 1, User: u.Name, TTY: "?", Stat: "Ss", Start: p.Now(), Args: "(" + clip(path.Base(strings.Fields(line + " x")[0]), 8) + ")"})
+		r.PID = p.Procs.Add(shell.Process{PPID: 1, User: u.Name, TTY: "?", Stat: "Ss", Start: p.Now(), Cgroup: groupOf(p, v.u.full()), Args: "(" + clip(path.Base(strings.Fields(line + " x")[0]), 8) + ")"})
 		p.Procs.Kill(r.PID)
 		if r.Code = code; began != nil {
 			began(r.PID)
@@ -960,7 +964,8 @@ func (u unit) status(p *shell.Proc) string {
 			fmt.Fprintf(&b, "   Main PID: %d (%s)\n", u.pid, name)
 		}
 		mem := float64(u.rss) / 1024
-		fmt.Fprintf(&b, "      Tasks: %d (limit: 629145)\n     Memory: %.1fM (peak: %.1fM)\n        CPU: %s\n     CGroup: /system.slice/%s\n             └─%d %s\n", u.tasks, mem, mem*1.4, u.spent(), u.full(), u.pid, u.shows(p))
+		used := cmp.Or(memoryText(p, groupOf(p, u.full())), fmt.Sprintf("     Memory: %.1fM (peak: %.1fM)\n", mem, mem*1.4))
+		fmt.Fprintf(&b, "      Tasks: %d (limit: 629145)\n%s        CPU: %s\n     CGroup: /system.slice/%s\n             └─%d %s\n", u.tasks, used, u.spent(), u.full(), u.pid, u.shows(p))
 	case r.PID != 0 && u.now.Sub != "start" && u.now.Sub != "waiting":
 		fmt.Fprintf(&b, "   Main PID: %d (%s)\n        CPU: %dms\n", r.PID, r.text(true), 1+r.PID%4)
 	case u.now.Pre.PID != 0:

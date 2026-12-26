@@ -252,3 +252,9 @@ In the shell there is `geth` (with `account`, `attach` and its console, which kn
 A program of the visitor's that listens can be called on `localhost` and at the machine's address from any session of theirs: `python3 -m http.server`, a server they wrote in Python or C, `php -S` with their own pages, `nc -l`, `socat`, and `redis-server`, `sshd -p`, `nginx` and `apache2` started by hand, which the services above answer for; also what listens in a container, by the port that Docker publishes. `ss`, `lsof` and `/proc` show who holds the port. It is all in memory. None of it is a socket of this host's unless [`visitor_ports`](install.md#what-visitors-start) is set.
 
 It goes on after the logout for up to twelve hours, for four logins of one source and 64 in all; other programs that are left behind have less. What was stopped by that limit or by a restart of the honeypot starts again when its owner is back. A file of which only the size is real, such as a checkpoint, is sent like any other: its bytes are made as they are read.
+
+### What stops it
+
+A command line has limits: 30 seconds of running, two hundred thousand steps, 8 MB of output, and what memory there is. From a third of its running time on, it has the processor half of the time at most, so a long reckoning gets slower before it ends. What goes over a limit is killed, and the machine has a reason for that: whoever set it up gave each login and some services a `MemoryMax`, in drop-ins below `/etc/systemd/system`, and the control group was full. `dmesg`, the journal, `kern.log` and `syslog` have the kernel's report and systemd's line, and the files in `/sys/fs/cgroup`, `systemctl status` and `systemctl show` have the same numbers. As with everything a visitor does, nobody else sees it.
+
+The amounts are different on each installation. A container has no such limit, nor has a unit that a visitor wrote unless they gave it one: a program killed there leaves no report.

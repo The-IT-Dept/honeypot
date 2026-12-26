@@ -43,8 +43,9 @@ func podProcs(p *shell.Proc) {
 			continue
 		}
 		p.Procs.Kill(was[c.id])
+		shim.Cgroup, first.Cgroup = "system.slice/containerd.service", world.Pod{UID: c.uid, ID: c.id}.Slice(m)
 		first.PPID = p.Enter(shim)
-		p.Enter(shell.Process{PPID: first.PPID, User: "65535", TTY: "?", Start: c.began, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"})
+		p.Enter(shell.Process{Cgroup: world.Pod{UID: c.uid, ID: c.podID}.Slice(m), PPID: first.PPID, User: "65535", TTY: "?", Start: c.began, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"})
 		p.Enter(first)
 		is[c.id] = first.PPID
 	}

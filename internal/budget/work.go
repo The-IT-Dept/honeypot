@@ -63,7 +63,7 @@ func Work(ctx context.Context, most time.Duration, f func(context.Context)) {
 	}
 	h.On()
 	f(WithRest(ctx, rest, func() func() {
-		if !r.has() { // it is away already
+		if !r.Has() { // it is away already
 			return func() {}
 		}
 		r.Leave()
@@ -94,7 +94,7 @@ func Turn(ctx context.Context) (at context.Context, leave func()) {
 	away := func() (back func()) {
 		mu.Lock()
 		defer mu.Unlock()
-		if over || !r.has() {
+		if over || !r.Has() {
 			return func() {}
 		}
 		r.Leave()

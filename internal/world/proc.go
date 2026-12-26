@@ -2,6 +2,7 @@ package world
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"fmt"
 	"io/fs"
@@ -256,6 +257,12 @@ func (b *builder) proc(now time.Time) {
 		env[u.Name] = u.Env
 	}
 	accounts, containers := Accounts(m)[1:], Containers(m)
+	above := map[int]int{} // the parent of a process, or whoever above it is a service
+	for _, p := range procs {
+		if above[p.PID] = p.PPID; b.unit[p.PPID] == "" && above[p.PPID] != 0 {
+			above[p.PID] = above[p.PPID]
+		}
+	}
 	for _, p := range procs {
 		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), Unit: "system.slice/" + b.unit[p.PID] + ".service",
 			Env: []string{"LANG=en_US.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}
@@ -268,7 +275,7 @@ func (b *builder) proc(now time.Time) {
 		if p.PID == 1 {
 			v.Unit, v.Env = "init.scope", []string{"HOME=/", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + m.Versions.Kernel}
 		} else if b.unit[p.PID] == "" {
-			v.Unit = "system.slice/" + pick(m.Serves(), "containerd", "docker") + ".service"
+			v.Unit = "system.slice/" + cmp.Or(b.unit[above[p.PID]], beside(p), pick(m.Serves(), "containerd", "docker")) + ".service"
 			if x, ok := inside[p.PID]; ok {
 				v.Unit = x.Slice(m)
 				v.Env = append(v.Env, "HOSTNAME="+pick(x.HostNet, m.Hostname, x.Name), "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
@@ -292,7 +299,9 @@ func (b *builder) proc(now time.Time) {
 	t.File("/proc/self/cmdline", 0o444, boot, "cat\x00/proc/self/cmdline\x00")
 	gen("self/status", func(now time.Time) []byte { return procStatus(m, self(now), View{}) })
 	gen("self/stat", func(now time.Time) []byte { return procPIDStat(m, self(now)) })
-	text("self/cgroup", "0::/user.slice/user-0.slice/session-4412.scope\n")
+	gen("self/cgroup", func(now time.Time) []byte {
+		return fmt.Appendf(nil, "0::/user.slice/user-0.slice/session-%d.scope\n", SessionAt(m, now))
+	})
 	text("self/limits", fmt.Sprintf("Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax file size             unlimited            unlimited            bytes     \nMax stack size            8388608              unlimited            bytes     \nMax core file size        0                    unlimited            bytes     \nMax processes             %-20[1]d %-20[1]d processes \nMax open files            1024                 1048576              files     \nMax locked memory         unlimited            unlimited            bytes     \nMax address space         unlimited            unlimited            bytes     \n", telemetry.TaskLimit(m)))
 	text("self/maps", "5c1f0a3d2000-5c1f0a3d4000 r--p 00000000 09:00 17302731                   /usr/bin/cat\n5c1f0a3d4000-5c1f0a3d9000 r-xp 00002000 09:00 17302731                   /usr/bin/cat\n7f3b0b200000-7f3b0b228000 r--p 00000000 09:00 17305188                   /usr/lib/x86_64-linux-gnu/libc.so.6\n7f3b0b228000-7f3b0b3b0000 r-xp 00028000 09:00 17305188                   /usr/lib/x86_64-linux-gnu/libc.so.6\n7ffd3c5e2000-7ffd3c603000 rw-p 00000000 00:00 0                          [stack]\n")
 	t.File("/proc/self/environ", 0o400, boot, "SHELL=/bin/bash\x00HOME=/root\x00LANG=en_US.UTF-8\x00USER=root\x00PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\x00")
@@ -798,4 +807,20 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// beside is the unit of a process that is not the first of one, if its name says which.
+func beside(p shell.Process) string {
+	switch Name(p) {
+	case "agetty":
+		if strings.HasPrefix(p.TTY, "ttyS") {
+			return `system-serial\x2dgetty.slice/serial-getty@` + p.TTY
+		}
+		return "system-getty.slice/getty@" + p.TTY
+	case "containerd-shim", "containerd-shim-runc-v2":
+		return "containerd"
+	case "nvlsm":
+		return "nvidia-fabricmanager"
+	}
+	return ""
 }

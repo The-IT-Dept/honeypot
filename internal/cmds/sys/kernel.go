@@ -2,6 +2,7 @@ package sys
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -37,11 +38,15 @@ func dmesg(ctx context.Context, p *shell.Proc) int {
 	case !root(p):
 		return fail(p, 1, "read kernel buffer failed: Operation not permitted")
 	}
-	var clear bool
-	load(p, "dmesg", &clear)
-	if !clear && !o.has("C", "W", "u", "n") && (!o.has("l") || strings.Contains(o.get("l", ""), "info")) {
-		m := p.Deps.Machine
-		for _, l := range world.Dmesg(m) {
+	var cleared int64 // when, in nanoseconds
+	load(p, "dmesg", &cleared)
+	m := p.Deps.Machine
+	from := time.Unix(0, cleared).Sub(m.Boot).Seconds()
+	print := func(l []world.KernelLine) bool {
+		for _, l := range l {
+			if l.At < from || o.has("l") && !slices.ContainsFunc(strings.Split(o.get("l", ""), ","), func(s string) bool { return levelOf(s) == cmp.Or(l.Level, usual) }) {
+				continue
+			}
 			head := fmt.Sprintf("[%12.6f] ", l.At)
 			switch {
 			case o.has("t"):
@@ -50,16 +55,45 @@ func dmesg(ctx context.Context, p *shell.Proc) int {
 				head = "[" + m.Boot.Add(time.Duration(l.At*float64(time.Second))).UTC().Format("Mon Jan _2 15:04:05 2006") + "] "
 			}
 			if !put(p, head+l.Text+"\n") {
-				return 1
+				return false
 			}
 		}
+		return true
+	}
+	if !o.has("C", "W", "u", "n") && !print(box.Dmesg(m, p.FS.Overlay())) {
+		return 1
+	}
+	seen := p.Now()
+	if l := world.Starved(p.FS.Overlay()); len(l) > 0 && l[len(l)-1].At.Add(world.OOMTakes).After(seen) {
+		seen = l[len(l)-1].At.Add(world.OOMTakes)
 	}
 	if o.has("C", "c") {
-		store(p, "dmesg", true)
+		store(p, "dmesg", seen.UnixNano())
 	}
-	for o.has("w", "W") && p.Sleep(ctx, time.Minute) { // the kernel has nothing more to say
+	for o.has("w", "W") && p.Sleep(ctx, 5*time.Second) {
+		var l []world.OOM
+		for _, x := range world.Starved(p.FS.Overlay()) {
+			if x.At.After(seen) {
+				l, seen = append(l, x), x.At
+			}
+		}
+		if !print(world.OOMLog(m, l)) {
+			return 1
+		}
 	}
 	return 0
+}
+
+// usual is the level of what says none: information.
+const usual = 6
+
+// levelOf is the number of a level of syslog's, or 7 for what is none.
+func levelOf(s string) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	i := slices.IndexFunc([]string{"emerg", "alert", "crit", "err", "warn", "notice", "info"}, func(l string) bool { return s == l || s == l+"ing" || s == l+"or" })
+	return pick(i < 0, 7, i)
 }
 
 // since reads journalctl's times: "2026-12-24 03:00:00", "today", "yesterday", "-1h", "1 hour ago".
@@ -170,10 +204,13 @@ func journalctl(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	keep := func(l world.LogLine) bool {
-		return (len(units) == 0 || slices.Contains(units, l.Unit)) && (!o.has("t") || slices.Contains(o.all("t"), l.Prog)) && (re == nil || re.MatchString(l.Text)) && !o.has("k") && !o.has("p")
+		return (len(units) == 0 || slices.Contains(units, l.Unit)) && (!o.has("t") || slices.Contains(o.all("t"), l.Prog)) && (re == nil || re.MatchString(l.Text)) && !o.has("k") && (!o.has("p") || cmp.Or(l.Level, usual) <= levelOf(o.get("p", "")))
 	}
 	show := func(l world.LogLine) bool {
 		prog := l.Prog
+		if _, text, ok := strings.Cut(l.Text, "] "); ok && prog == "kernel" && l.Unit == "kernel" { // the time is only for rsyslog's files
+			l.Text = text
+		}
 		if l.PID > 0 {
 			prog += fmt.Sprintf("[%d]", l.PID)
 		}
@@ -190,7 +227,10 @@ func journalctl(ctx context.Context, p *shell.Proc) int {
 	}
 	var l []world.LogLine
 	if o.has("k") {
-		for _, x := range world.Dmesg(m) {
+		for _, x := range box.Dmesg(m, p.FS.Overlay()) {
+			if o.has("p") && cmp.Or(x.Level, usual) > levelOf(o.get("p", "")) || re != nil && !re.MatchString(x.Text) {
+				continue
+			}
 			l = append(l, world.LogLine{At: m.Boot.Add(time.Duration(x.At * float64(time.Second))), Prog: "kernel", Text: x.Text})
 		}
 	} else {

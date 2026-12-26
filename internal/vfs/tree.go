@@ -221,5 +221,7 @@ func (t *Tree) number() {
 	}
 }
 
-// inProc reports whether p is below /proc.
-func inProc(p string) bool { return strings.HasPrefix(p, "/proc/") }
+// asks reports whether p is where a Live is asked.
+func asks(p string) bool {
+	return strings.HasPrefix(p, "/proc/") || strings.HasPrefix(p, "/sys/fs/cgroup/")
+}

@@ -283,7 +283,7 @@ func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*
 
 // live reports whether p is made by Live.
 func (f *FS) live(p string) bool {
-	if f.Live == nil || !inProc(p) {
+	if f.Live == nil || !asks(p) {
 		return false
 	}
 	_, ok := f.Live.Lookup(p)

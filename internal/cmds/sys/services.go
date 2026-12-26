@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -140,9 +141,8 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 	}
 	for _, f := range dropIns(p, u) {
 		b, _ := r.ReadFile(f)
-		if how := parseUnit(b).restart; how != "" {
-			u.restart = how
-		}
+		more := parseUnit(b)
+		u.restart, u.oom = cmp.Or(more.restart, u.restart), cmp.Or(more.oom, u.oom)
 	}
 	if !u.found {
 		sysv(p, &u)
@@ -228,7 +228,7 @@ func pretend(p *shell.Proc, u unit, st map[string]unitState) {
 		args = strings.Join(strings.Fields(args), " ")
 	}
 	if args != "" && !u.oneshot {
-		s.PID = p.Procs.Add(shell.Process{PPID: 1, User: who, TTY: "?", Stat: stat, Start: p.Now(), VSZ: vsz, RSS: max(u.rss, 6212), Args: clip(args, 1024)})
+		s.PID = p.Procs.Add(shell.Process{PPID: 1, User: who, TTY: "?", Stat: stat, Start: p.Now(), VSZ: vsz, RSS: max(u.rss, 6212), Cgroup: groupOf(p, u.full()), Args: clip(args, 1024)})
 	}
 	setUnit(p, st, u.name, s)
 }
@@ -489,6 +489,13 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 	case "cat":
 		status := 0
 		for _, a := range args {
+			if l, ok := loginUnit(p, a); ok && len(l.files) > 0 { // it has nothing but drop-ins
+				for i, f := range l.files {
+					b, _ := rootFS(p).ReadFile(f)
+					put(p, pick(i > 0, "\n", "")+"# "+f+"\n"+string(b))
+				}
+				continue
+			}
 			u := findUnit(p, a, st)
 			b, err := rootFS(p).ReadFile(u.file)
 			if !u.found || err != nil {
@@ -505,9 +512,12 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		return status
 	case "show":
 		for _, a := range args {
-			u := findUnit(p, a, st)
-			active, sub := u.state()
-			kv := [][2]string{{"Type", pick(u.oneshot && u.kind == "", "oneshot", pick(u.kind == "", "simple", u.kind))}, {"Restart", pick(u.brought(), pick(u.restart == "", "no", u.restart), "on-failure")}, {"MainPID", strconv.Itoa(pick(u.active && !u.sysv, u.pid, 0))}, {"ExecStart", "{ path=" + strings.SplitN(u.exec+" ", " ", 2)[0] + " ; argv[]=" + u.exec + " ; ignore_errors=no }"}, {"Id", u.full()}, {"Names", u.full()}, {"Description", u.desc}, {"LoadState", pick(u.found, "loaded", "not-found")}, {"ActiveState", active}, {"SubState", sub}, {"FragmentPath", u.file}, {"UnitFileState", pick(u.enabled, "enabled", "disabled")}, {"Result", pick(u.now.Result == "", "success", u.now.Result)}, {"ExecMainStatus", strconv.Itoa(u.now.Main.Code + u.now.Main.Sig)}}
+			var kv [][2]string
+			if l, ok := loginUnit(p, a); ok {
+				kv = l.shown(p)
+			} else {
+				kv = unitShown(p, findUnit(p, a, st))
+			}
 			want := strings.Split(strings.Join(append(o.all("p"), o.all("P")...), ","), ",")
 			for _, x := range kv {
 				if want[0] == "" || slices.Contains(want, x[0]) {
@@ -527,6 +537,13 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 	}
 	warn(p, "Unknown command verb '%s', did you mean 'status'?", clip(verb, 200))
 	return 1
+}
+
+// unitShown is what systemctl show has for a unit.
+func unitShown(p *shell.Proc, u unit) [][2]string {
+	active, sub := u.state()
+	kv := [][2]string{{"Type", pick(u.oneshot && u.kind == "", "oneshot", pick(u.kind == "", "simple", u.kind))}, {"Restart", pick(u.brought(), pick(u.restart == "", "no", u.restart), "on-failure")}, {"MainPID", strconv.Itoa(pick(u.active && !u.sysv, u.pid, 0))}, {"ExecStart", "{ path=" + strings.SplitN(u.exec+" ", " ", 2)[0] + " ; argv[]=" + u.exec + " ; ignore_errors=no }"}, {"Id", u.full()}, {"Names", u.full()}, {"Description", u.desc}, {"LoadState", pick(u.found, "loaded", "not-found")}, {"ActiveState", active}, {"SubState", sub}, {"FragmentPath", u.file}, {"UnitFileState", pick(u.enabled, "enabled", "disabled")}, {"Result", pick(u.now.Result == "", "success", u.now.Result)}, {"ExecMainStatus", strconv.Itoa(u.now.Main.Code + u.now.Main.Sig)}}
+	return append(append(kv, [2]string{"OOMPolicy", cmp.Or(u.oom, "stop")}, [2]string{"DropInPaths", strings.Join(dropIns(p, u), " ")}), memoryShown(p, u.full(), groupOf(p, u.full()))...)
 }
 
 func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
@@ -553,6 +570,10 @@ func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
 					a = x.Name
 				}
 			}
+		}
+		if l, ok := loginUnit(p, a); ok {
+			put(p, pick(i > 0, "\n", "")+l.status(p))
+			continue
 		}
 		u := findUnit(p, a, st)
 		if !u.found {

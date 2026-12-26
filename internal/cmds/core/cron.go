@@ -505,7 +505,7 @@ func runCron(ctx context.Context, p *shell.Proc, user, command string, env []str
 		q.Dir = u.Home
 	}
 	p.Sess.Log(event.Event{Kind: ScriptRun, User: user, Command: command, Data: map[string]any{"interpreter": "cron"}})
-	x := shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "S", Start: p.Now(), VSZ: 11136, RSS: 4224, Args: "/usr/sbin/CRON -f -P"}
+	x := shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "S", Start: p.Now(), VSZ: 11136, RSS: 4224, Cgroup: "system.slice/cron.service", Args: "/usr/sbin/CRON -f -P"}
 	for _, l := range p.Procs.List() {
 		if l.Args == "/usr/sbin/cron -f -P" {
 			x.PPID = l.PID

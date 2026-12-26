@@ -287,6 +287,7 @@ func Journal(m *identity.Machine, o *vfs.Overlay, from, to time.Time) []world.Lo
 			}
 		}
 	}
+	l = append(l, world.OOMJournal(m, world.Starved(o), from, to)...)
 	l = append(l, noted(o, from, to)...)
 	slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
 	return l

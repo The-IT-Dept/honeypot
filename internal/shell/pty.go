@@ -42,7 +42,7 @@ func (p *Proc) NewPty(in io.Reader, out io.Writer, over func()) *Pty {
 
 // on is what the commands on t's terminal share.
 func (p *Proc) on(t *Sys) *Sys {
-	c := &Sys{Deps: p.Deps, Sess: p.Sess, User: p.User, FS: p.FS, Start: p.Start, TTY: t.TTY, Now: p.Now, Procs: p.Procs, visit: p.visit, mask: p.mask, bare: p.bare}
+	c := &Sys{Deps: p.Deps, Sess: p.Sess, User: p.User, FS: p.FS, Start: p.Start, TTY: t.TTY, Now: p.Now, Procs: p.Procs, visit: p.visit, mask: p.mask, bare: p.bare, group: p.cgroup()}
 	if t.Procs != nil {
 		c.parent = t
 	}

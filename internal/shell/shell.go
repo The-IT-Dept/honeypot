@@ -45,6 +45,9 @@ type Sys struct {
 	parent     *Sys     // the login this one was made from (sudo, su), which knows the terminal's size
 	visit      *visitor // what is remembered about the source between logins
 	mask       uint32   // the umask, exclusive-or 022
+	login      bool     // sshd or login let the visitor in, and no service of the machine's
+	number     string   // logind's for the login, if somebody has given it one
+	group      string   // see cgroup
 }
 
 func (s *Sys) umask() uint32 { return s.mask ^ 0o22 }
@@ -53,7 +56,7 @@ func (s *Sys) umask() uint32 { return s.mask ^ 0o22 }
 func (s *Sys) forProcess(p *process, umask uint32) *Sys {
 	ufs := *s.FS
 	if p != nil {
-		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine, sys: s}
+		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine, sys: s, groups: &cgroups{}}
 	}
 	c := &Sys{Deps: s.Deps, Sess: s.Sess, User: s.User, FS: &ufs, Start: s.Start, TTY: s.TTY, Now: s.Now, Procs: s.Procs,
 		parent: s.first(), visit: s.visit, mask: umask ^ 0o22}
@@ -194,6 +197,7 @@ type Process struct {
 	Exe, Dir  string // what file a program is that nobody here runs, and where it was started
 	Comm      string // its name, if it told one: world.Name has it for all
 	CUDA      string // CUDA_VISIBLE_DEVICES when it started
+	Cgroup    string // of one that nothing here runs, below /sys/fs/cgroup
 }
 
 // Shared is how much of its memory is that of files, in KiB: most of a small program, and less of a large one.

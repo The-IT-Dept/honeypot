@@ -723,6 +723,7 @@ func (r *runner) counted(ctx context.Context, p *process, args []string) (_ cont
 	die := sync.OnceFunc(func() {
 		if errors.Is(context.Cause(ctx), budget.ErrReclaimed) {
 			r.b.note("memory reclaimed")
+			p.starved()
 			p.signal(sigKILL)
 			if errors.Is(context.Cause(ctx), budget.ErrGrown) { // the program alone may not be all of it
 				r.b.kill("memory reclaimed")

@@ -123,6 +123,11 @@ func (o *Overlay) now(p string, n *Node) *Node {
 // the visitor is too. A file that somebody has changed since, or removed, is left alone: then it reports false. f must
 // not use the overlay.
 func (o *Overlay) Derive(p string, f func(was []byte) []byte) bool {
+	return o.DeriveAt(p, time.Time{}, f)
+}
+
+// DeriveAt is Derive for a file that was last written at a time, unless that is zero.
+func (o *Overlay) DeriveAt(p string, at time.Time, f func(was []byte) []byte) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	base, n := o.base.nodes[p], o.get(p)
@@ -131,6 +136,9 @@ func (o *Overlay) Derive(p string, f func(was []byte) []byte) bool {
 	}
 	c := *n
 	c.derived, c.Data, c.Size = true, nil, Measured
+	if !at.IsZero() {
+		c.MTime = at
+	}
 	c.Gen = func(now time.Time) []byte {
 		if base.Gen != nil {
 			return f(base.Gen(now))

@@ -20,8 +20,9 @@ import (
 
 // KernelLine is a line of dmesg: seconds since boot, and text.
 type KernelLine struct {
-	At   float64
-	Text string
+	At    float64
+	Text  string
+	Level int // 0 for the usual one, which is information
 }
 
 // Dmesg is the kernel's log since the last boot.
@@ -30,7 +31,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	at := 0.0
 	add := func(step float64, f string, a ...any) {
 		at += step * (0.8 + float64(m.Own().Int(fmt.Sprint("dmesg/", len(out)), 400))/1000)
-		out = append(out, KernelLine{at, fmt.Sprintf(f, a...)})
+		out = append(out, KernelLine{At: at, Text: fmt.Sprintf(f, a...)})
 	}
 	if m.Serves() {
 		return serverDmesg(m)
@@ -110,7 +111,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 		v := n[4+1-i].Name
 		for k, s := range []string{"entered blocking state", "entered disabled state", "entered forwarding state"} {
 			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Own().Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
-			out = append(out, KernelLine{at, fmt.Sprintf("docker0: port %d(%s) %s", i+1, v, s)})
+			out = append(out, KernelLine{At: at, Text: fmt.Sprintf("docker0: port %d(%s) %s", i+1, v, s)})
 		}
 	}
 	return out
@@ -125,6 +126,7 @@ type LogLine struct {
 	Unit, Prog string
 	PID        int // 0 for the kernel
 	Text       string
+	Level      int  `json:",omitempty"` // of syslog's, if it is not the usual
 	Mute       bool // the program did not give its number to syslog, only the journal has it
 }
 

@@ -343,7 +343,8 @@ func (o *Overlay) dirSize(dir string) int64 {
 }
 
 // Live makes the part of /proc that is different for each session: /proc/self, and the processes that an attacker has
-// started or killed. It is asked about paths below /proc, and to list /proc and what is in it. It is called with the
+// started or killed; and the control groups of those. It is asked about paths below /proc and /sys/fs/cgroup, and to list
+// these and what is in them. It is called with the
 // overlay locked, so it must not use an FS; Overlay.Original is safe. A Gen of a node it returns is called without the
 // lock. Nothing can be created or removed there, and writes to its files are accepted and forgotten.
 type Live interface {
@@ -425,7 +426,7 @@ func (f *FS) lock() func() {
 }
 
 func (f *FS) get(p string) *Node {
-	if f.Live != nil && inProc(p) {
+	if f.Live != nil && asks(p) {
 		if n, ok := f.Live.Lookup(p); ok {
 			return n
 		}
@@ -435,7 +436,7 @@ func (f *FS) get(p string) *Node {
 
 func (f *FS) names(dir string) []string {
 	l := f.o.names(dir)
-	if f.Live != nil && (dir == "/proc" || inProc(dir)) {
+	if f.Live != nil && (dir == "/proc" || dir == "/sys/fs/cgroup" || asks(dir)) {
 		l = f.Live.List(dir, l)
 	}
 	return l

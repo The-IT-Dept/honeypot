@@ -132,16 +132,17 @@ type procFS struct {
 	files   *vfs.Overlay
 	machine *identity.Machine
 	sys     *Sys
+	groups  *cgroups
 }
 
 // shared are the files of /proc/self that say the same for every process; the machine has them.
-var shared = []string{"cgroup", "limits", "mountinfo", "mounts", "net"}
+var shared = []string{"limits", "mountinfo", "mounts", "net"}
 
 var procFiles = []string{"cgroup", "cmdline", "comm", "cwd", "environ", "exe", "fd", "gid_map", "limits", "loginuid", "maps", "mountinfo", "mounts",
 	"net", "oom_adj", "oom_score", "oom_score_adj", "root", "sessionid", "stat", "statm", "status", "task", "uid_map", "wchan"}
 
 // alike are the files that the processes from before anybody came have like all others.
-var alike = []string{"limits", "loginuid", "maps", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
+var alike = []string{"cgroup", "limits", "loginuid", "maps", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
 
 // sockets adds what the visitor's programs listen on to the machine's own.
 func (l procFS) sockets(n *vfs.Node, v6 bool) *vfs.Node {
@@ -175,6 +176,12 @@ func (l procFS) sockets(n *vfs.Node, v6 bool) *vfs.Node {
 
 // Lookup implements vfs.Live.
 func (l procFS) Lookup(p string) (*vfs.Node, bool) {
+	if strings.HasPrefix(p, "/sys/") {
+		if l.sys.bare || Cgroups == nil {
+			return nil, false
+		}
+		return l.groups.of(l.sys).Lookup(p)
+	}
 	name, rest, _ := strings.Cut(strings.TrimPrefix(p, "/proc/"), "/")
 	switch name {
 	case "self", "thread-self":
@@ -288,10 +295,19 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 		return node(0o400, env)
 	case "uid_map", "gid_map":
 		return node(0o644, "         0          0 4294967295\n")
-	case "loginuid":
-		return node(0o644, strconv.Itoa(uid))
-	case "sessionid":
-		return node(0o444, "4412")
+	case "cgroup":
+		return node(0o444, "0::/"+l.sys.cgroupOf(x, live)+"\n")
+	case "loginuid", "sessionid":
+		at := l.sys.cgroupOf(x, live) // only pam_loginuid and pam_systemd set them
+		_, id, ok := strings.Cut(strings.TrimSuffix(at, ".scope"), "/session-")
+		if !ok {
+			at, id = "4294967295", "4294967295"
+		}
+		if first == "sessionid" {
+			return node(0o444, id)
+		}
+		at, _, _ = strings.Cut(strings.TrimPrefix(at, "user.slice/user-"), ".")
+		return node(0o644, at)
 	case "oom_adj", "oom_score_adj":
 		return node(0o644, "0\n")
 	case "oom_score":
@@ -319,6 +335,12 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 
 // List implements vfs.Live.
 func (l procFS) List(dir string, names []string) []string {
+	if strings.HasPrefix(dir, "/sys/") {
+		if l.sys.bare || Cgroups == nil {
+			return names
+		}
+		return l.groups.of(l.sys).List(dir, names)
+	}
 	if dir == "/proc" {
 		l.procs.mu.Lock()
 		out := slices.DeleteFunc(slices.Clone(names), func(s string) bool {

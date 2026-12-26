@@ -64,7 +64,7 @@ func TestRunawayScriptsEnd(t *testing.T) {
 			var out buffer
 			o := h.options("root", &out, &out)
 			s := shell.New(o)
-			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute) // what uses all its running time has half of the processor for most of it
 			defer cancel()
 			start := time.Now()
 			st := s.Run(ctx, src)

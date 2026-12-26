@@ -223,8 +223,8 @@ func (r *Runner) Enter(ctx context.Context) {
 	}
 }
 
-// has reports whether an Enter of r has not ended.
-func (r *Runner) has() bool {
+// Has reports whether an Enter of r has not ended.
+func (r *Runner) Has() bool {
 	if r.t == nil {
 		return false
 	}

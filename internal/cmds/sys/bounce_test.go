@@ -67,7 +67,7 @@ func TestBounce(t *testing.T) {
 		if l := b.run("journalctl -u mysql | cat"); !strings.Contains(l, x.want) || strings.Contains(l, "Stopping") || !strings.Contains(l, "Starting mysql.service - ") {
 			t.Errorf("%d: %s", x.code, l)
 		}
-		if l := b.run("systemctl status mysql"); !strings.Contains(l, "    Drop-In: /etc/systemd/system/mysql.service.d\n             └─restart.conf\n     Active: active") || strings.Contains(l, x.want) || !strings.Contains(l, "Scheduled restart job, restart counter is at 1.") {
+		if l := b.run("systemctl status mysql"); !strings.Contains(l, "    Drop-In: /etc/systemd/system/mysql.service.d\n             └─") || !strings.Contains(l, ", restart.conf\n     Active: active") || strings.Contains(l, x.want) || !strings.Contains(l, "Scheduled restart job, restart counter is at 1.") {
 			t.Errorf("%d: %s", x.code, l)
 		}
 		b.has("systemctl cat mysql", "\n\n# /etc/systemd/system/mysql.service.d/restart.conf\n[Service]\nRestart=always\n")

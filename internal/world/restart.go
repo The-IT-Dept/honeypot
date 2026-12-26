@@ -48,7 +48,7 @@ func kernLog(m *identity.Machine) []byte {
 }
 
 func (l KernelLine) logged(m *identity.Machine) LogLine {
-	return LogLine{At: m.Boot.Add(time.Duration(l.At * float64(time.Second))), Unit: "kernel", Prog: "kernel", Text: fmt.Sprintf("[%12.6f] %s", l.At, l.Text)}
+	return LogLine{At: m.Boot.Add(time.Duration(l.At * float64(time.Second))), Unit: "kernel", Prog: "kernel", Level: l.Level, Text: fmt.Sprintf("[%12.6f] %s", l.At, l.Text)}
 }
 
 func dmesgLog(m *identity.Machine) []byte {
