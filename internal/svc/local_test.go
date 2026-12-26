@@ -137,6 +137,13 @@ func (tells) Serve(_ context.Context, c *Conn) {
 	_, _ = io.WriteString(c, "Pewter-0123456789")
 }
 
+// asks logs a request.
+type asks struct{}
+
+func (asks) Serve(_ context.Context, c *Conn) {
+	c.Sess.Log(event.Event{Kind: event.HTTPRequest, Path: "/"})
+}
+
 // What a session on another machine shows goes out by the first, and what it does comes of what the visitor runs.
 func TestASessionOfAnotherMachine(t *testing.T) {
 	log := &event.Memory{}
@@ -144,7 +151,7 @@ func TestASessionOfAnotherMachine(t *testing.T) {
 	from := NewSession(bus, "ssh", netip.MustParseAddrPort("192.0.2.9:4000"), 22)
 	from.shown.ledger = bait.New([]bait.Item{{Name: "password", Value: "Pewter-0123456789"}})
 	from.Begin(event.Event{Kind: event.Command, Command: "ssh gpu-2"})()
-	within := make(chan string, 1)
+	within := make(chan string, 2)
 	bus.Vet = func(e *event.Event) {
 		if e.Kind == event.HTTPRequest {
 			within <- e.Within
@@ -158,6 +165,13 @@ func TestASessionOfAnotherMachine(t *testing.T) {
 	from.Sent(b)
 	if got := <-within; got != "cat key" {
 		t.Errorf("within %q", got)
+	}
+	if c, err = JoinLocal(Tunnel(context.Background()), from, 80, "http", asks{}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(c)
+	if got := <-within; got != "" {
+		t.Errorf("by a tunnel: within %q", got)
 	}
 	bus.Close()
 	got := log.Events(event.BaitTaken)
