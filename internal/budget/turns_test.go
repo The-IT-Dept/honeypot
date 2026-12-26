@@ -162,6 +162,68 @@ func TestOnlyWhoHasUsedLessComesBefore(t *testing.T) {
 	}
 }
 
+// When many sources have just had a slice each, one that has had a little more than they goes on for as long as they did.
+func TestAMomentMoreIsAsMuch(t *testing.T) {
+	q := NewTurns(1, 1)
+	a := q.Runner(host(1))
+	a.Enter(t.Context())
+	defer a.Leave()
+	ctx, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	for i := range 20 {
+		b := q.Runner(host(10 + i))
+		q.mu.Lock()
+		q.share(b.from).used = slice
+		q.mu.Unlock()
+		wg.Go(func() { b.Enter(ctx); b.Leave() })
+	}
+	for q.waiting.Load() < 20 {
+		time.Sleep(time.Millisecond)
+	}
+	q.mu.Lock()
+	used := &q.share(a.from).used
+	*used = slice / 4
+	q.mu.Unlock()
+	time.Sleep(slice + slice/8)
+	if due := a.Due(); due && *used < 2*slice {
+		t.Errorf("after %v it stands behind twenty that have had %v", *used, slice)
+	}
+	time.Sleep(slice)
+	if !a.Due() {
+		t.Error("it keeps its place though it has used a slice more")
+	}
+	stop()
+	wg.Wait()
+}
+
+// Whoever waited in vain goes on without a place, and not at once back into the line.
+func TestAfterTheLongestWaitItRuns(t *testing.T) {
+	q := NewTurns(1, 1)
+	a, b := q.Runner(host(1)), q.Runner(host(2))
+	b.Enter(t.Context())
+	time.Sleep(2 * slice)
+	b.Leave()
+	a.Enter(t.Context())
+	ctx, stop := context.WithTimeout(t.Context(), absent/8)
+	defer stop()
+	b.Enter(ctx) // as when its patience ends
+	q.waiting.Add(1)
+	defer q.waiting.Add(-1)
+	start := time.Now()
+	if due := b.Due(); due && time.Since(start) < slice {
+		t.Error("it is to wait again")
+	}
+	time.Sleep(slice + slice/4)
+	if !b.Due() {
+		t.Error("it goes on for ever")
+	}
+	b.Leave()
+	a.Leave()
+	if q.running != 0 {
+		t.Errorf("%d are left", q.running)
+	}
+}
+
 // Two hundred sources filled the memory, again and again. A login had its place meanwhile, and stood behind all of them for
 // ten seconds afterwards.
 func TestTightMemoryIsNobodysTime(t *testing.T) {

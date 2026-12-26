@@ -128,7 +128,8 @@ func (r *Runner) Due() bool {
 }
 
 // yields reports whether somebody who waits comes before r, as next has it. A login on a busy machine is past its slice
-// after each of its first steps, and would else stand behind everybody each time.
+// after each of its first steps, and would else stand behind everybody each time. Less than a slice is no difference:
+// when two hundred sources have had one each, a login that has had one too would wait for all that are a moment short of it.
 func (r *Runner) yields() bool {
 	t := r.t
 	t.mu.Lock()
@@ -143,7 +144,7 @@ func (r *Runner) yields() bool {
 	}
 	now, others := time.Now(), s.running-1
 	for q := range t.queued {
-		if q.fade(now); q.running < others || q.running == others && q.used < s.used {
+		if q.fade(now); q.running < others || q.running == others && q.used+slice < s.used {
 			return true
 		}
 	}
@@ -188,6 +189,11 @@ func (r *Runner) Enter(ctx context.Context) {
 			t.served(s)
 			t.waiting.Add(-1)
 			r.lost++
+			if r.n == 0 { // for a slice, or it would be due at its next step and wait as long again
+				now := time.Now().UnixNano()
+				r.stall.Store(t.lost(now))
+				r.since.Store(now)
+			}
 			return
 		}
 	}
