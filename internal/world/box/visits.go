@@ -485,6 +485,9 @@ func init() {
 		if (strings.Contains(line, "log") || strings.Contains(line, "/var")) && Of(s.Deps) == nil {
 			authlog(s.Deps.Machine, s.FS.Overlay(), time.Now(), true)
 		}
+		if s.Sess != nil && Of(s.Deps) == nil {
+			Shared(s.Deps, s.Sess.Src.Addr(), false)
+		}
 	}
 	world.OnMerge = append(world.OnMerge, func(m *identity.Machine, to, from *vfs.Overlay) {
 		theirs := Visits(from)

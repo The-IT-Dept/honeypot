@@ -701,7 +701,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			if strings.HasPrefix(m.FS, "nfs") {
-				unmountNFS(ctx, p, m)
+				unmountNFS(p, m)
 			}
 			if n := len(st.Added); n > 0 && slices.ContainsFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target }) {
 				st.Added = slices.DeleteFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target })
@@ -744,6 +744,14 @@ func mount(ctx context.Context, p *shell.Proc) int {
 		warn(p, "mount: %s: must be superuser to use mount.\n       dmesg(1) may have more information after failed mount system call.", clip(append(o.args, "/")[max(0, len(o.args)-1)], 4096))
 		return 32
 	case o.has("a") || strings.Contains(o.get("o", ""), "remount") || len(o.args) == 1:
+		for _, m := range world.Mounts(p.Deps.Machine) { // those of /etc/fstab that are not there now
+			if (o.has("a") || p.Path(o.args[0]) == m.Target) && strings.HasPrefix(m.FS, "nfs") && slices.Contains(st.Gone, m.Target) {
+				st.Gone = slices.DeleteFunc(st.Gone, func(s string) bool { return s == m.Target })
+				store(p, "mounts", st)
+				box.Remounted(p.Deps, sourceOf(p), m.Target)
+				box.Shared(p.Deps, sourceOf(p), false)
+			}
+		}
 		if len(o.args) == 1 && !slices.ContainsFunc(mounts(p), func(m world.Mount) bool { return m.Target == p.Path(o.args[0]) }) {
 			warn(p, "mount: %s: can't find in /etc/fstab.", clip(o.args[0], 4096))
 			return 1

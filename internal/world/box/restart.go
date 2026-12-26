@@ -59,6 +59,7 @@ func Restart(d svc.Deps, src netip.Addr, now, boot time.Time, lost ...string) {
 			}
 		}
 	})
+	unshare(d, src, files)
 	shell.Restart(d, src, boot, lost...)
 }
 

@@ -218,6 +218,7 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 		warn(p, "mount.nfs: Connection timed out for %s on %s", src, dst)
 		return n, false
 	}
+	box.Shared(q.Deps, sourceOf(p), false)
 	dir = path.Clean("/" + dir)
 	from, shown := client(p, a), false
 	for _, x := range world.Exports(q.Deps.Machine) {
@@ -241,6 +242,7 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 		warn(p, "mount.nfs: access denied by server while mounting %s", src)
 		return n, false
 	}
+	box.Mounted(p.Deps, sourceOf(p), dst)
 	pause(ctx, p, 80*time.Millisecond)
 	for _, m := range world.Mounts(q.Deps.Machine) {
 		if strings.HasPrefix("/export/models", m.Target+"/") && m.Target != "/" || m.Target == "/export" {
@@ -260,17 +262,7 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 }
 
 // unmountNFS takes away what a mount showed, and leaves on the server what was written to it.
-func unmountNFS(ctx context.Context, p *shell.Proc, m world.Mount) {
-	wrote := rootFS(p).Unshow(m.Target)
-	host, dir, _ := strings.Cut(m.Source, ":")
-	a, ok := lookup(p, host)
-	if !ok || len(wrote) == 0 {
-		return
-	}
-	if q := onPeer(ctx, p, a); q != nil {
-		f := q.FS.Overlay().As(0, 0)
-		for _, i := range wrote[:min(len(wrote), maxShown)] {
-			box.Put(f, path.Join("/", dir, strings.TrimPrefix(i.Path, m.Target)), i)
-		}
-	}
+func unmountNFS(p *shell.Proc, m world.Mount) {
+	box.Shared(p.Deps, sourceOf(p), true)
+	rootFS(p).Unshow(m.Target)
 }

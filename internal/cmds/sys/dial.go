@@ -404,6 +404,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		in = nil
 	}
 	st := t.session(ctx, p, c, strings.Join(words, " "), tty, in)
+	box.Shared(p.Deps, sourceOf(p), false) // what was written over there on what both have is here too
 	if tty && ctx.Err() == nil {
 		warn(p, "Connection to %s closed.", t.host)
 	}
