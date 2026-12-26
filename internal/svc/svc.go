@@ -659,7 +659,9 @@ func ServeTest(s Service, name string) (client net.Conn, log *event.Memory, wait
 		panic(err)
 	}
 	_ = l.Close()
-	r := &Runner{Bus: bus, Limits: DefaultLimits, Budget: budget.New(budget.Options{})}
+	limits := DefaultLimits
+	limits.Bytes = 1 << 30 // on a real port what goes out has a pace and no such limit
+	r := &Runner{Bus: bus, Limits: limits, Budget: budget.New(budget.Options{})}
 	done := make(chan struct{})
 	go func() { defer close(done); r.handle(context.Background(), name, server, s, nil) }()
 	return client, log, func() {
