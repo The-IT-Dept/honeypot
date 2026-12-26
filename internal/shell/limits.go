@@ -86,7 +86,11 @@ type limits struct {
 }
 
 func newLimits(a *budget.Account, src netip.Addr, guest bool) *limits {
-	return &limits{stages: make(chan struct{}, maxStages), src: src, account: a, turn: a.Turns().Runner(src), guest: guest}
+	turn := a.Turns().Runner(src)
+	if guest {
+		turn.Guest()
+	}
+	return &limits{stages: make(chan struct{}, maxStages), src: src, account: a, turn: turn, guest: guest}
 }
 
 // use counts one more budget. The context it returns ends when the login's memory is wanted back.

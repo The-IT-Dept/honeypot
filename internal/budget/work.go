@@ -47,7 +47,7 @@ func Work(ctx context.Context, most time.Duration, f func(context.Context)) {
 		f(ctx)
 		return
 	}
-	r := h.a.turns.runner(h.from)
+	r := h.a.turns.guest(h.from)
 	if r.Tired() {
 		most = min(most, tiredWork)
 	}
@@ -79,7 +79,7 @@ func Turn(ctx context.Context) (at context.Context, leave func()) {
 	if of(ctx).rest != nil || h == nil || h.a == nil {
 		return ctx, func() {}
 	}
-	r := h.a.turns.runner(h.from)
+	r := h.a.turns.guest(h.from)
 	r.Enter(ctx)
 	var mu sync.Mutex
 	over := false
@@ -130,3 +130,6 @@ func Away(ctx context.Context) (back func()) {
 }
 
 func (t *Turns) runner(from netip.Prefix) *Runner { return &Runner{t: t, from: from} }
+
+// guest is runner for what a service computes: whoever asks it has no login on the machine.
+func (t *Turns) guest(from netip.Prefix) *Runner { return &Runner{t: t, from: from, guest: true} }

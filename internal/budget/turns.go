@@ -26,6 +26,9 @@ const (
 	workHour = 5 * time.Minute
 	// maxShares is how many sources are known at once.
 	maxShares = 8192
+	// ahead is how much more than a guest somebody who has logged in may have used and still come first. A login that
+	// begins on a busy machine has used that before it is through, and hundreds who ask a page for something have not.
+	ahead = 500 * time.Millisecond
 )
 
 // Turns shares the processor out between sources. The Go scheduler would share it between goroutines, so a source with
@@ -64,7 +67,8 @@ type place struct {
 type Runner struct {
 	t     *Turns
 	from  netip.Prefix
-	n     int // places it has; the lock of t guards it
+	guest bool // see Guest
+	n     int  // places it has; the lock of t guards it
 	lost  int
 	since atomic.Int64 // when it last began, in Unix nanoseconds
 	stood atomic.Int64 // when it last stood aside, the same
@@ -87,6 +91,17 @@ func NewTurns(most, each int) *Turns {
 
 // Runner makes one for src. Those of a nil Turns never wait.
 func (t *Turns) Runner(src netip.Addr) *Runner { return t.runner(source.Of(src)) }
+
+// Guest says that r is of somebody who has not logged in. Say so before it first enters.
+func (r *Runner) Guest() { r.guest = true }
+
+// rank is what r's source has used, for the order of those who wait.
+func (r *Runner) rank(s *share) time.Duration {
+	if r.guest {
+		return s.used + ahead
+	}
+	return s.used
+}
 
 // WithRest gives ctx what Rest does, Leave and then Enter if a Runner is Due, and what Away does.
 func WithRest(ctx context.Context, rest func(), away func() (back func())) context.Context {
@@ -144,7 +159,7 @@ func (r *Runner) yields() bool {
 	}
 	now, others := time.Now(), s.running-1
 	for q := range t.queued {
-		if q.fade(now); q.running < others || q.running == others && q.used+slice < s.used {
+		if q.fade(now); q.running < others || q.running == others && q.line[0].r.rank(q)+slice < r.rank(s) {
 			return true
 		}
 	}
@@ -311,7 +326,7 @@ func (t *Turns) next() {
 		var best *share
 		for s := range t.queued {
 			s.fade(now)
-			if s.running < t.each && (best == nil || s.running < best.running || s.running == best.running && s.used < best.used) {
+			if s.running < t.each && (best == nil || s.running < best.running || s.running == best.running && s.line[0].r.rank(s) < best.line[0].r.rank(best)) {
 				best = s
 			}
 		}

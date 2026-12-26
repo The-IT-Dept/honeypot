@@ -196,6 +196,32 @@ func TestAMomentMoreIsAsMuch(t *testing.T) {
 	wg.Wait()
 }
 
+// A login comes before those who ask a page for something, though it has used more than each of them, until it is much more.
+func TestALoginComesBeforeGuests(t *testing.T) {
+	for _, x := range []struct {
+		used  time.Duration
+		first bool
+	}{{ahead / 2, true}, {2 * ahead, false}} {
+		q := NewTurns(1, 1)
+		busy, guest, login := q.Runner(host(1)), q.Runner(host(2)), q.Runner(host(3))
+		guest.Guest()
+		busy.Enter(t.Context())
+		q.share(login.from).used = x.used
+		order := make(chan *Runner, 2)
+		for i, r := range []*Runner{guest, login} {
+			go func() { r.Enter(t.Context()); order <- r; r.Leave() }()
+			for q.waiting.Load() <= int32(i) {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		busy.Leave()
+		if got := <-order; (got == login) != x.first {
+			t.Errorf("having used %v more the login came first: %v", x.used, got == login)
+		}
+		<-order
+	}
+}
+
 // Whoever waited in vain goes on without a place, and not at once back into the line.
 func TestAfterTheLongestWaitItRuns(t *testing.T) {
 	q := NewTurns(1, 1)
