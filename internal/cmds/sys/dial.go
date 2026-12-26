@@ -395,7 +395,13 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	if o.has("N") {
 		return waits(ctx, p, c)
 	}
-	tty := p.IsTTY(0) && !o.has("T") && (len(words) == 0 || o.has("t"))
+	force := 0 // -tt asks for a terminal without having one
+	for _, a := range p.Args[:len(p.Args)-len(words)] {
+		if a == "-t" || a == "-tt" {
+			force += len(a) - 1
+		}
+	}
+	tty := !o.has("T") && (p.IsTTY(0) && (len(words) == 0 || o.has("t")) || force > 1)
 	if !tty && len(words) == 0 && !o.has("T") {
 		warn(p, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
 	}

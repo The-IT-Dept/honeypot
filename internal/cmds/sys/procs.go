@@ -413,6 +413,7 @@ func parsePS(args []string) (o psOpts, msg string) {
 }
 
 func ps(_ context.Context, p *shell.Proc) int {
+	podProcs(p)
 	o, msg := parsePS(p.Args)
 	if msg != "" {
 		if strings.HasPrefix(msg, "error") {
@@ -553,6 +554,7 @@ func forest(list []shell.Process, lead map[int]string, lines bool) []shell.Proce
 }
 
 func pstree(_ context.Context, p *shell.Proc) int {
+	podProcs(p)
 	o, bad := getopt("a,arguments p,show-pids u,uid-changes n,numeric-sort h l,long A,ascii U,unicode c,compact-not s,show-parents g T t V,version", p.Args)
 	if bad != "" {
 		warn(p, "pstree: %s '%s'\nUsage: pstree [-acglpsStTuZ] [ -h | -H PID ] [ -n | -N type ]\n              [ -A | -G | -U ] [ PID | USER ]\n   or: pstree -V", "unrecognized option", bad)
@@ -720,6 +722,7 @@ func killed(p *shell.Proc, l []shell.Process, sig string) {
 }
 
 func pgrep(_ context.Context, p *shell.Proc) int {
+	podProcs(p)
 	name := self(p)
 	args, sig, deadly := p.Args, "TERM", true
 	if name == "pkill" {
@@ -839,6 +842,7 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 }
 
 func pidof(p *shell.Proc, o *opts) int {
+	podProcs(p)
 	var out []string
 	for _, a := range o.args {
 		for _, x := range slices.Backward(p.Procs.List()) {
@@ -860,6 +864,7 @@ func pidof(p *shell.Proc, o *opts) int {
 }
 
 func killall(_ context.Context, p *shell.Proc) int {
+	podProcs(p)
 	args, sig, deadly := signalArg(p.Args)
 	o, bad := getopt("e,exact I,ignore-case g i,interactive l,list q,quiet r,regexp u:,user v,verbose w,wait y: V,version o: n: Z:", args)
 	switch {
@@ -1038,6 +1043,7 @@ func topApplet(p *shell.Proc, cols, rows int) string {
 }
 
 func top(ctx context.Context, p *shell.Proc) int {
+	podProcs(p)
 	o, bad := getopt("b,batch-mode n:,iterations d:,delay p:,pid u:,filter-any-user U: c,cmdline-toggle o:,sort-override H,threads-show i,idle-toggle s S w e: E: 1 h,help V,version O", p.Args)
 	switch {
 	case bad != "":
@@ -1081,6 +1087,7 @@ func top(ctx context.Context, p *shell.Proc) int {
 }
 
 func htop(ctx context.Context, p *shell.Proc) int {
+	podProcs(p)
 	if !p.IsTTY(1) {
 		warn(p, "Error opening terminal: unknown.")
 		return 1

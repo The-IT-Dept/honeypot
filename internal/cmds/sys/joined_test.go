@@ -108,6 +108,25 @@ func TestBothEndsOfAConnection(t *testing.T) {
 		p[world.Head].IP.String(), "NTP=ntp."+m.Domain, "0.0.0.0:123 ", "active\ninactive\n")
 }
 
+// What a pod of a visitor's runs is in the process table of its node, and nowhere else; killed there, it runs again.
+func TestANodeShowsWhatPodsRun(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	n, other := world.Peers(m)[1].Name, world.Peers(m)[2].Name
+	on := func(h string) string {
+		return "ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h + " "
+	}
+	b.run(`kubectl run t --image=busybox --overrides='{"spec":{"nodeName":"` + n + `"}}' -- sleep 8888`)
+	b.has(on(n)+"'ps -eo args= | grep [s]leep; pgrep -cx sleep; ps -ef | grep -c \"[p]ause\"'", "sleep 8888\n1\n")
+	for _, c := range []string{on(other), "bash -c "} {
+		b.has(c+"'pgrep -c sleep'", "0\n")
+	}
+	b.has(on(n)+"'A=$(pgrep -x sleep); sudo kill $A; B=$(pgrep -x sleep); test $B -gt $A && echo again'", "again\n")
+	b.run("kubectl delete pod t --now")
+	b.has(on(n)+"'pgrep -c sleep'", "0\n")
+	b.has("ssh -tt "+strings.TrimPrefix(on(n), "ssh ")+"'tty; who' | tr -d '\\r'", "/dev/pts/0\n"+who+" ", " pts/0 ", "("+m.PrivateIP.String()+")")
+}
+
 // Somebody who is not root has two processes of sshd, of which the logs name root's; what he does by sudo is in the log of
 // that machine; and he has the directory that logind makes, which is mounted.
 func TestALoginOnAnotherMachine(t *testing.T) {

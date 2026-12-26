@@ -501,7 +501,9 @@ func (t *target) session(ctx context.Context, p *shell.Proc, c *gossh.Client, co
 	if tty {
 		cols, rows := p.Size()
 		_ = s.RequestPty("xterm-256color", max(rows, 1), max(cols, 1), gossh.TerminalModes{})
-		s.Stdout, s.Stderr = &cooked{w: p.Stdout}, &cooked{w: p.Stdout}
+		if s.Stderr = p.Stdout; p.IsTTY(1) {
+			s.Stdout, s.Stderr = &cooked{w: p.Stdout}, &cooked{w: p.Stdout}
+		}
 		defer p.Terminal(true, false)()
 		if f, err := p.Open(ctx, "/dev/tty"); err == nil {
 			in = f

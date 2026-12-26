@@ -336,6 +336,12 @@ func firstProcess(m *identity.Machine, c world.Container, tty bool, at time.Time
 	return world.Sized(m, x)
 }
 
+// InPod are the processes that a node shows of a container of a pod's: its shim and, below that, its first.
+func InPod(m *identity.Machine, c world.Container, at time.Time) (shim, first shell.Process) {
+	return shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "Sl", Start: at, VSZ: 1238976, RSS: 13824,
+		Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + c.ID + " -address /run/containerd/containerd.sock"}, firstProcess(m, c, false, at)
+}
+
 // Began puts what runs because a container does in the process table of the source, and notes in the record that it runs.
 func Began(s *shell.Sys, src netip.Addr, c world.Container, tty bool, now time.Time) (pid int) {
 	shim := s.Procs.Add(shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1238364, RSS: 13212,
