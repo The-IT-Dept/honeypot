@@ -252,9 +252,8 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)
 }
 
-// proxyFor is the proxy that a client goes through for u: the one it was given, or that of the environment. Only those
-// for HTTP are used; with others the client goes straight there.
-func proxyFor(p *shell.Proc, given string, u *url.URL) *url.URL {
+// proxyGiven is the proxy that a client was given for u, or that of the environment.
+func proxyGiven(p *shell.Proc, given string, u *url.URL) string {
 	vars := []string{"http_proxy"}
 	if u.Scheme == "https" {
 		vars = []string{"https_proxy", "HTTPS_PROXY"}
@@ -265,9 +264,17 @@ func proxyFor(p *shell.Proc, given string, u *url.URL) *url.URL {
 		}
 	}
 	skip := strings.FieldsFunc(p.Getenv("no_proxy")+","+p.Getenv("NO_PROXY"), func(r rune) bool { return r == ',' || r == ' ' })
-	if given == "" || len(given) > 2048 || slices.ContainsFunc(skip, func(s string) bool {
+	if len(given) > 2048 || slices.ContainsFunc(skip, func(s string) bool {
 		return s == "*" || strings.EqualFold(u.Hostname(), strings.TrimPrefix(s, ".")) || strings.HasSuffix(strings.ToLower(u.Hostname()), "."+strings.ToLower(strings.TrimPrefix(s, ".")))
 	}) {
+		return ""
+	}
+	return given
+}
+
+// proxyFor is that proxy if it is one for HTTP. Those for anything are socksOf's.
+func proxyFor(p *shell.Proc, given string, u *url.URL) *url.URL {
+	if given = proxyGiven(p, given, u); given == "" {
 		return nil
 	}
 	x, port, err := parseURL(given)

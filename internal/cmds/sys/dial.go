@@ -3,12 +3,9 @@ package sys
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/netip"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,19 +304,29 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	copying := name == "ssh-copy-id"
 	pub := ""
 	if copying {
-		if pub = strings.TrimSuffix(o.get("i", p.User.Home+"/.ssh/id_ed25519"), ".pub"); !exists(p, p.Path(pub+".pub")) {
-			warn(p, "\n/usr/bin/ssh-copy-id: ERROR: failed to open ID file '%s.pub': No such file\n", pub)
+		t.keys, pub = nil, newestKey(p)
+		if o.has("i") {
+			pub = strings.TrimSuffix(o.get("i", ""), ".pub") + ".pub"
+		}
+		switch {
+		case pub == "":
+			warn(p, "\n/usr/bin/ssh-copy-id: ERROR: No identities found\n")
+			return 1
+		case !exists(p, p.Path(pub)):
+			warn(p, "\n/usr/bin/ssh-copy-id: ERROR: failed to open ID file '%s': No such file\n", pub)
 			return 1
 		}
-		t.keys, pub = nil, p.Path(pub+".pub")
+		pub = p.Path(pub)
 	}
 	t.batch = o.has("B") && name != "ssh"
 	t.configured(p, o.all("o"), o.get("F", ""))
 	t.quiet = t.quiet || o.has("q")
-	forwards := o.all("L")
-	if s, bad := badForward(forwards); name == "ssh" && bad {
-		warn(p, "Bad local forwarding specification '%s'", clip(s, 300))
-		return 255
+	var forwards []forward
+	if name == "ssh" {
+		if forwards, bad = forwardsOf(o); bad != "" {
+			warn(p, "%s", bad)
+			return 255
+		}
 	}
 	connectEvent(p, name, t.host, t.port)
 	last := func() int {
@@ -348,13 +355,16 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 				return 255
 			}
 			defer func() { _ = c.Close() }()
-			forwarding(ctx, q, c, forwards)
+			forwarding(ctx, q, c, t, forwards)
 			ready()
 			if o.has("N") {
 				return waits(ctx, q, c)
 			}
 			return t.session(ctx, q, c, strings.Join(words, " "), false, nil)
 		})
+	}
+	if copying {
+		return copyID(ctx, p, t, o, pub)
 	}
 	c, err := t.dial(ctx, p, o.all("o"), o.get("F", ""), 0)
 	if err != nil {
@@ -365,8 +375,6 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	defer func() { _ = c.Close() }()
 	switch name {
-	case "ssh-copy-id":
-		return copyID(ctx, p, c, t, pub)
 	case "scp", "sftp":
 		x, err := newCopier(ctx, p, c, t, o.has("q"))
 		if err != nil {
@@ -383,7 +391,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	forwarding(ctx, p, c, forwards)
+	forwarding(ctx, p, c, t, forwards)
 	if o.has("N") {
 		return waits(ctx, p, c)
 	}
@@ -417,116 +425,6 @@ func scp(x *copier, o *opts) bool {
 		}
 	}
 	return ok
-}
-
-func sshKeygen(_ context.Context, p *shell.Proc) int {
-	o, bad := getopt("t: b: f: N: P: C: q y l v p R: F: A a: m: e i E: H r: Y: h", p.Args)
-	if bad != "" {
-		warn(p, "unknown option -- %s\nusage: ssh-keygen [-q] [-a rounds] [-b bits] [-C comment] [-f output_keyfile]\n                  [-m format] [-N new_passphrase] [-O option]\n                  [-t dsa | ecdsa | ecdsa-sk | ed25519 | ed25519-sk | rsa]\n                  [-w provider] [-Z cipher]", strings.TrimLeft(bad, "-"))
-		return 1
-	}
-	if o.has("R", "F", "A", "H") {
-		return 0
-	}
-	file := o.get("f", "")
-	ask := func(q string) string {
-		put(p, q)
-		l, err := p.ReadLine()
-		if err != nil {
-			put(p, "\n")
-		}
-		return l
-	}
-	quiet := o.has("q")
-	if !quiet && !o.has("l", "y") {
-		put(p, "Generating public/private ed25519 key pair.\n")
-	}
-	if file == "" {
-		def := p.User.Home + "/.ssh/id_ed25519"
-		if file = ask("Enter file in which to save the key (" + def + "): "); file == "" {
-			file = def
-		}
-	}
-	file = p.Path(clip(file, 1024))
-	if o.has("l", "y") {
-		b, err := p.FS.ReadFile(file)
-		if err != nil {
-			warn(p, "%s: No such file or directory", file)
-			return 255
-		}
-		if pub, err := p.FS.ReadFile(file + ".pub"); err == nil && o.has("y") {
-			b = pub
-		}
-		f := strings.Fields(clip(string(b), 16<<10))
-		if len(f) > 1 && o.has("l") {
-			say(p, "256 SHA256:%s %s (ED25519)\n", fingerprint(f[1]), append(f, "no comment")[2])
-			return 0
-		}
-		put(p, strings.TrimSpace(string(b))+"\n")
-		return 0
-	}
-	if exists(p, file) && ask(file+" already exists.\nOverwrite (y/n)? ") != "y" {
-		return 1
-	}
-	if !o.has("N") {
-		ask("Enter passphrase (empty for no passphrase): ")
-		ask("Enter same passphrase again: ")
-	}
-	comment := clip(o.get("C", p.User.Name+"@"+hostName(p)), 512)
-	label := fmt.Sprintf("keygen/%s/%d", file, p.Now().UnixNano())
-	priv, pub := world.SSHKey(p.Deps.Machine, label, comment)
-	_ = p.FS.MkdirAll(path.Dir(file), 0o700)
-	if err := ownFS(p).WriteFile(file, []byte(priv), 0o600); err != nil {
-		warn(p, "Saving key \"%s\" failed: Permission denied", file)
-		return 1
-	}
-	_ = ownFS(p).WriteFile(file+".pub", []byte(strings.TrimSpace(pub)+"\n"), 0o644)
-	p.Deps.Access.Made(sourceOf(p), "SHA256:"+fingerprint(strings.Fields(pub)[1]))
-	if !quiet {
-		say(p, "Your identification has been saved in %s\nYour public key has been saved in %s.pub\nThe key fingerprint is:\nSHA256:%s %s\nThe key's randomart image is:\n+--[ED25519 256]--+\n", file, file, fingerprint(strings.Fields(pub)[1]), comment)
-		put(p, randomart(strings.Fields(pub)[1]))
-		put(p, "+----[SHA256]-----+\n")
-	}
-	return 0
-}
-
-// fingerprint is the SHA-256 name of a public key given in base64.
-func fingerprint(key string) string {
-	b, _ := base64.StdEncoding.DecodeString(key)
-	h := sha256.Sum256(b)
-	return base64.RawStdEncoding.EncodeToString(h[:])
-}
-
-// randomart is OpenSSH's drunken bishop: it walks the board two bits of the hash at a time.
-func randomart(key string) string {
-	b, _ := base64.StdEncoding.DecodeString(key)
-	var board [9][17]int
-	x, y := 8, 4
-	for _, c := range sha256.Sum256(b) {
-		for range 4 {
-			x = min(16, max(0, x+pick(c&1 != 0, 1, -1)))
-			y = min(8, max(0, y+pick(c&2 != 0, 1, -1)))
-			board[y][x]++
-			c >>= 2
-		}
-	}
-	const marks = " .o+=*BOX@%&#/^"
-	var s strings.Builder
-	for j, row := range board {
-		s.WriteByte('|')
-		for i, n := range row {
-			switch {
-			case i == x && j == y:
-				s.WriteByte('E')
-			case i == 8 && j == 4:
-				s.WriteByte('S')
-			default:
-				s.WriteByte(marks[min(n, len(marks)-1)])
-			}
-		}
-		s.WriteString("|\n")
-	}
-	return s.String()
 }
 
 // tftp also stands for ftpget and ftp: all of them try to fetch a file and fail.

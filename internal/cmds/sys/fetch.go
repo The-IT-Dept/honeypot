@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -49,6 +50,7 @@ type request struct {
 	roots        []byte        // what is in it
 	pair         []byte        // its own certificate and key
 	via          *url.URL      // the proxy
+	socks        *url.URL      // or one that carries anything
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 	again        bool          // the same once more, after no answer
 	first        bool          // curl was told to do without HTTP/2
@@ -71,6 +73,7 @@ const (
 	notTLS     // it does not speak TLS
 	distrusted // its certificate is no good
 	noTunnel   // the proxy would not have it
+	noSocks    // nor one for SOCKS: doubt says why
 )
 
 // parseURL reads what a client takes for an address, adding the scheme it assumes.
@@ -122,6 +125,20 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		record(p, event.Event{Kind: event.Download, URL: loot.Masked(r.raw), Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
 			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(loot.Masked(clip(strings.Join(p.Args, " "), 16<<10)), 4096)}})
 	}()
+	if r.socks != nil {
+		c, addr, e := r.bySocks(ctx, p, &a)
+		if e != fine {
+			outcome = pick(e == noSocks, "the proxy refused", "no proxy")
+			return a, e, pick(e == refused || e == noSocks, time.Millisecond, goneAfter)
+		}
+		if addr.IsValid() && locate(p, addr) != outside {
+			start := p.Now()
+			a, e = ask(ctx, p, c, r.here())
+			a.at = addr
+			return a, e, p.Now().Sub(start)
+		}
+		_ = c.Close() // what is outside looks the same whichever of the machines asks
+	}
 	if x, ok := firstLook(p, r.method, r.u, r.agent); ok {
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
@@ -238,6 +255,25 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), false, a)
 	}
 	return a, e, took
+}
+
+// bySocks connects to where r goes by way of its proxy.
+func (r request) bySocks(ctx context.Context, p *shell.Proc, a *reply) (net.Conn, netip.Addr, netErr) {
+	addr, _ := found(ctx, p, r)
+	port, _ := strconv.Atoi(r.socks.Port())
+	at, e := reach(ctx, p, r.socks.Hostname(), port, r.connect)
+	if e != fine {
+		return nil, addr, e
+	}
+	c, e := join(ctx, p, at, port)
+	if e != fine {
+		return nil, addr, e
+	}
+	if a.doubt = throughSocks(ctx, p, c, r.socks, r.host, addr, r.port); a.doubt != "" {
+		_ = c.Close()
+		return nil, addr, noSocks
+	}
+	return c, addr, fine
 }
 
 // fromOutside fetches what an address in the outside world has, if the honeypot may: what the visitor sees is what came,

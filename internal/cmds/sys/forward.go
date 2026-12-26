@@ -3,6 +3,8 @@ package sys
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -13,6 +15,8 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 // What ssh does beside running a command: it goes into the background, and forwards ports of this machine to what the
@@ -108,16 +112,17 @@ type writing func([]byte)
 
 func (w writing) Write(b []byte) (int, error) { w(b); return len(b), nil }
 
-// forward is one -L.
+// forward is one -L, -D or -R.
 type forward struct {
-	at netip.AddrPort
-	to string
+	kind byte
+	at   netip.AddrPort // where it listens
+	to   string         // "" if whoever connects says it, over SOCKS
 }
 
-func parseForward(s string) (f forward, ok bool) {
+func parseForward(kind byte, s string) (f forward, ok bool) {
 	l := strings.Split(clip(s, 512), ":")
-	f.at = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)
-	if len(l) == 4 {
+	f.kind, f.at = kind, netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)
+	if len(l) == 4 || len(l) == 2 {
 		if a, err := netip.ParseAddr(l[0]); err == nil {
 			f.at = netip.AddrPortFrom(a, 0)
 		} else if l[0] == "" || l[0] == "*" {
@@ -125,27 +130,44 @@ func parseForward(s string) (f forward, ok bool) {
 		}
 		l = l[1:]
 	}
-	if len(l) != 3 {
+	here, ok := portOf(l[0])
+	f.at = netip.AddrPortFrom(f.at.Addr(), uint16(here))
+	if len(l) == 1 {
+		return f, ok && kind != 'L'
+	}
+	if len(l) != 3 || kind == 'D' {
 		return f, false
 	}
-	here, ok := portOf(l[0])
 	_, ok2 := portOf(l[2])
-	f.at, f.to = netip.AddrPortFrom(f.at.Addr(), uint16(here)), net.JoinHostPort(l[1], l[2])
+	f.to = net.JoinHostPort(l[1], l[2])
 	return f, ok && ok2
 }
 
-// forwarding starts what each -L asks for, until ctx ends.
-func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, given []string) {
+// forwarding starts what each of them asks for, until ctx ends. t is the other end.
+func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, given []forward) {
 	room := make(chan struct{}, maxCarried)
-	for _, s := range given[:min(len(given), maxForwards)] {
-		f, _ := parseForward(s)
-		ear, err := p.Listen(shell.Ear{Addr: f.at, FD: 4, Backlog: 128})
+	for _, f := range given[:min(len(given), maxForwards)] {
+		at, dial := p, func(to string) (net.Conn, error) { return c.DialContext(ctx, "tcp", to) }
+		if f.kind == 'R' {
+			if at, dial = t.other(ctx, p, c, f), func(to string) (net.Conn, error) { return dialFrom(ctx, p, to) }; at == nil {
+				warn(p, "Warning: remote port forwarding failed for listen port %d", f.at.Port())
+				continue
+			}
+		}
+		ear, err := at.Listen(shell.Ear{Addr: f.at, FD: pick(f.kind == 'R', 8, 4), Backlog: 128})
 		if err != nil {
-			warn(p, "bind [%s]:%d: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: %[2]d\nCould not request local forwarding.", f.at.Addr(), f.at.Port())
+			if at != p {
+				at.Procs.Kill(at.PID)
+			}
+			warn(p, "%s", pick(f.kind == 'R', fmt.Sprintf("Warning: remote port forwarding failed for listen port %d", f.at.Port()),
+				fmt.Sprintf("bind [%s]:%d: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: %[2]d\nCould not request local forwarding.", f.at.Addr(), f.at.Port())))
 			continue
 		}
 		p.Sess.Go(func() {
 			defer ear.Close()
+			if at != p {
+				defer at.Procs.Kill(at.PID)
+			}
 			for {
 				in, err := ear.Accept(ctx)
 				if err != nil {
@@ -155,7 +177,7 @@ func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, given []str
 				case room <- struct{}{}:
 					p.Sess.Go(func() {
 						defer func() { <-room }()
-						carry(ctx, p, c, in, f.to)
+						carry(ctx, p, in, f.to, dial)
 					})
 				default:
 					_ = in.Close()
@@ -165,10 +187,49 @@ func forwarding(ctx context.Context, p *shell.Proc, c *gossh.Client, given []str
 	}
 }
 
-// carry joins a connection to what the server reaches for it.
-func carry(ctx context.Context, p *shell.Proc, c *gossh.Client, in net.Conn, to string) {
+// other is the sshd that listens for -R, where the server has agreed to it, or nil. Its programs find the port there,
+// which is as close as anything comes to a way in from outside: both ends are in this process.
+func (t *target) other(ctx context.Context, p *shell.Proc, c *gossh.Client, f forward) *shell.Proc {
+	ok, _, err := c.SendRequest("tcpip-forward", true, gossh.Marshal(struct {
+		Host string
+		Port uint32
+	}{"localhost", uint32(f.at.Port())}))
+	if err != nil || !ok {
+		return nil
+	}
+	q := t.machine(ctx, p)
+	if q == nil {
+		return nil
+	}
+	q.PID = q.Procs.Add(shell.Process{PPID: 1, User: t.user, TTY: "?", Stat: "S", Start: q.Now(), VSZ: 17840, RSS: 8212, Args: "sshd: " + t.user + "@notty"})
+	box.Settle(q.Deps.Homes.For(shell.HomeKey(p.Sess.Src.Addr())), q.Procs)
+	return q
+}
+
+// dialFrom connects p's machine to what it reaches itself.
+func dialFrom(ctx context.Context, p *shell.Proc, to string) (net.Conn, error) {
+	host, port, _ := net.SplitHostPort(to)
+	n, _ := portOf(port)
+	a, e := reach(ctx, p, host, n, 0)
+	if e == fine {
+		var c net.Conn
+		if c, e = join(ctx, p, a, n); e == fine {
+			return svc.Apart(c), nil
+		}
+	}
+	return nil, errors.New(e.String())
+}
+
+// carry joins a connection to what the other side reaches for it.
+func carry(ctx context.Context, p *shell.Proc, in net.Conn, to string, dial func(to string) (net.Conn, error)) {
 	defer func() { _ = in.Close() }()
-	out, err := c.DialContext(ctx, "tcp", to)
+	if to == "" {
+		var ok bool
+		if to, ok = socksAsked(in); !ok {
+			return
+		}
+	}
+	out, err := dial(to)
 	if err != nil {
 		return
 	}
@@ -177,8 +238,8 @@ func carry(ctx context.Context, p *shell.Proc, c *gossh.Client, in net.Conn, to 
 	p.Sess.Go(func() {
 		defer close(done)
 		_, _ = io.Copy(out, in)
-		if w, ok := out.(interface{ CloseWrite() error }); ok {
-			_ = w.CloseWrite()
+		if w, ok := out.(interface{ CloseWrite() error }); !ok || w.CloseWrite() != nil {
+			_ = out.SetReadDeadline(time.Now().Add(time.Second)) // the answer may still be on its way
 		}
 	})
 	_, _ = io.Copy(in, out)
@@ -203,11 +264,18 @@ func waits(ctx context.Context, p *shell.Proc, c *gossh.Client) int {
 	return 130
 }
 
-func badForward(given []string) (string, bool) {
-	for _, s := range given {
-		if _, ok := parseForward(s); !ok {
-			return s, true
+// forwards are those that ssh was told to make, in the order of the kinds. bad is what it says of one that is none.
+func forwardsOf(o *opts) (l []forward, bad string) {
+	for _, k := range []struct {
+		option, what string
+	}{{"D", "dynamic"}, {"L", "local"}, {"R", "remote"}} {
+		for _, s := range o.all(k.option) {
+			f, ok := parseForward(k.option[0], s)
+			if !ok {
+				return nil, fmt.Sprintf("Bad %s forwarding specification '%s'", k.what, clip(s, 300))
+			}
+			l = append(l, f)
 		}
 	}
-	return "", false
+	return l, ""
 }
