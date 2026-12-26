@@ -161,13 +161,20 @@ func several(what string, items []string, add func(what, item string)) {
 	}
 }
 
+// overSSH is a command that is given to ssh in quotes. It is run on the other machine, or nowhere, and is recorded there.
+var overSSH = regexp.MustCompile(`(\bssh\s[^\n;|&'"]*\s)(?:'[^']*'|"(?:[^"\\]|\\.)*")`)
+
 // did calls add with everything that an event shows to have been done, and to what.
 func (r *reader) did(e *event.Event, own func(string) bool, add func(what, item string)) {
 	base := func(s string) string { return path.Base(strings.TrimSuffix(s, "/")) }
 	switch e.Kind {
 	case event.Command:
-		for _, f := range r.read(e.Command) {
-			if f.what == fetches && f.item != "" && own(strings.ToLower(f.item)) {
+		for _, f := range r.read(overSSH.ReplaceAllString(e.Command, "$1")) {
+			switch {
+			case f.what != fetches || f.item == "":
+			case unnamed(f.item): // the download has an event of its own, which knows from where
+				continue
+			case own(strings.ToLower(f.item)):
 				f.what = asks
 			}
 			add(f.what, f.item)
