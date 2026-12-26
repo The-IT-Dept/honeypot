@@ -763,10 +763,10 @@ func ethtool(_ context.Context, p *shell.Proc) int {
 			continue
 		}
 		if p.Args[0] == "-i" {
-			say(p, "driver: %s\nversion: %s\nfirmware-version: %s\nexpansion-rom-version: \nbus-info: 0000:%s\nsupports-statistics: yes\nsupports-test: yes\nsupports-eeprom-access: no\nsupports-register-dump: yes\nsupports-priv-flags: yes\n", n.Driver, p.Deps.Machine.Versions.Kernel, pick(n.Driver == "mlx5_core", world.FirmwareOf(p.Deps.Machine).DPU, "3.30, 0x8000079c"), n.PCI)
+			say(p, "driver: %s\nversion: %s\nfirmware-version: %s\nexpansion-rom-version: \nbus-info: 0000:%s\nsupports-statistics: yes\nsupports-test: yes\nsupports-eeprom-access: no\nsupports-register-dump: yes\nsupports-priv-flags: yes\n", n.Driver, p.Deps.Machine.Versions.Kernel, cmpOr(map[string]string{"mlx5_core": world.FirmwareOf(p.Deps.Machine).DPU, "tg3": "FFV22.71.3 bc 5720-v1.39", "bnxt_en": "229.2.52.0/pkg 22.92.06.10"}[n.Driver], "3.30, 0x8000079c"), n.PCI)
 			return 0
 		}
-		say(p, "Settings for %s:\n\tSupported ports: [ %s ]\n\tSpeed: %s\n\tDuplex: %s\n\tAuto-negotiation: on\n\tPort: %[2]s\n\tPHYAD: 0\n\tTransceiver: internal\n\tLink detected: %s\n", n.Name, pick(n.Driver == "igb" || n.Driver == "ixgbe", "TP", "FIBRE"), pick(n.Speed > 0, strconv.Itoa(n.Speed)+"Mb/s", "Unknown!"), pick(n.Speed > 0, "Full", "Unknown! (255)"), pick(n.Up, "yes", "no"))
+		say(p, "Settings for %s:\n\tSupported ports: [ %s ]\n\tSpeed: %s\n\tDuplex: %s\n\tAuto-negotiation: on\n\tPort: %[2]s\n\tPHYAD: 0\n\tTransceiver: internal\n\tLink detected: %[5]s\n", n.Name, pick(slices.Contains([]string{"igb", "ixgbe", "tg3"}, n.Driver), "TP", "FIBRE"), pick(n.Speed > 0, strconv.Itoa(n.Speed)+"Mb/s", "Unknown!"), pick(n.Speed > 0, "Full", "Unknown! (255)"), pick(n.Up, "yes", "no"))
 		return 0
 	}
 	warn(p, "netlink error: No such device")

@@ -453,7 +453,7 @@ func (s *apkState) query(p *shell.Proc, verb string, o *opts, names, repos []str
 			continue
 		}
 		_, in := have[n]
-		if !say(p, "%s-%s x86_64 {%[1]s} (MIT)%s\n", x.Name, x.Version, pick(in, " [installed]", "")) {
+		if !say(p, "%s-%s x86_64 {%[1]s} (MIT)%[3]s\n", x.Name, x.Version, pick(in, " [installed]", "")) {
 			break
 		}
 	}

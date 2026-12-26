@@ -367,7 +367,7 @@ func bridge(_ context.Context, p *shell.Proc) int {
 		for _, n := range world.NICs(p.Deps.Machine) {
 			switch {
 			case n.Master != "":
-				say(p, "%s dev %s master %s permanent\n%[1]s dev %s vlan 1 master %s permanent\n33:33:00:00:00:01 dev %[2]s self permanent\n01:00:5e:00:00:01 dev %[2]s self permanent\n", n.MAC, n.Name, n.Master, n.Name, n.Master)
+				say(p, "%s dev %s master %s permanent\n%[1]s dev %[2]s vlan 1 master %[3]s permanent\n33:33:00:00:00:01 dev %[2]s self permanent\n01:00:5e:00:00:01 dev %[2]s self permanent\n", n.MAC, n.Name, n.Master)
 			default:
 				say(p, "33:33:00:00:00:01 dev %s self permanent\n01:00:5e:00:00:01 dev %[1]s self permanent\n", n.Name)
 			}
