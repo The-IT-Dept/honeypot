@@ -81,7 +81,11 @@ func (v View) Describe(k Obj) string {
 		p.put(0, "Priority:\t%d\nService Account:\t%s\nNode:\t%s/%s\nStart Time:\t%s\n", num("spec", "priority"), str("spec", "serviceAccountName"), str("spec", "nodeName"), str("status", "hostIP"), stamp(str("status", "startTime")))
 		labels()
 		notes()
-		p.put(0, "Status:\t%s\nIP:\t%s\nIPs:\n", str("status", "phase"), str("status", "podIP"))
+		phase := str("status", "phase")
+		if at, err := time.Parse(time.RFC3339, str("metadata", "deletionTimestamp")); err == nil {
+			phase = "Terminating (lasts " + Age(max(0, v.Now.Sub(at))) + ")\nTermination Grace Period:\t30s"
+		}
+		p.put(0, "Status:\t%s\nIP:\t%s\nIPs:\n", phase, str("status", "podIP"))
 		p.put(1, "IP:\t%s\n", str("status", "podIP"))
 		if r := web.At(k.Obj, "metadata", "ownerReferences", "0"); r != nil {
 			p.put(0, "Controlled By:\t%s/%s\n", web.Str(r, "kind"), web.Str(r, "name"))
@@ -139,7 +143,11 @@ func (v View) Describe(k Obj) string {
 		}
 		p.each("Taints", taints)
 		p.put(0, "Unschedulable:\t%v\nLease:\n", web.Bool(k.Obj, "spec", "unschedulable"))
-		p.put(1, "HolderIdentity:\t%s\n  AcquireTime:\t<unset>\n  RenewTime:\t%s\n", k.Name, v.Now.Add(-4*time.Second).UTC().Format(time.RFC1123Z))
+		renewed := v.Now.Add(-4 * time.Second)
+		if o := v.outage(k.Name); v.Now.Before(o.up) {
+			renewed = o.down.Add(-3 * time.Second)
+		}
+		p.put(1, "HolderIdentity:\t%s\n  AcquireTime:\t<unset>\n  RenewTime:\t%s\n", k.Name, renewed.UTC().Format(time.RFC1123Z))
 		p.put(0, "Conditions:\n  Type\tStatus\tLastHeartbeatTime\tLastTransitionTime\tReason\tMessage\n  ----\t------\t-----------------\t------------------\t------\t-------\n")
 		for _, c := range web.List(k.Obj, "status", "conditions") {
 			p.put(1, "%s \t%s \t%s \t%s \t%s \t%s\n", web.Str(c, "type"), web.Str(c, "status"), stamp(web.Str(c, "lastHeartbeatTime")), stamp(web.Str(c, "lastTransitionTime")), web.Str(c, "reason"), web.Str(c, "message"))

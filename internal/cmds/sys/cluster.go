@@ -59,7 +59,7 @@ func home(p *shell.Proc) *vfs.Overlay {
 
 // view is the cluster as the source of the shell sees it.
 func view(p *shell.Proc) cluster.View {
-	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p)), Load: box.NodeLoad(p.Deps, sourceOf(p), p.Now())}
+	return cluster.Open(p.Deps, p.Sess, sourceOf(p), p.Now())
 }
 
 // yamlOf writes an object the way kubectl does: sorted keys, two spaces, and lists no deeper than their names.
@@ -162,6 +162,10 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 				warn(p, forbidden)
 				return 1
 			}
+			if why := controlAway(ctx, p); why != "" {
+				warn(p, "Unable to connect to the server: %s", why)
+				return 1
+			}
 			put(p, "Server Version: "+kubeVersion+"\n")
 		}
 		return 0
@@ -196,6 +200,10 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	}
 	if !known {
 		warn(p, forbidden)
+		return 1
+	}
+	if why := controlAway(ctx, p); why != "" {
+		warn(p, "Unable to connect to the server: %s", why)
 		return 1
 	}
 	if !pause(ctx, p, 120*time.Millisecond) {
@@ -804,6 +812,15 @@ func indented(v any) string {
 
 const maxLaid = 8 << 20
 
+// controlAway is why the API server cannot be reached while its machine is away, or "".
+func controlAway(ctx context.Context, p *shell.Proc) string {
+	head := world.Peers(box.Home(p.Deps).Machine)[world.Head]
+	if p.Sess == nil || box.NoRoute(p.Deps, sourceOf(p), head.Name) == "" || !p.Sleep(ctx, 3*time.Second) {
+		return ""
+	}
+	return "dial tcp " + head.IP.String() + ":6443: connect: no route to host"
+}
+
 func helm(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("n:,namespace A,all-namespaces a,all o:,output short kubeconfig: version: f:,values set: create-namespace install wait q h,help kube-context: repo:", p.Args)
 	if bad != "" {
@@ -811,6 +828,12 @@ func helm(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	verb := append(o.args, "", "")[0]
+	if slices.Contains([]string{"list", "ls", "status", "get", "history", "install", "upgrade", "uninstall", "delete", "rollback"}, verb) {
+		if why := controlAway(ctx, p); why != "" {
+			warn(p, "Error: Kubernetes cluster unreachable: Get \"https://%s:6443/version\": %s", world.Peers(box.Home(p.Deps).Machine)[world.Head].IP, why)
+			return 1
+		}
+	}
 	switch verb {
 	case "":
 		put(p, "The Kubernetes package manager\n\nCommon actions for Helm:\n\n- helm search:    search for charts\n- helm pull:      download a chart to your local directory to view\n- helm install:   upload the chart to Kubernetes\n- helm list:      list releases of charts\n\nUsage:\n  helm [command]\n\nUse \"helm [command] --help\" for more information about a command.\n")

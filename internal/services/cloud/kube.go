@@ -293,7 +293,7 @@ func noRoute(r *web.Req, x resource, ns, name, sub string) bool {
 
 // view is the cluster as the source of a request sees it.
 func view(r *web.Req) cluster.View {
-	return cluster.View{Machine: r.M.Front(), Now: r.Now, Did: box.OpenCluster(record(r)), Load: box.NodeLoad(r.Deps, r.Sess.Src.Addr(), r.Now)}
+	return cluster.Open(r.Deps, r.Sess, r.Sess.Src.Addr(), r.Now)
 }
 
 // record is where what a source did to the cluster is kept, whichever machine of it answers.

@@ -124,7 +124,7 @@ func TestRestartOfANode(t *testing.T) {
 	b.has("kubectl -n "+pod[0]+" exec "+pod[1]+" -- id 2>&1", "dial tcp "+h.IP.String()+":10250: connect: no route to host")
 	b.has("kubectl -n "+pod[0]+" logs "+pod[1]+" 2>&1", "dial tcp "+h.IP.String()+":10250: connect: no route to host")
 	b.has("kubectl get nodes | grep "+h.Name, " Ready ")
-	b.has("sinfo -N | grep "+h.Name, "down")
+	b.lacks("sinfo -N | grep "+h.Name, "down") // nor does Slurm yet
 }
 
 // The cluster tells of the restart of a node as the node itself does.

@@ -27,7 +27,11 @@ func Restart(d svc.Deps, src netip.Addr, now, boot time.Time, lost ...string) {
 			if c.Boots == nil {
 				c.Boots = map[string][2]int64{}
 			}
-			c.Boots[m.Hostname] = [2]int64{now.Unix(), boot.Unix()}
+			down := now.Unix()
+			if was := c.Boots[m.Hostname]; now.Unix() > was[0] && now.Before(time.Unix(was[1], 0).Add(ServesAfter)) { // it is turned on again
+				down = was[0]
+			}
+			c.Boots[m.Hostname] = [2]int64{down, boot.Unix()}
 		})
 	}
 	for _, c := range OpenDocker(files).Containers(m) {

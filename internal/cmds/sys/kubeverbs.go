@@ -434,7 +434,7 @@ func kubeTop(p *shell.Proc, o *opts, u cluster.User, args []string, ns string) i
 		n, _ := strconv.Atoi(strings.TrimSuffix(api.Str(v), unit))
 		return n
 	}
-	v := view(p)
+	v, had := view(p), map[string]bool{}
 	for _, k := range v.All(x, pick(all || nodes, "", ns)) {
 		if len(args) > 1 && k.Name != args[1] {
 			continue
@@ -452,7 +452,14 @@ func kubeTop(p *shell.Proc, o *opts, u cluster.User, args []string, ns string) i
 		} else if all {
 			row = append([]string{k.NS}, row...)
 		}
-		rows = append(rows, row)
+		rows, had[k.Name] = append(rows, row), true
+	}
+	if nodes {
+		for _, k := range v.All(kind, "") {
+			if !had[k.Name] && (len(args) < 2 || k.Name == args[1]) { // it does not answer
+				rows = append(rows, []string{k.Name, "<unknown>", "<unknown>", "<unknown>", "<unknown>"})
+			}
+		}
 	}
 	put(p, table(rows, "lllll", "   "))
 	return 0
