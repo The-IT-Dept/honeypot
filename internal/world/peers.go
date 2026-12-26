@@ -339,7 +339,7 @@ func serverMounts(m *identity.Machine, l []Mount) []Mount {
 	for i := range l {
 		if x := &l[i]; x.Target == "/raid" {
 			x.Target, x.FS, x.Opts, x.Size, x.Used, x.Avail = "/export", "xfs", "rw,noatime,attr2,inode64,logbufs=8,logbsize=32k,noquota", size, held, size-held
-			x.Inodes, x.IUsed = size/32, 900_000+int64(m.Seed.Int("df/nfs/files", 4_000_000))
+			x.Inodes, x.IUsed = size/32, 2_900+int64(m.Seed.Int("df/nfs/files", 900)) // about what there is
 		}
 	}
 	return slices.DeleteFunc(l, func(x Mount) bool { return x.FS == "nfs4" || x.Target == "/export" && m.Role != "storage" })
@@ -484,6 +484,7 @@ func proxied(m *identity.Machine, from, to time.Time) []byte {
 // omnibus is what GitLab's package has besides what the table of daemons does: the secrets that it made for itself, the
 // certificate of its nginx and the programs that people call.
 func (b *builder) omnibus() {
+	b.repositories()
 	t, m, at := b.t, b.m, b.m.Installed.Add(30*time.Minute)
 	key := func(what string, n int) string { return Token(m.Seed, "gitlab/"+what, "0123456789abcdef", n) }
 	t.File("/etc/gitlab/gitlab-secrets.json", 0o600, at, fmt.Sprintf(`{
@@ -537,6 +538,7 @@ func (b *builder) exports(now time.Time) {
 	for i, u := range Staff(m) {
 		t.Add("/export/home/"+u, &vfs.Node{Mode: fs.ModeDir | 0o750, UID: 1000 + i, GID: 1000 + i, MTime: m.Installed})
 	}
+	b.store(now)
 	projects := Projects(f, nil)
 	for d := range 7 { // the last of them was last night's
 		at := midnight(now.Add(-4*time.Hour).AddDate(0, 0, -d)).Add(3*time.Hour + time.Duration(m.Own().Int(fmt.Sprint("backup/", d), 900))*time.Second)
@@ -556,6 +558,7 @@ func (b *builder) exports(now time.Time) {
 			t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: x.Size(), Body: vfs.NewBody("/export/backup/"+name, x, x.Size())})
 		}
 	}
+	b.archive(now)
 }
 
 // gitlabBackup is what gitlab-backup leaves: an archive of archives, about as big as size, and what they are of.

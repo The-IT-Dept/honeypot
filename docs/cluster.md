@@ -263,7 +263,7 @@ Nothing in the configuration turns the cluster on or off, and none of it needs a
 - `ssh -D` and `-R` between the pretend machines are accepted and do nothing. `curl` goes straight to its target whatever SOCKS proxy it is told to use, so `-D` can look as if it worked.
 - A server that is off is `down*` for Slurm, but `kubectl get nodes` still says `Ready`, `kubectl top` still measures it, and its running jobs stay in `squeue`.
 - Prometheus and Grafana on the monitor know only the first machine.
-- On the file server the directory behind MinIO is empty, and so is the one of GitLab's repositories on the git server: both services have their content, their disks do not. `/export/home` has the names of the users and nothing in them. `gitlab-ctl` reports, and stops nothing.
+- On the git server `/var/opt/gitlab/git-data` has the repositories as they came, and not what a visitor pushed. `gitlab-ctl` reports, and stops nothing.
 - What is written into the mounted models on a GPU node stays on that node: neither the file server nor the others see it.
 - A mount over NFS shows at most 2000 files, and a push may have 8 MB.
 - `ibstat` shows InfiniBand cards, but no network interface belongs to them.

@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -177,6 +178,9 @@ func df(_ context.Context, p *shell.Proc) int {
 			}
 		}
 	}
+	if columns, ok := dfColumns(p.Args); ok {
+		return dfOutput(p, columns, list, pick(hum, "Size", head), show, status)
+	}
 	rows := [][]string{{"Filesystem"}}
 	align := "l"
 	if o.has("T") {
@@ -229,6 +233,52 @@ func df(_ context.Context, p *shell.Proc) int {
 		c := rows[0][i]
 		pad := strings.Repeat(" ", max(0, n-len(c)))
 		rows[0][i] = pick(align[i] == 'r', pad+c, c+pad)
+	}
+	put(p, table(rows, align, " "))
+	return status
+}
+
+type dfField struct {
+	name, head string
+	least      int
+}
+
+// dfFields are what df --output can print, with their heads and least widths.
+var dfFields = []dfField{{"source", "Filesystem", 14}, {"fstype", "Type", 4}, {"itotal", "Inodes", 5}, {"iused", "IUsed", 5}, {"iavail", "IFree", 5}, {"ipcent", "IUse%", 5}, {"size", "", 5}, {"used", "Used", 5}, {"avail", "Avail", 5}, {"pcent", "Use%", 4}, {"file", "File", 0}, {"target", "Mounted on", 0}}
+
+// dfColumns are the fields that --output asks for: all, if it names none.
+func dfColumns(args []string) (l []string, ok bool) {
+	for _, a := range args {
+		if a == "--output" {
+			for _, f := range dfFields {
+				l = append(l, f.name)
+			}
+			return l, true
+		}
+		if v, is := strings.CutPrefix(a, "--output="); is {
+			l, ok = append(l, strings.Split(v, ",")...), true
+		}
+	}
+	return l, ok
+}
+
+func dfOutput(p *shell.Proc, columns []string, list []world.Mount, size string, show func(int64) string, status int) int {
+	rows, align := make([][]string, len(list)+1), ""
+	for _, c := range columns {
+		i := slices.IndexFunc(dfFields, func(f dfField) bool { return f.name == c })
+		if i < 0 {
+			return fail(p, 1, "option --output: field '%s' unknown\nTry 'df --help' for more information.", clip(c, 200))
+		}
+		f := dfFields[i]
+		left := slices.Contains([]string{"source", "fstype", "file", "target"}, c)
+		align += pick(left, "l", "r")
+		head := cmp.Or(f.head, size)
+		pad := strings.Repeat(" ", max(0, f.least-len(head)))
+		rows[0] = append(rows[0], pick(left, head+pad, pad+head))
+		for k, m := range list {
+			rows[k+1] = append(rows[k+1], map[string]string{"source": m.Source, "fstype": m.FS, "itotal": strconv.FormatInt(m.Inodes, 10), "iused": strconv.FormatInt(m.IUsed, 10), "iavail": strconv.FormatInt(m.Inodes-m.IUsed, 10), "ipcent": percent(m.IUsed, m.Inodes-m.IUsed),
+				"size": show(m.Size), "used": show(m.Used), "avail": show(m.Avail), "pcent": percent(m.Used, m.Avail), "file": "-", "target": m.Target}[c])
+		}
 	}
 	put(p, table(rows, align, " "))
 	return status

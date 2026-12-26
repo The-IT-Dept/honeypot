@@ -65,6 +65,24 @@ type own struct {
 // maxOwn is how many bytes a source may add. What comes after that is answered, but not kept.
 const maxOwn = 256 << 10
 
+func init() { world.Pushed = projects } // so that they are on the disk too
+
+// projects are all repositories: those of the world, and the web site's.
+func projects(m *identity.Machine, first *vfs.Tree) []*world.Project {
+	l := world.Projects(m, first)
+	name, files := site.SourceOf(m.Front())
+	if !slices.ContainsFunc(l, func(p *world.Project) bool { return p.Path == name }) {
+		b := world.Bait(m)
+		ci, _ := world.SSHKey(m, "user/"+world.Staff(m)[2], "ci@git")
+		r := git.Repo{Disk: files}
+		_, id := r.Head()
+		c, _ := r.Commit(id)
+		l = append(l, &world.Project{ID: l[len(l)-1].ID + 2, Path: name, About: "The page in front of the API", Repo: r, Created: m.Installed.Add(20 * time.Hour), Active: c.Committer.At,
+			Variables: []world.Variable{{Key: "REGISTRY_PASSWORD", Value: b.Registry, Masked: true}, {Key: "DB_PASSWORD", Value: b.DBPassword, Masked: true}, {Key: "SSH_PRIVATE_KEY", Value: ci, File: true}}})
+	}
+	return l
+}
+
 // New is the factory.
 func New(d svc.Deps) (any, error) {
 	s := &server{d: d}
@@ -74,18 +92,7 @@ func New(d svc.Deps) (any, error) {
 		if main.Homes != nil {
 			first = main.Homes.Base()
 		}
-		l := world.Projects(d.Machine, first)
-		name, files := site.SourceOf(d.Machine.Front())
-		if !slices.ContainsFunc(l, func(p *world.Project) bool { return p.Path == name }) {
-			b := world.Bait(d.Machine)
-			ci, _ := world.SSHKey(d.Machine, "user/"+world.Staff(d.Machine)[2], "ci@git")
-			r := git.Repo{Disk: files}
-			_, id := r.Head()
-			c, _ := r.Commit(id)
-			l = append(l, &world.Project{ID: l[len(l)-1].ID + 2, Path: name, About: "The page in front of the API", Repo: r, Created: d.Machine.Installed.Add(20 * time.Hour), Active: c.Committer.At,
-				Variables: []world.Variable{{Key: "REGISTRY_PASSWORD", Value: b.Registry, Masked: true}, {Key: "DB_PASSWORD", Value: b.DBPassword, Masked: true}, {Key: "SSH_PRIVATE_KEY", Value: ci, File: true}}})
-		}
-		return l
+		return projects(d.Machine, first)
 	})
 	style := web.Style{Order: []string{"Server", "Date", "Content-Type", "Content-Length", "Transfer-Encoding", "Connection", "*"}, Fixed: map[string]string{"Server": "nginx"}, Keep: [][2]string{{"Connection", "keep-alive"}},
 		JSON: web.Compact, Bad: "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: 150\r\nConnection: close\r\n\r\n" + httpx.NginxPage("nginx", 400)}
