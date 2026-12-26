@@ -35,10 +35,7 @@ var shareLock sync.Mutex
 
 // links are those of a machine, with what the source has mounted and unmounted.
 func links(d svc.Deps, o *vfs.Overlay) (l []link) {
-	var st struct { // as the mount command keeps it
-		Added []world.Mount
-		Gone  []string
-	}
+	var st MountState
 	Load(o, "mounts", &st)
 	for _, x := range append(world.Mounts(d.Machine), st.Added...) {
 		_, dir, ok := strings.Cut(x.Source, ":")

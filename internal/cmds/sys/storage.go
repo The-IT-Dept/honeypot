@@ -34,15 +34,9 @@ func init() {
 	sbin(smartctl, "smartctl")
 }
 
-// mountState is what the attacker changed: kept between commands.
-type mountState struct {
-	Added []world.Mount
-	Gone  []string
-}
-
 // mounts is the mount table with the attacker's changes.
 func mounts(p *shell.Proc) []world.Mount {
-	var st mountState
+	var st box.MountState
 	load(p, "mounts", &st)
 	all := world.Mounts(p.Deps.Machine)
 	if b := box.Of(p.Deps); b != nil {
@@ -721,7 +715,7 @@ func fdiskOf(m *identity.Machine, b *block) string {
 
 func mount(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
-	var st mountState
+	var st box.MountState
 	load(p, "mounts", &st)
 	if name == "umount" {
 		o, ok := parse(p, "a,all f,force l,lazy n r R,recursive t: v q d")
@@ -758,7 +752,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 			} else {
 				st.Gone = append(st.Gone, m.Target)
 			}
-			store(p, "mounts", st)
+			box.SetMounts(p.FS.Overlay(), st)
 		}
 		return status
 	}
@@ -797,7 +791,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 		for _, m := range world.Mounts(p.Deps.Machine) { // those of /etc/fstab that are not there now
 			if (o.has("a") || p.Path(o.args[0]) == m.Target) && strings.HasPrefix(m.FS, "nfs") && slices.Contains(st.Gone, m.Target) {
 				st.Gone = slices.DeleteFunc(st.Gone, func(s string) bool { return s == m.Target })
-				store(p, "mounts", st)
+				box.SetMounts(p.FS.Overlay(), st)
 				box.Remounted(p.Deps, sourceOf(p), m.Target)
 				box.Shared(p.Deps, sourceOf(p), false)
 			}
@@ -871,7 +865,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 	}
 	if len(st.Added) < 64 {
 		st.Added = append(st.Added, n)
-		store(p, "mounts", st)
+		box.SetMounts(p.FS.Overlay(), st)
 	}
 	return 0
 }

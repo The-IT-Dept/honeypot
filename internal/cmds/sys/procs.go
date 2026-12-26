@@ -633,6 +633,15 @@ func pstree(_ context.Context, p *shell.Proc) int {
 		}
 		return true
 	}
+	if o.has("s") && user == "" { // above it only those that it comes from
+		for n := 0; top != 1 && n < 32; n++ {
+			i := slices.IndexFunc(list, func(x shell.Process) bool { return x.PID == top })
+			if i < 0 || list[i].PPID == 0 {
+				break
+			}
+			top, kids[list[i].PPID] = list[i].PPID, []shell.Process{list[i]}
+		}
+	}
 	status, owner := 1, map[int]string{}
 	for _, x := range list {
 		owner[x.PID] = x.User

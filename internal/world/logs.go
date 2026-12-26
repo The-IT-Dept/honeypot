@@ -150,7 +150,7 @@ func SessionAt(m *identity.Machine, t time.Time) int {
 
 // Auth reports whether rsyslog keeps the line in auth.log rather than in syslog.
 func Auth(l LogLine) bool {
-	return l.Unit == "ssh" || l.Unit == "systemd-logind" || l.Prog == "login" || strings.HasPrefix(l.Text, "pam_unix")
+	return l.Unit == "ssh" || l.Unit == "systemd-logind" || l.Prog == "login" || l.Prog == "sudo" || l.Prog == "su" || strings.HasPrefix(l.Text, "pam_unix")
 }
 
 // routines are what routine has made of the last hours that were asked for: every login reads the journal of its day.

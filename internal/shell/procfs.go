@@ -211,12 +211,17 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	if x.Exe != "" {
 		a.exe = x.Exe
 	}
+	if strings.HasPrefix(x.Args, "sshd: ") { // it writes over its own arguments
+		a.exe, a.args, a.umask = "/usr/sbin/sshd", []string{x.Args}, 0o022
+	}
 	if live == nil && was != nil {
 		uid = was.UID
 	}
 	if live != nil {
 		live.mu.Lock()
-		a = live.about
+		if live.about.exe != "" || live.about.name != "" { // an sshd has only what the listing says
+			a = live.about
+		}
 		uid = live.uid
 		live.mu.Unlock()
 	}
@@ -240,6 +245,11 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 		n := l.files.Original("/proc/self/" + rest)
 		if rest == "net/tcp" || rest == "net/tcp6" {
 			n = l.sockets(n, rest == "net/tcp6")
+		}
+		if first == "mounts" || first == "mountinfo" { // with what the visitor has mounted
+			c, o := *n, l.files
+			c.Gen = func(time.Time) []byte { b, _ := o.As(0, 0).ReadFile("/proc/self/" + first); return b }
+			n = &c
 		}
 		return n, true
 	}
@@ -375,7 +385,7 @@ func (l procFS) List(dir string, names []string) []string {
 func comm(a about) string {
 	s := path.Base(a.exe)
 	if a.exe == "" { // what the listing knows by its command line alone
-		s = strings.Trim(path.Base(strings.Join(a.args[:min(len(a.args), 1)], "")), "./")
+		s = strings.Trim(path.Base(strings.Join(a.args[:min(len(a.args), 1)], "")), "./:")
 	}
 	if a.name != "" {
 		s = a.name

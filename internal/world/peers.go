@@ -408,7 +408,7 @@ func (b *builder) server() {
 	script, env := NotifyFiles(m)
 	gone = append(gone, script, env, "/home/"+s[2]+"/"+billing(m))
 	if m.Role != "head" {
-		gone = append(gone, "/opt/cni", "/opt/containerd", "/etc/slurm", "/etc/munge", "/run/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
+		gone = append(gone, "/opt/cni", "/opt/containerd", "/etc/slurm", "/etc/munge", "/run/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/var/lib/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
 			"/usr/bin/squeue", "/usr/bin/sinfo", "/usr/bin/scontrol", "/usr/bin/sacct", "/usr/bin/scancel", "/usr/bin/salloc", "/run/containerd")
 		if m.Role != "bastion" {
 			gone = append(gone, "/home/"+s[0]+"/.kube", "/usr/bin/kubectl", "/usr/bin/helm")

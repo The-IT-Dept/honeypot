@@ -114,6 +114,9 @@ func Arrive(m *identity.Machine, o *vfs.Overlay, v Visit) Visit {
 		v.PID = telemetry.PIDAt(m, v.In)
 	}
 	defer func() { authlog(m, o, v.In, false) }()
+	if !v.Failed && v.UID > 0 {
+		runtimeDir(o, v.UID, world.Mounts(m))
+	}
 	changeVisits(o, func(l []Visit) []Visit {
 		if fresh {
 			for _, x := range l { // each connection has a process of its own, however fast they come
@@ -231,7 +234,7 @@ func Settle(o *vfs.Overlay, procs *shell.Procs) {
 			if all == nil {
 				all = procs.List()
 			}
-			sshd := "sshd: " + v.User + "@" + pick(v.TTY == "", "notty", v.TTY)
+			sshd := "sshd: " + v.User + pick(v.UID == 0, "@"+pick(v.TTY == "", "notty", v.TTY), " [priv]")
 			for _, x := range all {
 				if x.Args == sshd && !taken[x.PID] && !x.Start.Before(v.In.Add(-time.Second)) {
 					l[i].PID, l[i].Seen, taken[x.PID] = x.PID, true, true

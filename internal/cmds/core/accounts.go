@@ -15,6 +15,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
+	container "github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -1249,7 +1251,13 @@ func su(ctx context.Context, p *shell.Proc) int {
 	if n := path.Base(sh); !login && real(p, p.Find(n)) == real(p, sh) { // the shell's own name is the last part only
 		run = n
 	}
+	by := "su"
+	if login {
+		by = "su-l"
+	}
+	over := elevated(p, u, by, "")
 	st := q.Exec(ctx, run, append(args, rest...)...)
+	over()
 	if st == 127 && !p.Has(sh) {
 		return errf(p, "failed to execute %s: No such file or directory", sh)
 	}
@@ -1414,6 +1422,7 @@ loop:
 			}
 			a = append(a, "-c", b.String())
 		}
+		defer elevated(p, u, "sudo", u.Shell+strings.TrimPrefix(" "+strings.Join(a, " "), " -l"))()
 		return q.With("SUDO_COMMAND="+u.Shell).Exec(ctx, u.Shell, a...)
 	case len(args) == 0:
 		if quick {
@@ -1435,7 +1444,32 @@ loop:
 		}
 		return errf(p, "%s: command not found", args[0])
 	}
-	return q.With("SUDO_COMMAND="+strings.TrimSpace(full+strings.TrimPrefix(line, args[0]))).Exec(ctx, args[0], args[1:]...)
+	whole := strings.TrimSpace(full + strings.TrimPrefix(line, args[0]))
+	defer elevated(p, u, "sudo", whole)()
+	return q.With("SUDO_COMMAND="+whole).Exec(ctx, args[0], args[1:]...)
+}
+
+// elevated has the logs tell that somebody goes on as u by sudo or su, and what it returns that this is over.
+func elevated(p *shell.Proc, u shell.User, by, cmd string) (over func()) {
+	if container.Of(p.Deps) != nil {
+		return func() {} // nothing logs in there
+	}
+	line := func(prog, f string, a ...any) world.LogLine {
+		return world.LogLine{At: p.Now(), Unit: "session", Prog: prog, PID: p.PID, Text: fmt.Sprintf(f, a...), Mute: prog == "sudo"}
+	}
+	first := line("su", "(to %s) %s on %s", u.Name, p.User.Name, or(p.TTY, "none"))
+	if by == "sudo" {
+		tty := ""
+		if p.TTY != "" && p.TTY != "?" {
+			tty = "TTY=" + p.TTY + " ; "
+		}
+		first = line("sudo", "%8s : %sPWD=%s ; USER=%s ; COMMAND=%s", p.User.Name, tty, p.Dir, u.Name, cmd)
+	}
+	prog := strings.TrimSuffix(by, "-l")
+	container.Note(p.Deps, p.FS.Overlay(), first, line(prog, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=%d)", by, u.Name, u.UID, p.User.Name, p.User.UID))
+	return func() {
+		container.Note(p.Deps, p.FS.Overlay(), line(prog, "pam_unix(%s:session): session closed for user %s", by, u.Name))
+	}
 }
 
 // member lists a user's groups, the primary one first and the rest in the order of /etc/group.

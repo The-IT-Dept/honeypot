@@ -171,6 +171,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 			first := x
 			first.User, first.Stat, first.VSZ, first.RSS, first.Args = "root", "Ss", 14964, 10240, "sshd: "+u+" [priv]"
 			above, over = ps.live(life, s.sys, first, r.b, nil, nil)
+			above.uid = 0
 			of, x.PID, x.PPID = above.ctx, 0, above.pid
 		}
 		daemon, hang = ps.live(of, s.sys, x, r.b, nil, nil)

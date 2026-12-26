@@ -23,8 +23,9 @@ func (b *builder) layout() {
 	for _, d := range []string{"/bin.usr-is-merged", "/lib.usr-is-merged", "/sbin.usr-is-merged", "/media", "/mnt", "/srv", pl.Share, "/opt", "/snap/bin", "/usr/games", "/usr/include", "/usr/src", "/usr/share/man", "/usr/local/games", "/usr/local/lib", "/usr/local/src",
 		"/var/backups", "/var/cache/apt/archives", "/var/lib/docker/containers", "/var/lib/docker/overlay2", "/var/lib/docker/volumes", "/var/lib/containerd", "/var/lib/kubelet/pods", "/var/spool/slurm", "/var/spool/cron", "/var/opt", "/var/www/html", "/run/systemd/system", "/run/sshd", "/run/user/0", "/run/nvidia-fabricmanager", "/vllm-workspace",
 		"/boot/efi/EFI/ubuntu", "/boot/grub", "/usr/lib/python3/dist-packages", "/etc/cron.hourly", "/etc/cron.weekly", "/etc/systemd/network", "/etc/ssl/private", "/usr/local/cuda-13.0/bin"} {
-		t.Dir(d, 0o755, at)
+		t.Dir(d, pick[fs.FileMode](d == "/run/user/0", 0o700, 0o755), pick(strings.HasPrefix(d, "/run/"), b.m.Boot, at))
 	}
+	t.Dir("/run/user", 0o755, b.m.Boot)
 	overlays(t, b.m)
 	t.Dir("/lost+found", 0o700, at)
 	t.Dir("/root", 0o700, at)

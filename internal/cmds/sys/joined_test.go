@@ -78,6 +78,22 @@ func TestEachCardHasItsDriver(t *testing.T) {
 	}
 }
 
+// Somebody who is not root has two processes of sshd, of which the logs name root's; what he does by sudo is in the log of
+// that machine; and he has the directory that logind makes, which is mounted.
+func TestALoginOnAnotherMachine(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	on := "ssh -q -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + world.Peers(m)[world.Bastion].Name + " '"
+	s := strings.Split(b.run(on+`U=$(ps -o ppid= -p $PPID | tr -d " "); echo $U; ps -o user= -o args= -p $U; ps -o user= -o args= -p $PPID; ps -o args= -p $(ps -o ppid= -p $U); sudo grep -o "sshd.[0-9]*.: Accepted publickey for `+who+` from `+m.PrivateIP.String()+`" /var/log/auth.log'`), "\n")
+	if len(s) < 5 || s[1] != "root     sshd: "+who+" [priv]" && s[1] != "root sshd: "+who+" [priv]" || !strings.HasSuffix(s[2], "sshd: "+who+"@notty") || !strings.Contains(s[3], "[listener]") || !strings.HasPrefix(s[4], "sshd["+s[0]+"]: Accepted") {
+		t.Errorf("%q", s)
+	}
+	b.has(on+"sudo -u root id; sudo cat /var/log/auth.log' | grep sudo:", who+" : PWD=/home/"+who+" ; USER=root ; COMMAND=/usr/bin/id\n", "session opened for user root(uid=0) by "+who+"(uid=1000)", "session closed for user root")
+	b.has(on+"grep -c $XDG_RUNTIME_DIR /proc/mounts /proc/self/mountinfo; mount | grep -c $XDG_RUNTIME_DIR; stat -c \"%a %u\" $XDG_RUNTIME_DIR'", "mounts:1\n", "mountinfo:1\n", "\n1\n700 1000\n")
+	// As for what somebody mounts himself.
+	b.has("mkdir -p '/tmp/a b' && mount -t tmpfs none '/tmp/a b' && tail -n 1 /proc/mounts && tail -n 1 /proc/1/mounts && umount '/tmp/a b' && grep -c 'a.040b' /proc/mounts", "none /tmp/a\\040b tmpfs rw,relatime 0 0\nnone /tmp/a\\040b tmpfs rw,relatime 0 0\n0\n")
+}
+
 // What one of the servers without GPUs says of its hardware is the same wherever it says it, and that of a Dell.
 func TestAServerIsOneDell(t *testing.T) {
 	b := newSeat(t)
