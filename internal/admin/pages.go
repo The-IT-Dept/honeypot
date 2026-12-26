@@ -63,7 +63,7 @@ func parsePages() map[string]*template.Template {
 				return e.Path
 			case event.Download:
 				return e.URL
-			case event.LootSent:
+			case event.LootSent, event.CheckIn:
 				if s, _ := e.Data["place"].(string); s != "" {
 					return s
 				}

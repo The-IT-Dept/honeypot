@@ -39,12 +39,15 @@ func joinFar(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Co
 	if p.Sess == nil || !names.Reaches(p.Deps, a, port) {
 		return nil, timedOut
 	}
-	c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), "outside", &site{p: p, at: a, port: port})
+	c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), "outside", &site{p: p, at: a, port: port, asked: ctx.Value(clientKey{}) != nil})
 	if err != nil {
 		return nil, timedOut
 	}
 	return c, fine
 }
+
+// clientKey is in the context of a client that has asked for what it wants, and recorded it, before it connects.
+type clientKey struct{}
 
 // site is a server in the outside world: a well-known one, or one that the honeypot has fetched from.
 type site struct {
@@ -53,6 +56,7 @@ type site struct {
 	port int
 	name string // that TLS asked for
 
+	asked bool  // by a client that came for it before: see clientKey
 	whole int64 // how long what is sent is, where the client did not send all of it
 }
 
@@ -213,9 +217,10 @@ func (s *site) answer(ctx context.Context, q *http.Request) page {
 	host, secure := s.host(q.Host), s.port == 443
 	date := "Date: " + s.p.Now().UTC().Format(http.TimeFormat)
 	if names.Site(host) == "" {
-		if s.p.Deps.Fetch != nil {
+		if s.p.Deps.Fetch != nil && s.asked && (q.Method == http.MethodGet || q.Method == http.MethodHead) {
 			u := url.URL{Scheme: pick(secure || s.name != "", "https", "http"), Host: q.Host, Path: q.URL.Path, RawQuery: q.URL.RawQuery}
-			if a, _, _ := fromOutside(ctx, s.p, http.MethodGet, &u); a.code != 0 {
+			if _, fetch := bound(s.p, q.Method, &u, q.Header, nil); !fetch {
+			} else if a, _, _ := fromOutside(ctx, s.p, http.MethodGet, &u); a.code != 0 {
 				return page{status: fmt.Sprintf("%d %s", a.code, http.StatusText(a.code)), head: []string{date, "Content-Type: " + cmpOr(a.ctype, "application/octet-stream")}, body: string(a.body)}
 			}
 		}

@@ -303,10 +303,16 @@ func runs(b []byte) (l [][]byte) {
 // ledgers are what finds the bait of each machine that this process plays, of which there are a few.
 var ledgers struct {
 	sync.Mutex
-	by map[string]*bait.Ledger
+	by map[string]*book
 }
 
-func ledger(m *identity.Machine) *bait.Ledger {
+// book is what is ours of one machine.
+type book struct {
+	*bait.Ledger
+	about *about
+}
+
+func ledger(m *identity.Machine) *book {
 	ledgers.Lock()
 	defer ledgers.Unlock()
 	k := string(m.Seed)
@@ -314,9 +320,9 @@ func ledger(m *identity.Machine) *bait.Ledger {
 		return l
 	}
 	if ledgers.by == nil || len(ledgers.by) >= 16 {
-		ledgers.by = map[string]*bait.Ledger{}
+		ledgers.by = map[string]*book{}
 	}
-	l := bait.New(bait.Of(m))
+	l := &book{bait.New(bait.Of(m)), aboutOf(m)}
 	ledgers.by[k] = l
 	return l
 }

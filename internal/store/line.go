@@ -122,6 +122,13 @@ func Line(e event.Event) string {
 		if t := str("text"); t != "" {
 			s += "  " + t
 		}
+	case event.CheckIn:
+		if s = str("place"); s == "" {
+			s = e.Host
+		}
+		if t := str("text"); t != "" {
+			s += "  " + t
+		}
 	case event.RansomNote:
 		s = "in " + str("where") + ": " + str("text")
 	case event.Theft:

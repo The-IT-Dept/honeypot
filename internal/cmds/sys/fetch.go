@@ -112,6 +112,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		a, e = ask(ctx, p, c, r.here())
 		return a, e, 0
 	}
+	ctx = context.WithValue(ctx, clientKey{}, true)
 	outcome, sum, size := "answered here", "", int64(0)
 	defer func() {
 		if r.again && a.code == 0 { // the first try is in the log
@@ -162,6 +163,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	if !ok && r.via == nil { // the proxy looks for the others
 		outcome = "no such name"
+		if !r.again {
+			unnamed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()))
+		}
 		d := patience(p, r.host, r.connect)
 		pause(ctx, p, d)
 		return a, noName, d

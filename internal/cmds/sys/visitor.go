@@ -62,7 +62,7 @@ func init() {
 		}
 		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside && names.Reaches(p.Deps, at, port) {
 			pause(ctx, p, wayTo(p, at, u))
-			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }}
+			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port, asked: true}).talk(ctx, c) }}
 		}
 		r, own := firstLook(p, method, u, head.Get("User-Agent"))
 		switch {
@@ -81,7 +81,7 @@ func init() {
 					return a
 				}
 				a.At, a.Outcome = at, "answered here"
-				a.Serve = func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }
+				a.Serve = func(c net.Conn) { (&site{p: p, at: at, port: port, asked: true}).talk(ctx, c) }
 				return a
 			}
 			r = handed(p, self(p), method, u, head, body, int64(len(body)), true, r)
