@@ -207,6 +207,12 @@ func TestDoorsAreFewAndSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.run("127.0.0.1", "cd /srv; nohup python3 -m http.server # >/dev/null 2>&1 &")
+	for end := time.Now().Add(raced.Limit(2 * time.Second)); time.Now().Before(end); time.Sleep(20 * time.Millisecond) { // it is still starting
+		if c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(n.port))); err == nil {
+			_ = c.Close()
+			break
+		}
+	}
 	c := dial(t, at)
 	_, _ = io.WriteString(c, "GET /model.pt HTTP/1.0\r\n\r\n")
 	_ = c.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))

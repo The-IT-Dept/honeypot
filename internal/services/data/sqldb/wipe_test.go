@@ -12,7 +12,7 @@ import (
 // What whoever holds a server for ransom does to it, and what a real one answered. Lines are run one after the other.
 func TestWipe(t *testing.T) {
 	s, _ := open(t, MySQL)
-	s.Deps.Machine.Boot = time.Now() // so that the application has written nothing
+	s.Deps.Machine.Boot = time.Now().Add(time.Hour) // so that the application writes nothing, however long this takes
 	for _, c := range [][2]string{
 		{"reset master", ""},
 		{"show master status", "binlog.000001|157|||"},
