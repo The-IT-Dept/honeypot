@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/ecdsa"
@@ -808,5 +809,13 @@ func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops in
 		"%{speed_download}": strconv.Itoa(int(float64(n) / max(took.Seconds(), 0.0003))), "%{speed_upload}": "0", "%{num_redirects}": strconv.Itoa(hops), "%{num_connects}": "1", "%{http_version}": pick(a.code == 0, "0", pick(a.h2, "2", "1.1")), "%{redirect_url}": to, "%{ssl_verify_result}": "0",
 		"%{remote_ip}": ip, "%{remote_port}": port, "%{local_ip}": pick(a.at.IsLoopback(), ip, pick(ip == "", "", p.Deps.Machine.PrivateIP.String())), "%{method}": r.method, "%{scheme}": strings.ToLower(scheme), "%{size_header}": strconv.Itoa(len(a.head(p, false))), "%{size_request}": strconv.Itoa(len(strings.Join(r.lines, "\r\n")) + 40), "%{size_upload}": strconv.Itoa(r.length())}
 	f = clip(f, 4096)
-	put(p, writeVar.ReplaceAllStringFunc(f, func(v string) string { return m[v] })) // all at once, or many of them mix their lines
+	w, at := bufio.NewWriterSize(p.Stdout, 4096), 0 // a line goes at once, or those of many at work together would mix
+	for _, x := range writeVar.FindAllStringIndex(f, -1) {
+		if _, err := w.WriteString(f[at:x[0]] + m[f[x[0]:x[1]]]); err != nil {
+			return
+		}
+		at = x[1]
+	}
+	_, _ = w.WriteString(f[at:])
+	_ = w.Flush()
 }
