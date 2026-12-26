@@ -430,17 +430,14 @@ func webhookSite(v *Visit, r *req) (Answer, bool) {
 	}
 	d := drop{service: "webhook.site", place: "webhook.site " + id, to: "webhook " + id, how: r.Method}
 	r.brought(&d)
-	if d.text = cmpOr(d.text, strings.Trim(uuids.ReplaceAllString(strings.TrimPrefix(r.URL.Path, "/"), ""), "/")); d.text == "" && len(d.files) == 0 {
-		d.outcome = "it was looked at"
-	}
-	v.sent(r.host, r.address(), d)
+	d.text = cmpOr(d.text, strings.Trim(uuids.ReplaceAllString(strings.TrimPrefix(r.URL.Path, "/"), ""), "/"))
+	v.either(r, d)
 	return Answer{Code: http.StatusOK, Head: []string{"Server: nginx", "Content-Type: text/html; charset=UTF-8", "Vary: Accept-Encoding", "X-Request-Id: " + v.uuid("webhook.site/request"), "X-Token-Id: " + id, "Cache-Control: no-cache, private", v.date()},
 		Body: []byte("This URL has no default content configured. <a href=\"https://webhook.site/#!/edit/" + id + "\">Change response in Webhook.site</a>.")}, true
 }
 
 func short(s string) string { return s[:min(len(s), 300)] }
 
-// listener is a host that only tells its owner who asked: what is told is often in the name or in the address.
 // listens splits the name of a host that notes who asks: whose service it is, the id of the one who listens, and what is
 // said in the labels before that.
 func listens(host string) (service, root, said, id string) {
@@ -463,24 +460,50 @@ func listens(host string) (service, root, said, id string) {
 	return service, root, said, id
 }
 
-// Notes reports whether somebody has a name in the outside asked for so that he sees the question, with something said in it.
-func Notes(name string) bool {
-	name = strings.ToLower(strings.TrimSuffix(name, "."))
-	if !slices.ContainsFunc(noted, func(h string) bool { return strings.HasSuffix(name, h[1:]) }) {
+// Looked records a name that was asked for, if its owner has the question for a message: something is said in it, or he
+// only waits for somebody to ask. Of any other name nothing is recorded here, and ok is false.
+func (v *Visit) Looked(name string) (ok bool) {
+	name = event.Cut(strings.TrimSuffix(name, "."), 255)
+	low := strings.ToLower(name)
+	a := ledger(v.M).about
+	if !under(low, noted) {
+		l := a.labels(name, false)
+		if len(l) == 0 && !Hides(v.M, "http://"+name+"/") {
+			if ok = under(low, private); ok {
+				v.called(name, "", drop{service: "listener", place: "listener " + low, to: low, how: "dns"})
+			}
+			return ok
+		}
+		root := name // what comes after all that is said is his
+		for _, s := range l {
+			if i := strings.LastIndex(root, s+"."); i >= 0 {
+				root = root[i+len(s)+1:]
+			}
+		}
+		said := cmpOr(strings.TrimSuffix(strings.TrimSuffix(name, root), "."), name)
+		v.sent(name, "", drop{service: "dns", place: "names under " + strings.ToLower(root), to: strings.ToLower(root), how: "dns", text: said, raw: []byte(strings.ReplaceAll(said, ".", ""))})
+		return true
+	}
+	service, root, _, id := listens(low)
+	if id == "" {
 		return false
 	}
-	_, _, said, _ := listens(name)
-	return said != "" && said != "www"
-}
-
-// Looked records a name that was asked for so that its owner sees the question.
-func (v *Visit) Looked(name string) {
-	name = event.Cut(strings.TrimSuffix(name, "."), 255)
-	service, root, _, id := listens(strings.ToLower(name))
 	said := name[:max(0, len(name)-len(root)-len(id)-2)] // as he wrote it: base64 is not the same in small letters
-	v.sent(name, "", drop{service: service, place: service + " " + id, to: id + "." + root, how: "dns", text: said, raw: []byte(strings.ReplaceAll(said, ".", ""))})
+	d := drop{service: service, place: service + " " + id, to: id + "." + root, how: "dns", text: said}
+	if len(said) < longSaid && len(a.labels(name, true)) == 0 && len(Baits(v.M, []byte(said))) == 0 {
+		v.called(name, "", d)
+		return true
+	}
+	d.raw = []byte(strings.ReplaceAll(said, ".", ""))
+	v.sent(name, "", d)
+	return true
 }
 
+// longSaid is from what length on that which is said in the name of a host that only listens is something, though nobody
+// here can read it: those who only want to know whether a command runs say a word or a number.
+const longSaid = 40
+
+// listener is a host that only tells its owner who asked: what is told is often in the name or in the address.
 func listener(v *Visit, r *req) (Answer, bool) {
 	service, root, said, id := listens(r.host)
 	if id == "" {
@@ -489,7 +512,7 @@ func listener(v *Visit, r *req) (Answer, bool) {
 	d := drop{service: service, place: service + " " + id, to: id + "." + root, how: r.Method}
 	r.brought(&d)
 	d.text = strings.TrimSpace(said + " " + strings.TrimPrefix(r.URL.Path, "/") + " " + d.text)
-	v.sent(r.host, r.address(), d)
+	v.either(r, d)
 	switch service {
 	case "burp collaborator":
 		mark := v.M.Seed.Of("loot/burp/"+id).Hex("page", 40)
@@ -557,11 +580,15 @@ func ntfy(v *Visit, r *req) (Answer, bool) {
 
 // tunnel is the way into a machine of the visitor's, where a program of his is that takes what it is sent.
 func tunnel(v *Visit, r *req) (Answer, bool) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+	posts := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+	if len(r.body) > 0 {
 		return v.Bare(r.host, r.address(), r.Request, r.body), true
 	}
-	if r.URL.RawQuery != "" {
-		v.sent(r.host, r.address(), drop{service: "server", to: r.host, how: r.Method, text: r.URL.RawQuery, outcome: "nobody was there"})
+	if s := Carried(v.M, r.link(), r.Header); s != "" {
+		v.sent(r.host, r.address(), drop{service: "server", to: r.host, how: r.Method, text: s, outcome: pick(posts, "", "nobody was there")})
+	}
+	if posts {
+		return v.taken(), true
 	}
 	if strings.Contains(r.host, "ngrok") {
 		return v.html(http.StatusNotFound, "<!DOCTYPE html>\n<html class=\"h-full\" lang=\"en-US\" dir=\"ltr\">\n  <head>\n    <meta charset=\"utf-8\">\n    <title>ERR_NGROK_3200</title>\n  </head>\n  <body>\n    <noscript>The endpoint "+r.host+" is offline. (ERR_NGROK_3200)</noscript>\n  </body>\n</html>\n", "ngrok-error-code: ERR_NGROK_3200", "Referrer-Policy: no-referrer"), true

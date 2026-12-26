@@ -63,7 +63,7 @@ var rules = []rule{
 	says("made files executable", `\bchmod (?:-\S+ )?(?:\+x|[0-7]*[1357][0-7]*|a\+x|u\+x)`),
 	says("started a program in the background", `\bnohup\b|\bsetsid\b|\bdisown\b|>\s*/dev/null 2>&1 &|\bscreen -\S*d`),
 	says(mines, `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
-	says("opened a shell to a server of theirs", `/dev/tcp/([A-Za-z0-9.-]{3,120})|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
+	says("opened a shell to a server of theirs", `sh(?: -\w+)* ?\d*[<>&]+ ?/dev/tcp/([A-Za-z0-9.-]{3,120})|/dev/tcp/[^\n]{3,200}(?:\b(?:ba|da|z)?sh\b[^\n;|]{0,12}|\bdo \$\w+ ?)\d?[<>]&|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
 	says("looked for others to attack", `\b(?:masscan|zmap|nmap|zgrab2?|hydra|medusa|pnscan)\b`),
 	says("tried other machines over SSH", `\b(?:ssh|scp|sshpass) [^\n;|]{0,120}@`),
 	says("tried to get out of a container", `\bnsenter\b|docker(?:\.sock| run [^\n]{0,200}(?:-v /:|--privileged|--pid=host))|/proc/1/root|release_agent|\bchroot /(?:mnt|host)`),
@@ -90,7 +90,7 @@ var kindSteps = map[event.Kind]string{
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
 	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
 	event.AgentSaid: "said who it is when a note asked",
-	event.Download:  "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", event.LootSent: "had what they found sent to", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
+	event.Download:  "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", event.LootSent: "had what they found sent to", event.CheckIn: "had their command say that it runs, to", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
 }
 
 // readPapers is what is said of those who were shown what the people here wrote down.
@@ -244,6 +244,10 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 				item += ", with " + strings.Join(b[:min(len(b), 3)], ", ")
 			case e.Size == 0:
 				what = "tried whether it works to send to"
+			}
+		case event.CheckIn:
+			if item = text(e, "place"); item == "" {
+				item = e.Host
 			}
 		case event.Forward:
 			item = text(e, "target")

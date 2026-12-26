@@ -118,6 +118,53 @@ func (v *Visit) sent(host, raw string, d drop) {
 	v.Log(e)
 }
 
+// called records a visit that brings nothing: all that it says to whoever has the place is that somebody came.
+func (v *Visit) called(host, raw string, d drop) {
+	data := map[string]any{"service": d.service, "to": event.Cut(d.to, 300), "how": d.how, "outcome": event.Cut(cmpOr(d.outcome, "it only seemed to arrive"), 200)}
+	for k, s := range map[string]string{"place": d.place, "text": d.text, "tool": v.Tool} {
+		if s != "" {
+			data[k] = event.Cut(s, 300)
+		}
+	}
+	v.Log(event.Event{Kind: event.CheckIn, Host: host, URL: Masked(raw), Data: data})
+}
+
+// either is sent for a request to a place whose owner sees it that carries something, and called for one that does not.
+func (v *Visit) either(r *req, d drop) {
+	said := ""
+	if len(r.body) == 0 {
+		if said = Carried(v.M, r.link(), r.Header); said == "" && !longPiece.MatchString(d.text) {
+			v.called(r.host, r.address(), d)
+			return
+		}
+	}
+	d.text = cmpOr(d.text, said)
+	v.sent(r.host, r.address(), d)
+}
+
+// longPiece is something that only a program would write.
+var longPiece = regexp.MustCompile(`[A-Za-z0-9+/=_-]{40}`)
+
+// Got records a request without a body to a server that is no one's here, if it carries something in its address or its
+// head. What its name says was in the question for the name. A visit to a host whose owner only wants to know that somebody
+// asks is word to him, and any other request is a download, which has a record of its own. visited is false when it did not
+// get as far as that.
+func (v *Visit) Got(q *http.Request, visited bool, outcome string) {
+	host, u := strings.ToLower(q.URL.Hostname()), *q.URL
+	u.Host = "localhost"
+	d := drop{service: "server", to: host, how: q.Method, text: Carried(v.M, &u, q.Header), outcome: outcome}
+	switch {
+	case d.text != "":
+		v.sent(host, q.URL.String(), d)
+	case visited && Watched(host):
+		d.service, d.place = "listener", "listener "+host
+		if !under(host, private) { // everybody goes there, and it is the path that is somebody's
+			d.place += event.Cut(q.URL.Path, 100)
+		}
+		v.called(host, q.URL.String(), d)
+	}
+}
+
 // maxHeld is from what size on a body may be longer than what is held of it.
 const maxHeld = 1 << 20
 
@@ -235,6 +282,11 @@ func (v *Visit) Bare(host, raw string, q *http.Request, body []byte) Answer {
 	d := drop{service: "server", to: host, how: q.Method}
 	r.brought(&d)
 	v.sent(host, raw, d)
+	return v.taken()
+}
+
+// taken is the answer of a server that has nothing to say to what it gets.
+func (v *Visit) taken() Answer {
 	return Answer{Code: http.StatusOK, Head: []string{v.date(), "Content-Type: text/html; charset=UTF-8"}}
 }
 
@@ -333,8 +385,10 @@ func pick[T any](c bool, a, b T) T {
 	return b
 }
 
-// address is where a request went, whole.
-func (r *req) address() string {
-	u := url.URL{Scheme: pick(r.secure, "https", "http"), Host: r.host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
-	return event.Cut(u.String(), 4096)
+// link is where a request went.
+func (r *req) link() *url.URL {
+	return &url.URL{Scheme: pick(r.secure, "https", "http"), Host: r.host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
 }
+
+// address is the text of that.
+func (r *req) address() string { return event.Cut(r.link().String(), 4096) }

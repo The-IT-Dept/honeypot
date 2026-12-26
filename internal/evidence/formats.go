@@ -113,7 +113,7 @@ func stixPattern(i Indicator) (name, pattern string) {
 	case Key: // the standard has no object for this one and the next two
 		return "SSH key of an intruder", "[x-ssh-public-key:fingerprint = " + v + "]"
 	case Drop:
-		return "Where an intruder has loot sent", "[x-loot-drop:value = " + v + "]"
+		return "Where an intruder has loot or reports sent", "[x-loot-drop:value = " + v + "]"
 	}
 	return "Wallet of an intruder", "[x-cryptocurrency-wallet:address = " + v + "]"
 }

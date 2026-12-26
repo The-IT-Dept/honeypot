@@ -24,7 +24,7 @@ type Mark struct {
 const (
 	Key     = "key"     // the fingerprint of an SSH key they planted or came with
 	Wallet  = "wallet"  // where the money goes
-	Drop    = "drop"    // where they have things sent: a bot, a webhook, a mailbox
+	Drop    = "drop"    // where they have things sent, be it only word that a command ran: a bot, a webhook, a mailbox
 	File    = "file"    // SHA-256 of something they left or ran
 	URL     = "url"     // where they fetch from
 	Host    = "host"    // the server in that, or one that a command connects to
@@ -148,7 +148,7 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 			}
 		}
 	}
-	if e.Kind == event.LootSent {
+	if e.Kind == event.LootSent || e.Kind == event.CheckIn {
 		if s := text(e, "place"); s != "" {
 			put(Drop, s)
 		} else {

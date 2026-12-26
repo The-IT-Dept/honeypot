@@ -208,6 +208,7 @@ func TestLinesSayWhatWasAsked(t *testing.T) {
 		"SHA256:abc  campaignA  in /root/.ssh/authorized_keys":                    {Kind: "persistence.key", Key: "SHA256:abc", File: "/root/.ssh/authorized_keys", Data: map[string]any{"comment": "campaignA"}},
 		"M-SEARCH  (the source may be forged)":                                    {Kind: event.Command, Command: "M-SEARCH", Unverified: true},
 		"telegram bot 7012345678  -100123  l.tgz  40 bytes  with the AWS key  hi": {Kind: event.LootSent, Host: "api.telegram.org", File: "l.tgz", Size: 40, Data: map[string]any{"place": "telegram bot 7012345678", "chat": "-100123", "text": "hi", "baits": []string{"AWS key"}}},
+		"oast abc123  probe7": {Kind: event.CheckIn, Host: "probe7.abc123.oast.fun", Data: map[string]any{"place": "oast abc123", "text": "probe7"}},
 	} {
 		if got := Line(e); got != want {
 			t.Errorf("%q, want %q", got, want)

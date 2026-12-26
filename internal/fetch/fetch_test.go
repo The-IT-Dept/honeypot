@@ -49,7 +49,7 @@ func TestURLRules(t *testing.T) {
 	f := New(Options{})
 	for _, u := range []string{"http://example.com", "http://example.com/x86_64", "https://example.com/a/b-c_d.e~f/", "http://8.8.8.8:8080/bins.sh",
 		"http://example.com:8888/x", "http://example.com:43210/x", "http://[2606:4700::1111]/x", "http://example.com/" + strings.Repeat("a", 199)} {
-		if _, err := f.check(u); err != nil {
+		if _, err := f.check(src, u); err != nil {
 			t.Errorf("%s: %v", u, err)
 		}
 	}
@@ -59,7 +59,7 @@ func TestURLRules(t *testing.T) {
 		"http://example.com/" + strings.Repeat("a", 200), "http://example.com:22/x", "http://example.com:25/x", "http://example.com:6379/x", "http://example.com:11211/x",
 		"http://example.com:0/x", "http://example.com:99999/x", "http://example.com:/x", "http://localhost/x", "http://0x7f.1/", "http://2130706433/", "http://0177.0.0.1/", "http://127.1/",
 		"http://-a.example.com/", "http://a..example.com/", "http://example.com./", "http://[::1%25lo0]/", "http://[1.2.3.4]/", "http://example.com/cgi-bin/x", "http://example.com/a.CGI", "http://exämple.com/", "HTTP://example.com/"} {
-		if _, err := f.check(u); !errors.Is(err, svc.ErrFetchRefused) {
+		if _, err := f.check(src, u); !errors.Is(err, svc.ErrFetchRefused) {
 			t.Errorf("%q was let through", u)
 		}
 	}
@@ -322,16 +322,16 @@ func TestAtMostFourAtOnceAndCancel(t *testing.T) {
 }
 
 func FuzzCheck(f *testing.F) {
-	for _, s := range []string{"http://example.com/x", "http://[2606:4700::1111]:8080/x", "http://a@b/", "http://1.2.3.4:80"} {
+	for _, s := range []string{"http://example.com/x", "http://[2606:4700::1111]:8080/x", "http://a@b/", "http://1.2.3.4:80", "http://example.com/a.sh?k=" + token} {
 		f.Add(s)
 	}
 	x := New(Options{})
 	f.Fuzz(func(t *testing.T, s string) {
-		u, err := x.check(s)
+		u, err := x.check(src, s)
 		if err != nil {
 			return
 		}
-		if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" || strings.ContainsAny(u.String(), "%\r\n ?#@") || strings.Contains(u.Path, "..") {
+		if u.User != nil || u.RawQuery != "" && !ticket(u.Path, u.RawQuery) || u.Fragment != "" || u.Hostname() == "" || strings.ContainsAny(u.String(), "%\r\n #@&;+") || strings.Count(u.String(), "?") > 1 || strings.Contains(u.Path, "..") {
 			t.Fatalf("%q became %q", s, u)
 		}
 	})

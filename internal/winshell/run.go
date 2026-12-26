@@ -291,7 +291,7 @@ func (f *frame) download(link, tool, file, method string) (b []byte, ctype strin
 		f.b.sleep(2 * time.Second)
 		return nil, "", errFetch
 	}
-	if f.d.Fetch != nil && (u.Scheme == "http" || u.Scheme == "https") {
+	if f.d.Fetch != nil && (u.Scheme == "http" || u.Scheme == "https") && (u.RawQuery == "" || method == "" || strings.EqualFold(method, "GET") || strings.EqualFold(method, "HEAD")) { // what is fetched is got with a GET
 		b, ctype, err := f.d.Fetch.Fetch(f.b.ctx, f.sess.Src.Addr(), link)
 		if err == nil {
 			outcome = "fetched"

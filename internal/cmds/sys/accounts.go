@@ -115,7 +115,7 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 		return a, timedOut
 	}
 	join := func() (net.Conn, error) {
-		return svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port, whole: int64(r.length())}) //nolint:gosec // it was checked when it was read
+		return svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port, asked: true, whole: int64(r.length())}) //nolint:gosec // it was checked when it was read
 	}
 	c, err := join()
 	// He has as many under way as he may. Outside, that is no reason to be turned away.

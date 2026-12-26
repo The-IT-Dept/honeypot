@@ -212,11 +212,6 @@ func TestTakes(t *testing.T) {
 func TestQuestionsWithSomethingInThem(t *testing.T) {
 	x := visit(t)
 	s := world.SendersOf(x.M)
-	for name, want := range map[string]bool{"abc.oast.fun": false, "oast.fun": false, "root.abc.oast.fun": true, "Root.ABC.oastify.com.": true, "www.example.com": false} {
-		if got := Notes(name); got != want {
-			t.Errorf("%s: %v", name, got)
-		}
-	}
 	b := base64.RawStdEncoding.EncodeToString([]byte("k=" + s.SendGrid))
 	x.Looked(b[:60] + "." + b[60:] + ".abc.oast.fun")
 	if len(x.log) != 1 || fmt.Sprint(x.log[0].Data["baits"]) != "[SendGrid key]" || x.log[0].Data["to"] != "abc.oast.fun" {
