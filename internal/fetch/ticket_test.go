@@ -45,7 +45,7 @@ func TestTickets(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []string{"", "/", "/a", "/a/", "/index.html", "/a.php", "/a.cgi", "/a.pl", "/a.asp", "/a.aspx", "/a.jsp", "/a.do", "/a.txt", "/a.json", "/.sh", "/a.sh/", "/a.sh/b", "/a.sh.php", "/a;b.sh", "/cgi-bin/a.sh", "/x/../a.sh", "/a%2esh",
+	for _, p := range []string{"", "/", "/a", "/a/", "/index.html", "/a.php", "/a.cgi", "/a.pl", "/a.asp", "/a.aspx", "/a.jsp", "/a.do", "/a.txt", "/a.json", "/.sh", "/a.sh/", "/a.sh/b", "/a.sh.php", "/index.php/a.sh", "/a.PHP/b/c.sh", "/x.jsp/a.sh", "/x.dll/a.sh", "/x.py/a.sh", "/a;b.sh", "/cgi-bin/a.sh", "/x/../a.sh", "/a%2esh",
 		"/api/a.sh", "/api/v4/projects/1/a.sh", "/v1/run.sh", "/hooks/a.sh", "/webhook.sh", "/account/reset.sh", "/reset_password.py", "/vote.py", "/confirm/a.sh", "/verify.py", "/unsubscribe.py", "/admin/a.sh", "/reboot.sh", "/deploy.sh", "/wp-content/a.sh", "/users/delete.py", "/login.py", "/callback.py", "/transfer.py"} {
 		if _, err := f.check(src, "https://example.com"+p+"?k="+token); !errors.Is(err, svc.ErrFetchRefused) {
 			t.Errorf("%s was let through", p)

@@ -17,8 +17,9 @@ var (
 	// program is the name of a file that somebody would run or unpack. What web servers themselves run when it is asked for
 	// (.php, .cgi, .pl, .asp, .jsp) is not among them.
 	program = regexp.MustCompile(`(?i)/[a-z0-9][a-z0-9._-]*\.(?:sh|bash|py|elf|bin|run|out|so|ko|x86|x86_64|x64|x32|i[3-6]86|amd64|arm|arm[4-8]|armv[4-8][a-z]{0,2}|arm64|aarch64|mips|mips64|mipsel|mpsl|ppc|ppc64|ppc64le|powerpc|sh4|spc|sparc|m68k|riscv64|s390x|ps1|bat|cmd|vbs|hta|exe|dll|msi|scr|deb|rpm|apk|jar|gz|tgz|xz|txz|bz2|zst|zip|7z)$`)
-	// acts are what the paths of requests have that do something.
-	acts = regexp.MustCompile(`(?i)/api/|/v[0-9]+/|/rest/|/rpc/|/cgi|/wp-|hook|callback|confirm|verif|activat|approv|reset|passw|login|logout|signin|signup|regist|subscri|vote|poll|payment|checkout|transfer|delet|remov|revoke|cancel|admin|manage|reboot|restart|shutdown|poweroff|trigger|deploy|webshell|exec`)
+	// acts are what the paths of requests have that do something, and a program of the server's before the last part, which
+	// gets the rest of the path for its argument: /index.php/a.sh.
+	acts = regexp.MustCompile(`(?i)/api/|/v[0-9]+/|/rest/|/rpc/|/cgi|/wp-|hook|callback|confirm|verif|activat|approv|reset|passw|login|logout|signin|signup|regist|subscri|vote|poll|payment|checkout|transfer|delet|remov|revoke|cancel|admin|manage|reboot|restart|shutdown|poweroff|trigger|deploy|webshell|exec|\.(?:php[0-9]?|phtml|aspx?|ashx|asmx|jspx?|do|action|cfm|f?cgi|pl|py|rb|sh|dll|exe)/`)
 	// tokens is the parameter: one letter, or a word for just that.
 	tokens = regexp.MustCompile(`^(?:[a-z]|id|key|tok|token|auth|sig|hash|rnd|rand|nonce)=([A-Za-z0-9_-]{16,64})$`)
 	// keys is how the keys of well-known services begin. Such a one is somebody's, and more likely stolen than not: what
