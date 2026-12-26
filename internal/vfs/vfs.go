@@ -403,6 +403,7 @@ func (f *FS) lock() func() {
 	f.o.by, f.o.tell, f.o.grows = f.By, f.OnLost, false
 	return func() {
 		h, tell := f.o.homes, f.o.lostNow()
+		f.o.by, f.o.tell = nil, nil // or the files would keep whoever changed them last, and all his processes
 		f.o.mu.Unlock()
 		if h != nil {
 			h.settle(f.o)

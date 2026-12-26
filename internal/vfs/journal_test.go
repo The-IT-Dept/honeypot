@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"weak"
 )
 
 // visit is a visitor's view, and what is recorded of their files.
@@ -116,4 +117,23 @@ func TestDirectoriesThatAreGoneCostNothing(t *testing.T) {
 	if f.o.bytes > bytes+1000 {
 		t.Errorf("%d bytes are still charged", f.o.bytes-bytes)
 	}
+}
+
+// The files of a visitor are kept for longer than his processes, which OnLost leads to.
+func TestAnOverlayForgetsWhoWrote(t *testing.T) {
+	o := root(t).o
+	writer := func() weak.Pointer[[4096]byte] {
+		procs := new([4096]byte)
+		f := o.As(0, 0)
+		f.By, f.OnLost = "visitor", func(Written) { procs[0]++ }
+		if err := f.Mkdir("/tmp/a", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return weak.Make(procs)
+	}()
+	runtime.GC()
+	if writer.Value() != nil {
+		t.Error("it is still in memory")
+	}
+	runtime.KeepAlive(o)
 }
