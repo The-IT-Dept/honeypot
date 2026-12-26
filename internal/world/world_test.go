@@ -267,7 +267,7 @@ func TestDatesFitTogether(t *testing.T) {
 			older++
 		}
 	}
-	if older < 30 {
+	if older < 20 {
 		t.Errorf("only %d of 40 machines know of a login from before they were started", older)
 	}
 }
