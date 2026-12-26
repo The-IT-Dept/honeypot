@@ -18,7 +18,7 @@
 {{$p := .Page}}
 <a href="/" data-key="1"{{if eq $p "overview"}} aria-current="page"{{end}}><kbd>1</kbd>:overview</a>
 <a href="/live" data-key="2"{{if eq $p "live"}} aria-current="page"{{end}}><kbd>2</kbd>:live</a>
-<a href="/sessions" data-key="3"{{if or (eq $p "sessions") (eq $p "session")}} aria-current="page"{{end}}><kbd>3</kbd>:sessions</a>
+<a href="/sessions" data-key="3"{{if or (eq $p "sessions") (eq $p "session") (eq $p "visit")}} aria-current="page"{{end}}><kbd>3</kbd>:sessions</a>
 <a href="/credentials" data-key="4"{{if eq $p "credentials"}} aria-current="page"{{end}}><kbd>4</kbd>:credentials</a>
 <a href="/commands" data-key="5"{{if eq $p "commands"}} aria-current="page"{{end}}><kbd>5</kbd>:commands</a>
 <a href="/prompts" data-key="6"{{if eq $p "prompts"}} aria-current="page"{{end}}><kbd>6</kbd>:prompts</a>
@@ -63,7 +63,7 @@
 <td>{{show .Service}}</td>
 <td>{{.Source}}{{if .Unverified}} <span class="tag" title="It came in a datagram, whose source anybody can make up">unproven</span>{{end}}</td>
 <td class="n">{{count .Events}}</td>
-<td class="v">{{if .Interactive}}<span class="tag">terminal</span> {{end}}{{range .Tags}}<span class="tag">{{show .}}</span> {{end}}{{.Line}}</td>
+<td class="v">{{with .Where}}<span class="tag">{{.}}</span> {{end}}{{if .Interactive}}<span class="tag">terminal</span> {{end}}{{range .Tags}}<span class="tag">{{show .}}</span> {{end}}{{.Line}}</td>
 </tr>{{end}}
 </tbody>
 </table>

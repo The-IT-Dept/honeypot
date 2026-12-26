@@ -19,7 +19,7 @@ func Exec(d svc.Deps, sess *svc.Session, command string, out, errs io.Writer) (_
 		return out, errs, func() {}
 	}
 	f := &film{left: maxExec, start: func() svc.Recording {
-		rec := d.Recorder.Start(sess.ID, 160, 50) // there is no size, and a wide one breaks few lines
+		rec := sess.Record(d.Recorder, 160, 50) // there is no size, and a wide one breaks few lines
 		if command != "" {
 			rec.Output(lines([]byte("$ "+command[:min(len(command), maxExec)]+"\n"), 0))
 		}

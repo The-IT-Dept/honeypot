@@ -82,7 +82,12 @@ type Session struct {
 	Suppressed  int      `json:"suppressed,omitempty"` // events of a flood that were only counted
 	Tags        []string `json:"tags,omitempty"`
 	Line        string   `json:"line,omitempty"` // the last thing worth a mention
-	Rank        int      `json:"-"`
+	// Machine is the one that the session is on, if that is not the first; On are others that parts of it ran on; and From
+	// is the session that it was opened from.
+	Machine string   `json:"machine,omitempty"`
+	On      []string `json:"also_on,omitempty"`
+	From    string   `json:"from_session,omitempty"`
+	Rank    int      `json:"-"`
 
 	from  netip.Prefix
 	list  []event.Event
@@ -91,7 +96,7 @@ type Session struct {
 
 // begin makes the summary of a session from any event of it.
 func begin(e *event.Event) *Session {
-	s := &Session{ID: e.Session, Service: e.Service, Port: e.DstPort, Start: e.Time.Round(0), Unverified: e.Unverified}
+	s := &Session{ID: e.Session, Machine: event.Cut(e.Machine, 100), Service: e.Service, Port: e.DstPort, Start: e.Time.Round(0), Unverified: e.Unverified}
 	if e.SrcIP.IsValid() {
 		s.Source, s.from = e.SrcIP.String(), source.Wide(e.SrcIP)
 	}
@@ -108,6 +113,7 @@ func (s *Session) take(e *event.Event) {
 		s.Last = at
 	}
 	s.Events++
+	s.at(e)
 	s.Persona = or(e.Persona, s.Persona)
 	s.Client = or(event.Cut(e.Client, 200), s.Client)
 	switch e.Kind {
@@ -334,9 +340,7 @@ func (r *Recent) Sessions(match func(*Session) bool) []Session {
 	var out []Session
 	for _, s := range r.m {
 		if match == nil || match(s) {
-			c := *s
-			c.Tags, c.list = slices.Clone(s.Tags), nil
-			out = append(out, c)
+			out = append(out, s.copied())
 		}
 	}
 	slices.SortFunc(out, func(a, b Session) int { return b.Last.Compare(a.Last) })
@@ -351,11 +355,9 @@ func (r *Recent) Session(id string) (Session, []event.Event, bool) {
 	if s == nil {
 		return Session{}, nil, false
 	}
-	c := *s
-	c.Tags, c.list = slices.Clone(s.Tags), nil
 	l := slices.Clone(s.list)
 	InOrder(l)
-	return c, l, true
+	return s.copied(), l, true
 }
 
 // InOrder sorts the events of a session by when they happened. A command is recorded when it ends, after what it did.

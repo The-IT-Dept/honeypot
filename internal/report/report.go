@@ -208,6 +208,9 @@ func Sessions(ctx context.Context, w, note io.Writer, dir string, since time.Tim
 		if s.Unverified {
 			s.Line = strings.TrimSpace(s.Line + "  (the source may be forged)")
 		}
+		if w := s.Where(); w != "" {
+			s.Line = strings.TrimSpace(w + ": " + s.Line)
+		}
 		p.f("%s  %s  %-14s %-39s %4d events  %s\n", s.ID, s.Start.UTC().Format("2006-01-02 15:04:05"), store.Show(s.Service), s.Source, s.Events, s.Line)
 	}
 	if p.err == nil {
@@ -230,6 +233,78 @@ func Session(ctx context.Context, w io.Writer, dir string, since time.Time, id s
 	}
 	store.InOrder(l)
 	p := &printer{w: w}
+	var opened []event.Event
+	if !asJSON {
+		if err := store.ScanOpened(ctx, dir, id, l[0].Time.Add(-time.Minute), time.Time{}, func(e event.Event) error {
+			if len(opened) < maxOpened {
+				opened = append(opened, e)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		p.site(l, opened)
+	}
+	return p.events(l, asJSON)
+}
+
+// maxOpened is how many of the sessions that were opened from one are named with it.
+const maxOpened = 100
+
+// site says which session one was opened from, and which from it, if there are any.
+func (p *printer) site(l, opened []event.Event) {
+	from := ""
+	for _, e := range l {
+		if s, ok := e.Data["from_session"].(string); ok && e.Kind == event.ConnOpen {
+			from = s
+		}
+	}
+	if from == "" && len(opened) == 0 {
+		return
+	}
+	if from != "" {
+		p.f("Opened from session %s\n", store.Show(from))
+	}
+	for i, e := range opened {
+		if i == 0 {
+			p.f("Sessions opened from this one\n")
+		}
+		on := "the same machine"
+		if e.Machine != "" {
+			on = e.Machine
+		}
+		p.f("  %s  %s  %-14s on %s\n", store.Show(e.Session), e.Time.UTC().Format("2006-01-02 15:04:05"), store.Show(e.Service), store.Show(on))
+	}
+	p.f("The whole visit: honeypot sessions -visit %s\n\n", store.Show(l[0].Session))
+}
+
+// Visit prints all that the source of a session did in one go, on every machine and over every service, in the order in
+// which it happened: at most so many events, which it tells note.
+func Visit(ctx context.Context, w, note io.Writer, dir string, since time.Time, id string, most int, asJSON bool) error {
+	l, more, err := store.ScanVisit(ctx, dir, id, since, time.Time{}, most)
+	if err != nil {
+		return err
+	}
+	if len(l) == 0 {
+		return ErrNoSession
+	}
+	p := &printer{w: w}
+	if err := p.events(l, asJSON); err != nil {
+		return err
+	}
+	of := map[string]bool{}
+	for _, e := range l {
+		of[e.Session] = e.Session != ""
+	}
+	s := fmt.Sprintf("%d events of %d sessions", len(l), len(of))
+	if more {
+		s += ", and there are more: ask for them with -n"
+	}
+	_, err = fmt.Fprintln(note, s)
+	return err
+}
+
+func (p *printer) events(l []event.Event, asJSON bool) error {
 	for _, e := range l {
 		if asJSON {
 			p.f("%s", store.Encode(e))
@@ -249,7 +324,11 @@ func Line(e event.Event) string {
 	if e.SrcIP.IsValid() {
 		src = e.SrcIP.String()
 	}
-	return fmt.Sprintf("%s  %-15s  %-10s %-14s %s", e.Time.UTC().Format("01-02 15:04:05"), src, store.Show(e.Service), store.Show(string(e.Kind)), store.Line(e))
+	what := store.Line(e)
+	if e.Machine != "" {
+		what = "on " + store.Show(e.Machine) + ": " + what
+	}
+	return fmt.Sprintf("%s  %-15s  %-10s %-14s %s", e.Time.UTC().Format("01-02 15:04:05"), src, store.Show(e.Service), store.Show(string(e.Kind)), what)
 }
 
 // Tail prints the last n events and then new ones that match, until ctx ends.

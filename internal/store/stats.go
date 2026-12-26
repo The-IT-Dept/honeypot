@@ -156,7 +156,10 @@ func (s *Stats) Write(e event.Event) {
 	if e.SrcIP.IsValid() && !e.Unverified { // or anybody could put anybody else on the list
 		src = networkOf(&e)
 	}
-	client := e.Client
+	client, agent := e.Client, e.UserAgent
+	if e.Machine != "" { // there the client is a program of ours
+		client, agent = "", ""
+	}
 	if client != "" && e.Session != "" {
 		if len(s.clients) >= 4096 {
 			clear(s.clients)
@@ -169,6 +172,9 @@ func (s *Stats) Write(e event.Event) {
 	}
 	hassh, _ := e.Data["hassh"].(string)
 	target, _ := e.Data["target"].(string)
+	if target == "agent" { // of keys, for the use of which here no tunnel is needed
+		target = ""
+	}
 	n := Weight(e)
 	for _, c := range spans {
 		c.Events += n
@@ -206,7 +212,7 @@ func (s *Stats) Write(e event.Event) {
 			c.Top["models"].Add(asked, n, e.Time)
 		case event.HTTPRequest:
 			c.Top["paths"].Add(e.Path, n, e.Time)
-			c.Top["agents"].Add(e.UserAgent, n, e.Time)
+			c.Top["agents"].Add(agent, n, e.Time)
 		case event.DNSQuery:
 			c.Top["names"].Add(e.Host, n, e.Time)
 		case event.Download:

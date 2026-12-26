@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/event"
 )
 
@@ -122,5 +124,44 @@ func TestConversationsAreShared(t *testing.T) {
 		local.Lock()
 		busy = local.all
 		local.Unlock()
+	}
+}
+
+// tells logs a login and what it was shown.
+type tells struct{}
+
+func (tells) Serve(_ context.Context, c *Conn) {
+	end := c.Sess.Begin(event.Event{Kind: event.Command, Command: "cat key"})
+	c.Sess.Log(event.Event{Kind: event.HTTPRequest, Path: "/"})
+	end()
+	_, _ = io.WriteString(c, "Pewter-0123456789")
+}
+
+// What a session on another machine shows goes out by the first, and what it does comes of what the visitor runs.
+func TestASessionOfAnotherMachine(t *testing.T) {
+	log := &event.Memory{}
+	bus := event.NewBus("test", log)
+	from := NewSession(bus, "ssh", netip.MustParseAddrPort("192.0.2.9:4000"), 22)
+	from.shown.ledger = bait.New([]bait.Item{{Name: "password", Value: "Pewter-0123456789"}})
+	from.Begin(event.Event{Kind: event.Command, Command: "ssh gpu-2"})()
+	within := make(chan string, 1)
+	bus.Vet = func(e *event.Event) {
+		if e.Kind == event.HTTPRequest {
+			within <- e.Within
+		}
+	}
+	c, err := JoinLocal(At(context.Background(), Place{Machine: "gpu-2"}), from, 22, "ssh", tells{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(c)
+	from.Sent(b)
+	if got := <-within; got != "cat key" {
+		t.Errorf("within %q", got)
+	}
+	bus.Close()
+	got := log.Events(event.BaitTaken)
+	if len(got) != 1 || got[0].Session != from.ID || got[0].Machine != "gpu-2" || got[0].Data["where"] != "cat key" {
+		t.Errorf("%+v", got)
 	}
 }

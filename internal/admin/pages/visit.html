@@ -1,0 +1,17 @@
+{{define "main"}}
+<h1>visit from <a href="{{find .D.Source}}">{{.D.Source}}</a></h1>
+<p class="none">Everything that this source did without a long pause, with <a href="/sessions/{{.D.ID}}">session {{show .D.ID}}</a> in it.</p>
+<section class="pane">
+<h2>{{count (len .D.Events)}} events</h2>
+{{if .D.More}}<p class="none">There are more. The log has them: honeypot sessions -visit {{show .D.ID}}</p>{{end}}
+<div class="scroll"><table class="events"><tbody>
+{{range .D.Events}}<tr>
+<td>{{if .Session}}<a href="/sessions/{{.Session}}"><time datetime="{{stamp .Time}}">{{clock .Time}}</time></a>{{else}}<time datetime="{{stamp .Time}}">{{clock .Time}}</time>{{end}}</td>
+<td>{{with .Machine}}{{show .}}{{end}}</td>
+<td>{{show .Service}}</td>
+<td class="k">{{show (print .Kind)}}</td>
+<td class="v">{{line .}}</td>
+</tr>{{end}}
+</tbody></table></div>
+</section>
+{{end}}

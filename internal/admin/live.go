@@ -22,6 +22,9 @@ type row struct {
 
 func rowOf(e event.Event) row {
 	r := row{Time: e.Time.UTC().Format("15:04:05"), Session: store.Show(e.Session), Service: store.Show(e.Service), Kind: store.Show(string(e.Kind)), Line: store.Line(e)}
+	if e.Machine != "" {
+		r.Line = "on " + store.Show(e.Machine) + ": " + r.Line
+	}
 	if e.SrcIP.IsValid() {
 		r.Source = e.SrcIP.String()
 	}

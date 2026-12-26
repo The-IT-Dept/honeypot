@@ -259,6 +259,7 @@ func (c *cli) filter() func() (store.Filter, error) {
 	c.fs.StringVar(&f.Service, "service", "", "only this `service`")
 	c.fs.StringVar(&f.Kind, "kind", "", "only this `kind` of event, such as login, or persistence for all of persistence.*")
 	c.fs.StringVar(&f.Text, "grep", "", "only what has this `text` anywhere in it: a command, address, file name, password, hash")
+	c.fs.StringVar(&f.Machine, "machine", "", "only what was on this `machine` of the pretend site, by its name; "+store.First+" is the one that visitors reach first, and "+store.Others+" are all but that")
 	from := c.fs.String("source", "", "only this `address`, or a network such as 198.51.100.0/24")
 	return func() (_ store.Filter, err error) {
 		if *from != "" {
@@ -293,7 +294,7 @@ func (c *cli) report(args []string) error {
 	}
 	n := min(max(*top, 1), 10_000)
 	var j *evidence.Journal
-	if f.Kind == "" && f.Text == "" { // of some of the events there is no story
+	if f.Kind == "" && f.Text == "" && f.Machine == "" { // of some of the events there is no story
 		j = evidence.NewJournal()
 		j.Own = c.own(dir)
 	}
@@ -315,10 +316,14 @@ func (c *cli) report(args []string) error {
 	return x.Text(c.out, n)
 }
 
+// maxVisit is how many events of a visit are shown if nobody asks for more.
+const maxVisit = 10_000
+
 func (c *cli) sessions(args []string) error {
 	state, filter := c.stateDir(), c.filter()
 	since := c.fs.String("since", "7d", "look from this `time` on: 24h or 7d ago, or 2026-12-24; empty for everything, as is the default for one session")
 	n := c.fs.Int("n", 50, "how many to list")
+	whole := c.fs.Bool("visit", false, "of one session, all that its source did in the same visit, on every machine and over every service, in the order in which it happened")
 	all := c.fs.Bool("all", false, "list those that only connected too")
 	asJSON := c.fs.Bool("json", false, "write JSON")
 	rest, err := c.parse(args, 1)
@@ -344,7 +349,19 @@ func (c *cli) sessions(args []string) error {
 		if !asked {
 			from = time.Time{}
 		}
+		if *whole {
+			most := maxVisit
+			c.fs.Visit(func(f *flag.Flag) {
+				if f.Name == "n" {
+					most = max(*n, 1)
+				}
+			})
+			return report.Visit(c.ctx, c.out, c.err, dir, from, rest[0], most, *asJSON)
+		}
 		return report.Session(c.ctx, c.out, dir, from, rest[0], *asJSON)
+	}
+	if *whole {
+		return errors.New("-visit wants the ID of a session of the visit")
 	}
 	return report.Sessions(c.ctx, c.out, c.err, dir, from, f, max(*n, 1), *all, *asJSON)
 }
@@ -368,7 +385,11 @@ func (c *cli) replay(args []string) error {
 			return err
 		}
 		for _, i := range l {
-			if _, err := fmt.Fprintf(c.out, "%s  %s  %d bytes\n", i.ID, i.Time.UTC().Format("2006-01-02 15:04"), i.Size); err != nil {
+			on := ""
+			if m := d.Machine(i.ID); m != "" {
+				on = "  on " + store.Show(m)
+			}
+			if _, err := fmt.Fprintf(c.out, "%s  %s  %d bytes%s\n", i.ID, i.Time.UTC().Format("2006-01-02 15:04"), i.Size, on); err != nil {
 				return err
 			}
 		}

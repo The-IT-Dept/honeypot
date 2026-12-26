@@ -22,6 +22,7 @@ type Header struct {
 	Height    int    `json:"height"`
 	Timestamp int64  `json:"timestamp"`
 	Title     string `json:"title,omitempty"`
+	Machine   string `json:"machine,omitempty"` // of the pretend site, unless it was the first
 }
 
 // Event is one line after the header.

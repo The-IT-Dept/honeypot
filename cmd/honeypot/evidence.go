@@ -15,13 +15,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/config"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/report"
 	"github.com/the-it-dept/honeypot/internal/store"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -62,7 +65,14 @@ func own(cfg *config.Config, m *identity.Machine) func(host string) bool {
 		mine = append(mine, strings.ToLower(strings.Trim(z, ".")))
 	}
 	coins := world.WalletsOf(m).Addresses()
+	keys := map[string]bool{}
+	for _, x := range bait.Of(m) {
+		keys[x.Key] = x.Key != ""
+	}
 	return func(host string) bool {
+		if k, ok := strings.CutSuffix(host, evidence.OwnKey); ok && keys[k] {
+			return true
+		}
 		if a, ok := strings.CutSuffix(host, evidence.OwnWallet); ok && coins[a] {
 			return true
 		}
@@ -78,19 +88,42 @@ func own(cfg *config.Config, m *identity.Machine) func(host string) bool {
 	}
 }
 
-// own is that of the honeypot whose state is in dir, as far as its configuration can be read.
+// machines are the names of all of the site but the first: servers, and then switches and controllers.
+func machines(m *identity.Machine) (l []string) {
+	for _, h := range world.Peers(m) {
+		l = append(l, h.Name)
+	}
+	if names.Devices != nil {
+		for _, h := range names.Devices(m) {
+			l = append(l, h.Name)
+		}
+	}
+	return l
+}
+
+// own is that of the honeypot whose state is in dir. Without its configuration it is that of the machine which the seed
+// alone makes.
 func (c *cli) own(dir string) func(host string) bool {
 	cfg, err := config.Load(c.fs.Lookup("config").Value.String())
 	if err != nil {
-		return evidence.Local
+		cfg = &config.Config{}
 	}
 	id, err := readIdentity(dir)
 	if err != nil || id.Seed == "" {
 		return evidence.Local
 	}
-	names := cfg.Names()
-	names.Kept = id.kept(cfg)
-	return own(cfg, identity.Named(identity.Seed(cmp.Or(cfg.Seed, id.Seed)), cfg.Model, cfg.PublicIP, id.First, names))
+	return own(cfg, machineOf(cfg, id))
+}
+
+// machineOf is the machine of an install.
+func machineOf(cfg *config.Config, id saved) *identity.Machine {
+	n := cfg.Names()
+	if len(cfg.Listeners) > 0 {
+		n.Kept = id.kept(cfg)
+	} else { // it could not be read, so nobody knows whether another was asked for since
+		n.Kept = story.Keep(id.Chosen)
+	}
+	return identity.Named(identity.Seed(cmp.Or(cfg.Seed, id.Seed)), cfg.Model, cfg.PublicIP, id.First, n)
 }
 
 // typed says how the terminals of a session were typed at, from the beginning of their recordings.
@@ -112,15 +145,13 @@ func typed(d *record.Dir) func(session string) evidence.Keys {
 
 // ours are the words that must not be in anything that is given away.
 func ours(cfg *config.Config, id saved) *evidence.Words {
-	names := cfg.Names()
-	names.Kept = id.kept(cfg)
 	more := append([]string{cfg.Sensor, cfg.Admin.Token, cfg.ACME.Email}, append(slices.Clone(cfg.Zones), cfg.NameServer...)...)
 	for _, a := range []netip.Addr{cfg.PublicIP, cfg.PublicIPv6} {
 		if a.IsValid() {
 			more = append(more, a.String())
 		}
 	}
-	return evidence.Ours(identity.Named(identity.Seed(id.Seed), cfg.Model, cfg.PublicIP, id.First, names), time.Now(), more...)
+	return evidence.Ours(machineOf(cfg, id), time.Now(), more...)
 }
 
 func (c *cli) export(args []string) error {
@@ -164,6 +195,7 @@ func (c *cli) export(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", evidenceFile, err)
 	}
+	book.Own = own(cfg, machineOf(cfg, id)) // older versions let some of ours in
 	who := &evidence.Sources{Ignore: cfg.Ignored}
 	if _, err := store.ScanDeeds(c.ctx, filepath.Join(cfg.StateDir, eventDir), from, func(e event.Event) error { who.Write(e); return nil }); err != nil {
 		return err

@@ -393,6 +393,13 @@ func (r recorder) Start(session string, cols, rows int) svc.Recording {
 	return r.Dir.Start(session, cols, rows)
 }
 
+func (r recorder) StartOn(machine, session string, cols, rows int) svc.Recording {
+	if r.full() {
+		return unrecorded{}
+	}
+	return r.Dir.StartOn(machine, session, cols, rows)
+}
+
 type unrecorded struct{}
 
 func (unrecorded) Output([]byte)   {}
@@ -630,7 +637,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if board != nil {
 		addrs = append(addrs, board.Addr())
 		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, Index: index, Prompts: prompts, Evidence: book, Journal: journal, Events: dir(eventDir), EventLog: events, Bus: bus,
-			Active: runner.Active, Recordings: recordings, Samples: os.DirFS(dir(sampleDir)), Quarantine: samples, Turned: runner.Turned, Log: log})
+			Active: runner.Active, Recordings: recordings, Samples: os.DirFS(dir(sampleDir)), Quarantine: samples, Turned: runner.Turned, Machines: machines(m), Log: log})
 		wg.Go(func() {
 			if err := a.Serve(ctx, board); err != nil {
 				log.Error("the dashboard has stopped", "error", err)

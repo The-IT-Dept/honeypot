@@ -84,6 +84,19 @@ type Recorder interface {
 	Start(session string, cols, rows int) Recording
 }
 
+// PlacedRecorder is a Recorder that keeps with a recording on which machine of the site the terminal was.
+type PlacedRecorder interface {
+	StartOn(machine, session string, cols, rows int) Recording
+}
+
+// Record starts a recording of a terminal of the session.
+func (s *Session) Record(r Recorder, cols, rows int) Recording {
+	if p, ok := r.(PlacedRecorder); ok && s.place.Machine != "" {
+		return p.StartOn(s.place.Machine, s.ID, cols, rows)
+	}
+	return r.Start(s.ID, cols, rows)
+}
+
 // Recording receives what crossed the terminal.
 type Recording interface {
 	Output(p []byte)

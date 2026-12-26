@@ -84,11 +84,12 @@ func parsePages() map[string]*template.Template {
 			return min(max(100*n/l[0].Low(), 1), 100)
 		},
 	}
+	funcs["place"], funcs["did"] = report.StagePlace, report.StageDid
 	funcs["kind"] = report.KindTitle
 	funcs["said"] = report.SaidLine
 	funcs["trim"] = strings.TrimSuffix
 	out := map[string]*template.Template{}
-	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "prompts", "samples", "sample", "campaigns", "campaign", "party", "new", "visitors", "login"} {
+	for _, n := range []string{"overview", "live", "sessions", "session", "visit", "lists", "prompts", "samples", "sample", "campaigns", "campaign", "party", "new", "visitors", "login"} {
 		out[n] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(pageFiles, "pages/layout.html", "pages/"+n+".html"))
 	}
 	return out
@@ -382,13 +383,18 @@ func (s *Server) commands(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
-	q := store.Query{Text: r.FormValue("q"), Service: r.FormValue("service"), Interactive: r.FormValue("interactive") != "", Before: before(r), Past: r.FormValue("past")}
+	q := store.Query{Text: r.FormValue("q"), Service: r.FormValue("service"), Machine: r.FormValue("machine"), From: r.FormValue("from"), Interactive: r.FormValue("interactive") != "", Before: before(r), Past: r.FormValue("past")}
 	all := r.FormValue("all") != ""
-	if !all && strings.TrimSpace(q.Text) == "" {
+	if !all && strings.TrimSpace(q.Text) == "" && q.From == "" {
 		q.Rank = store.Asked
 	}
 	l, more := s.o.Index.Search(q)
 	v := url.Values{"q": {q.Text}, "service": {q.Service}}
+	for k, x := range map[string]string{"machine": q.Machine, "from": q.From} {
+		if x != "" {
+			v.Set(k, x)
+		}
+	}
 	for k, on := range map[string]bool{"all": all, "interactive": q.Interactive} {
 		if on {
 			v.Set(k, "1")
@@ -400,7 +406,7 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 		v.Set("past", l[len(l)-1].ID)
 		older = "/sessions?" + v.Encode()
 	}
-	s.show(w, http.StatusOK, "sessions", map[string]any{"Q": q, "All": all, "Services": s.o.Stats.Services(), "N": len(l), "List": l, "Older": older})
+	s.show(w, http.StatusOK, "sessions", map[string]any{"Q": q, "All": all, "Machines": s.o.Machines, "Services": s.o.Stats.Services(), "N": len(l), "List": l, "Older": older})
 }
 
 const (
@@ -442,8 +448,33 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	if s.o.Journal != nil {
 		party = s.o.Journal.Of(id)
 	}
-	s.show(w, http.StatusOK, "session", map[string]any{"Party": party, "Visit": v, "Judged": judged, "Campaign": s.o.Evidence.Of(id), "ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
+	opened, more := s.o.Index.Search(store.Query{From: id, Limit: 20})
+	slices.Reverse(opened)
+	s.show(w, http.StatusOK, "session", map[string]any{"Opened": opened, "MoreOpened": more, "Party": party, "Visit": v, "Judged": judged, "Campaign": s.o.Evidence.Of(id), "ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
 		"Took": x.Last.Sub(x.Start).Round(100 * time.Millisecond)})
+}
+
+// visit is all that the source of a session did in one go, on every machine and over every service, in order of time.
+func (s *Server) visit(w http.ResponseWriter, r *http.Request) {
+	id := event.Cut(r.PathValue("id"), 64)
+	x, _, ok := s.o.Recent.Session(id)
+	if !ok {
+		x, ok = s.o.Index.Find(id)
+	}
+	if !ok {
+		http.Error(w, "There is no such session, or it is older than what is kept.", http.StatusNotFound)
+		return
+	}
+	s.reading.Lock() // it reads whole files, so there is one at a time
+	defer s.reading.Unlock()
+	ctx, stop := context.WithTimeout(r.Context(), maxRead)
+	defer stop()
+	l, more, err := store.ScanVisit(ctx, s.o.Events, id, x.Start, x.Last, 2*maxShown)
+	if err != nil && len(l) == 0 {
+		http.Error(w, "The log could not be read in time. Try it on the server: honeypot sessions -visit "+id, http.StatusServiceUnavailable)
+		return
+	}
+	s.show(w, http.StatusOK, "visit", map[string]any{"ID": id, "Source": x.Source, "Events": l, "More": more || err != nil})
 }
 
 // recording sends a recording to the player as JSON, cleaned of everything but text, colours and cursor movement.

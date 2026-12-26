@@ -206,3 +206,37 @@ func TestWhoseKeyItWas(t *testing.T) {
 		t.Error("a key that is not ours")
 	}
 }
+
+// Who uses a key from its file here has it from nobody, unless he had it when he came.
+func TestUsedFromItsFile(t *testing.T) {
+	const from, key = "192.0.2.1", "SSH private key of alice"
+	login := event.Event{Kind: event.Login, User: "root", Key: "SHA256:aaaa", Machine: "gpu-2", Within: "ssh -i k gpu-2"}
+	for _, x := range []struct {
+		what  string
+		first func(l *Ledger)
+		e     event.Event
+		why   string
+	}{
+		{"from its file", func(*Ledger) {}, login, byFile},
+		{"others were shown it", func(l *Ledger) {
+			l.Took([]string{key}, Taking{From: ip("198.51.100.1"), Session: "o", At: now.Add(-time.Hour)})
+		}, login, byFile},
+		{"he was shown it", func(l *Ledger) { l.Took([]string{key}, Taking{From: ip(from), Session: "s", At: now.Add(-time.Hour)}) }, login, bySame},
+		{"another used it from its file", func(l *Ledger) { l.used(key, "ssh", ip("198.51.100.1"), now, "ssh") }, login, byFile},
+		{"he typed it", func(l *Ledger) { l.Said("redis-cli -a Pewter-0123456789", ip(from)) },
+			event.Event{Kind: event.Command, Command: "AUTH Pewter-0123456789", Within: "redis-cli -a …"}, ""},
+		{"from outside", func(*Ledger) {}, event.Event{Kind: event.Login, Key: "SHA256:aaaa"}, ""},
+	} {
+		l := New(items)
+		x.first(l)
+		x.e.SrcIP, x.e.Time, x.e.Session = ip(from), now, "s"
+		got := l.Watch(&x.e)
+		if len(got) != 1 || got[0].Machine != x.e.Machine {
+			t.Errorf("%s: %+v", x.what, got)
+			continue
+		}
+		if why, _ := got[0].Data["why"].(string); why != x.why || why == byFile && got[0].Data["taken_where"] != x.e.Within {
+			t.Errorf("%s: %v", x.what, got[0].Data)
+		}
+	}
+}

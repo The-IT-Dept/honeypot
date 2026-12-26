@@ -12,6 +12,7 @@ type Filter struct {
 	Source  netip.Prefix
 	Service string
 	Kind    string // and those below it: "persistence" is all of persistence.*
+	Machine string // its name, First or Others
 	Text    string // somewhere in the event, in any case of letters
 }
 
@@ -21,6 +22,8 @@ func (f *Filter) Match(e *event.Event) bool {
 	case f.Source.IsValid() && !f.Source.Contains(e.SrcIP):
 		return false
 	case f.Service != "" && e.Service != f.Service:
+		return false
+	case !onMachine(e.Machine, f.Machine):
 		return false
 	case f.Kind != "" && string(e.Kind) != f.Kind && !strings.HasPrefix(string(e.Kind), f.Kind+"."):
 		return false
@@ -43,7 +46,7 @@ func words(e *event.Event, all bool, f func(string) bool) {
 	if e.Password != "" || e.Kind == event.Login && e.Key == "" {
 		login = or(e.User, "(none)") + " / " + or(e.Password, "(empty)")
 	}
-	for _, s := range [...]string{or(login, e.User), e.Key, e.Client, e.Command, strings.TrimSpace(e.Method + " " + e.Path), e.Host, e.URL, e.UserAgent, e.File, e.SHA256} {
+	for _, s := range [...]string{or(login, e.User), e.Key, e.Client, e.Command, strings.TrimSpace(e.Method + " " + e.Path), e.Host, e.Machine, e.URL, e.UserAgent, e.File, e.SHA256} {
 		if s != "" && !f(s) {
 			return
 		}
