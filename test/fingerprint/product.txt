@@ -166,6 +166,7 @@ elasticsearch	 +(uuid|[0-9]).*|health status index +|OpenJDK 64-Bit Server VM|aa
 irc	 :are supported on this server| :Current (global|local) users: 1, Max: | TOPICLEN=490 AWAYLEN=.*| 00[1235] abc .*| 25[0145] abc .*| 26[56] abc .*| 32[123] abc .*| 37[256] abc :.*| ngircd-26\.1 abBcCFiIoqrRswx abehiIklmMnoOPqQrRstvVz|, running version ngircd-26\.1 \(x86_64/pc/linux-gnu\)
 jupyter	.*(GMT|expires=|username-203-0-113-10|FkFub|IiwgImNvbG9yIj|IsICJ).*
 ray	,(1\.0,node:__internal_head__|object_store_memory),.*|/?(logs|sockets|runtime_resources)/.*|(/logs|/runtime_resources|/sockets/[a-z_]+)? --[a-z-]+[ =].*|[0-9]? ?--[a-z_-]+=.*| RAY_WORKER_DYNAMIC_OPTION_PLACEHOLDER|:6379 --session-name=session_202[0-9]-|(?s:GiB memory.*object_store_memory)|XCJ9fSIsICJpc19leHRlcm5hbF9zdG9yYWdlX3R5cGVfZnMiOiB0cnVlfQ==|/logs/.*
+ray	[a-z-]*(dir|path|name)=/tmp/ray/session_202[0-9]-|/usr/local/lib/python3\.12/dist-packages/ray/[a-z_/]+\.py
 clickhouse	\{"read_rows":.*
 zookeeper	Latency min/avg/max: 0/0\.|\[0\]\(queued=0,recved=1,sent=0\)
 memcached	[0-9]* fetch=(yes|no) cls=[0-9]+ size=[0-9]+|STAT connection_structures 
