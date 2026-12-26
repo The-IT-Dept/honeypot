@@ -502,7 +502,7 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix, within bool) {
 	}
 	switch e.Kind {
 	case event.Login:
-		if !within && text(e, "device") == "" && (e.Password != "" || e.Key != "") {
+		if !within && text(e, "tool") == "" && (e.Password != "" || e.Key != "") {
 			v.guesses = with(v.guesses, digest(e.User, e.Password, e.Key)[:16], 20)
 		}
 	case event.HTTPRequest:

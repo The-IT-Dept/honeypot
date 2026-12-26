@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 )
@@ -20,6 +21,8 @@ type route struct {
 	how     string // he got in, for a session from outside
 	door    string
 	lure    bool
+	user    string
+	at      time.Time
 	bait    string // that the login which comes next is with
 }
 

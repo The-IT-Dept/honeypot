@@ -324,8 +324,8 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		}
 		lure = j.name(e, lure)
 		switch {
-		case within || text(e, "device") != "":
-			if ok {
+		case within || text(e, "tool") != "": // by a program that they ran here
+			if ok && placeOf(e) != "" {
 				as = credential(e, lure)
 			}
 		default:
@@ -341,7 +341,7 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 			}
 			if ok {
 				r := j.route(e.Session)
-				r.how, r.door, r.lure = s.how, s.door, s.lure
+				r.how, r.door, r.lure, r.user, r.at = s.how, s.door, s.lure, clip(e.User), e.Time
 			}
 		}
 	}
@@ -349,8 +349,12 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		b := Bait{Name: clip(text(e, "bait")), In: clip(text(e, "in")), At: e.Time, By: e.SrcIP.Unmap(), Service: strings.Clone(e.Service), Session: strings.Clone(e.Session), TakenBy: clip(text(e, "taken_by")), Taken: clip(text(e, "taken_session")), Where: clip(text(e, "taken_where")), After: int(event.Number(e.Data["after_s"]))}
 		b.Sure, _ = e.Data["sure"].(bool)
 		b.File = b.TakenBy == "" && (b.Where != "" || within && b.In == "a login" && strings.Contains(b.Name, "private key")) // older versions did not say so
-		if b.In == "a login" {
-			j.route(e.Session).bait = b.Name
+		if b.In == "a login" {                                                                                                // of one that comes next, or came just now
+			r := j.route(e.Session)
+			if r.bait = b.Name; r.how != "" && r.user == e.User && e.Time.Sub(r.at) < 2*time.Second && !s.lure {
+				r.how, r.lure, r.bait = clip(over(e)+" "+credential(e, b.Name)+" that was left as bait"), true, ""
+				s.how, s.lure = r.how, true
+			}
 		}
 		if len(s.baits) < 12 && !slices.ContainsFunc(s.baits, func(x Bait) bool { return x.Name == b.Name && x.Service == b.Service }) {
 			s.baits = append(s.baits, b)
@@ -358,9 +362,6 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		}
 		if b.Sure && b.Taken != "" {
 			s.key("session " + b.Taken)
-		}
-		if h.in && !within && !s.lure && b.In == "a login" && strings.Contains(s.how, "password") {
-			s.how, s.lure = clip(over(e)+" as "+e.User+" with the "+b.Name+" that was left as bait"), true
 		}
 	}
 	if e.Kind == event.BaitTaken {
