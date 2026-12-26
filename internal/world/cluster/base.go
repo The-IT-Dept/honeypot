@@ -48,7 +48,7 @@ var given = sync.OnceValue(func() map[string][]string {
 })
 
 // born is when the cluster was made.
-func born(m *identity.Machine) time.Time { return m.Installed.Add(26 * time.Hour) }
+func born(m *identity.Machine) time.Time { return world.ClusterMade(m) }
 
 // Nodes lists the GPU nodes, then the control plane.
 func Nodes(m *identity.Machine) []world.Host {
@@ -99,7 +99,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			if i == 6 {
 				spec = append(spec, "taints", web.A{web.O{"key", "node-role.kubernetes.io/control-plane", "effect", "NoSchedule"}})
 			}
-			add("", h.Name, made, web.O{"metadata", web.O{"labels", labels}, "spec", spec})
+			add("", h.Name, world.Joined(n), web.O{"metadata", web.O{"labels", labels}, "spec", spec})
 			k := &l[len(l)-1]
 			k.Obj = k.Obj.Set("status", web.O{"capacity", size, "allocatable", free, "conditions", conds, "addresses", web.A{web.O{"type", "InternalIP", "address", h.IP.String()}, web.O{"type", "Hostname", "address", h.Name}}, "daemonEndpoints", web.O{"kubeletEndpoint", web.O{"Port", 10250}},
 				"nodeInfo", web.O{"machineID", n.MachineID, "systemUUID", world.SystemUUID(n), "bootID", world.Sysctls(n)["kernel.random.boot_id"], "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})

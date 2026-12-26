@@ -1376,7 +1376,10 @@ loop:
 		}
 		host := p.Deps.Machine.Hostname
 		_, _ = fmt.Fprintf(p.Stdout, "Matching Defaults entries for %s on %s:\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty\n\n"+
-			"User %s may run the following commands on %s:\n    (ALL : ALL) ALL\n", p.User.Name, host, p.User.Name, host)
+			"User %s may run the following commands on %s:\n", p.User.Name, host, p.User.Name, host)
+		if p.User.UID == 0 || slices.Contains(p.User.Groups, "sudo") { // as /etc/sudoers has it
+			_, _ = io.WriteString(p.Stdout, "    (ALL : ALL) ALL\n")
+		}
 		if p.User.UID != 0 {
 			_, _ = io.WriteString(p.Stdout, "    (ALL) NOPASSWD: ALL\n")
 		}

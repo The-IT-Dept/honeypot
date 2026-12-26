@@ -213,6 +213,10 @@ func TestCommands(t *testing.T) {
 	if st, _ = c.ask(4, 0x2d, 200); st != absent {
 		t.Errorf("a sensor that is not there: %#x", st)
 	}
+	gate := world.SwitchAddr(d.Machine, 0).As4()
+	if st, b = c.ask(12, 2, 1, 12, 0, 0); st != 0 || !bytes.HasSuffix(b, gate[:]) {
+		t.Errorf("the way out: %#x % x", st, b)
+	}
 	fru := []byte{}
 	for at := 0; ; at += 16 {
 		st, b := c.ask(10, 0x11, 0, byte(at), byte(at>>8), 16)

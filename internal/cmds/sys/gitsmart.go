@@ -266,7 +266,7 @@ func (s *smart) fetch(ctx context.Context, r git.Repo, want, have []string, shal
 		s.why = "fetch-pack: invalid index-pack output"
 		return false
 	}
-	if !quiet && len(have) == 0 {
+	if !quiet && len(have) == 0 && s.IsTTY(2) {
 		warn(s.Proc, "Receiving objects: 100%% (%d/%[1]d), %.2[2]f KiB | %.2[2]f KiB/s, done.", n, float64(len(pack))/1024)
 	}
 	return true

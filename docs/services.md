@@ -62,7 +62,7 @@ A script that waits in vain for the place it sends things to does nothing more. 
 | `ntfy.sh` | The message, as published |
 | Tunnels of ngrok, Cloudflare, localtonet, `serveo.net` and others | Take what is posted. A GET is only answered with `fetch` |
 | Gmail, Outlook, Yahoo, Amazon SES, SendGrid, Mailgun and others, on 25, 465, 587 and 2525 | A login, which takes any password, and the message |
-| A server of their own | With `fetch`, one that something was fetched from takes what is posted to it with an empty 200, unless the request shows a key. One that is not there stays silent, and what was to go there is recorded all the same |
+| A server of their own | With `fetch`, one that something was fetched from takes what is posted to it with an empty 200, unless the request shows a key. One that is not there stays silent, and what was to go there with `curl`, `wget`, `scp`, `rsync` or `nc … < file` is recorded all the same |
 
 A request to a bot, a webhook or a host that notes who asks is never fetched, whatever `fetch` allows: it would be a message to its owner. Nor is an address that has something of the machine in it, plain or in base64, hexadecimal digits and the like. The version of the kernel in a path is no such thing, since a module that fits is asked for that way.
 

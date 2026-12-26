@@ -3,7 +3,6 @@ package sys
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -146,7 +146,7 @@ func ipmiDo(ctx context.Context, p *shell.Proc, c bmc.Controller, args []string)
 	case "lan print", "lan ":
 		a := c.Addr
 		put(p, "Set in Progress         : Set Complete\nAuth Type Support       : MD5 PASSWORD \nAuth Type Enable        : Callback : MD5 PASSWORD \n                        : User     : MD5 PASSWORD \n                        : Operator : MD5 PASSWORD \n                        : Admin    : MD5 PASSWORD \n                        : OEM      : \nIP Address Source       : Static Address\nIP Address              : "+a.String()+"\nSubnet Mask             : 255.255.255.0\nMAC Address             : "+c.MAC+
-			"\nSNMP Community String   : "+pick(c.Make == bmc.NVIDIA, "AMI", "public")+"\nIP Header               : TTL=0x40 Flags=0x40 Precedence=0x00 TOS=0x10\nBMC ARP Control         : ARP Responses Disabled, Gratuitous ARP Disabled\nDefault Gateway IP      : "+netip.PrefixFrom(a, 24).Masked().Addr().Next().String()+"\nDefault Gateway MAC     : 00:00:00:00:00:00\nBackup Gateway IP       : 0.0.0.0\nBackup Gateway MAC      : 00:00:00:00:00:00\n802.1q VLAN ID          : Disabled\n802.1q VLAN Priority    : 0\nRMCP+ Cipher Suites     : "+pick(bmc.Zero(p.Deps.Machine), "0,3,17", "3,17")+"\n")
+			"\nSNMP Community String   : "+pick(c.Make == bmc.NVIDIA, "AMI", "public")+"\nIP Header               : TTL=0x40 Flags=0x40 Precedence=0x00 TOS=0x10\nBMC ARP Control         : ARP Responses Disabled, Gratuitous ARP Disabled\nDefault Gateway IP      : "+world.SwitchAddr(p.Deps.Machine, 0).String()+"\nDefault Gateway MAC     : 00:00:00:00:00:00\nBackup Gateway IP       : 0.0.0.0\nBackup Gateway MAC      : 00:00:00:00:00:00\n802.1q VLAN ID          : Disabled\n802.1q VLAN Priority    : 0\nRMCP+ Cipher Suites     : "+pick(bmc.Zero(p.Deps.Machine), "0,3,17", "3,17")+"\n")
 	case "lan set":
 		if len(args) > 4 {
 			c.Change(func(s *bmc.State) { s.Mark("lan/"+arg(3), strings.Join(args[4:], " ")) })

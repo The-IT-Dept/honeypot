@@ -154,7 +154,7 @@ func rolePorts(m *identity.Machine) Ports {
 	case "head":
 		return Ports{map[uint16]string{53: "dns", 5000: "mlflow", 5432: "postgres", 6817: "slurmctld", 6819: "slurmdbd"}, map[uint16]string{53: "dns"}}
 	case "storage":
-		tcp = map[uint16]string{2049: "nfs", 9000: "minio", 9001: "minio"}
+		tcp = map[uint16]string{873: "rsync", 2049: "nfs", 9000: "minio", 9001: "minio"}
 	case "git":
 		tcp = map[uint16]string{80: "gitlab", 443: "gitlab", 5000: "registry"}
 	}
@@ -281,7 +281,8 @@ func serverDisks(m *identity.Machine) (l []Disk) {
 	return l
 }
 
-// serverNICs are two ports of 25 gigabits, one of them on the storage network, and one of the board that nobody uses.
+// serverNICs are one of the board, to the switch that all hang from, and two of 25 gigabits, one of them on the storage
+// network.
 func serverNICs(m *identity.Machine) []NIC {
 	st, nfs := StorageNet(m)
 	if m.Role == "storage" {
@@ -289,8 +290,8 @@ func serverNICs(m *identity.Machine) []NIC {
 	}
 	busy := pick(m.Role == "storage", 340.0, 1)
 	oui := m.MAC[:8]
-	l := []NIC{{Name: "eno12399np0", Alt: "enp49s0f0np0", MAC: m.MAC, Driver: "bnxt_en", PCI: "31:00.0", MTU: 1500, Speed: 25000, Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 91240, Tx: 204118},
-		{Name: "eno8303", Alt: "enp4s0f0", MAC: m.Own().MAC("mac/board", oui), Driver: "tg3", PCI: "04:00.0", MTU: 1500},
+	l := []NIC{{Name: Uplink(m), Alt: "enp4s0f0", MAC: m.MAC, Driver: "tg3", PCI: "04:00.0", MTU: 1500, Speed: 1000, Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 91240, Tx: 204118},
+		{Name: "eno12399np0", Alt: "enp49s0f0np0", MAC: m.Own().MAC("mac/board", oui), Driver: "bnxt_en", PCI: "31:00.0", MTU: 1500},
 		{Name: "eno12409np1", Alt: "enp49s0f1np1", MAC: m.Own().MAC("mac/stor", oui), Driver: "bnxt_en", PCI: "31:00.1", MTU: 9000, Speed: 25000, Addr: st, Up: true, Rx: 61e3 * busy, Tx: 204e3 * busy}}
 	if Clustered(m) {
 		l = append(l, overlayNICs(m)...)
@@ -416,7 +417,7 @@ func (b *builder) server() {
 		b.control()
 	}
 	n := NICs(m)
-	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n",
+	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      emit-lldp: true\n      addresses: [%s]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n",
 		n[0].Name, n[0].Addr, m.Gateway, m.Domain, pick(m.Role == "head", m.Gateway, Peers(m)[Head].IP), n[2].Name, n[2].Addr))
 	history := func(home string, id int, l ...string) {
 		t.Add(home+"/.bash_history", &vfs.Node{Mode: 0o600, UID: id, GID: id, MTime: b.atWork(m.Boot, 3600+m.Own().Int("history", 9000)), Data: []byte(habit(m, home, l...))})

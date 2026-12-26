@@ -15,10 +15,12 @@ func (m *Machine) Another(role, name string, ip netip.Addr, mac string, gpus boo
 	c.Hostname, c.PrivateIP, c.MAC = name, ip, mac
 	c.PublicIP = netip.Addr{}
 	c.MachineID = c.own.Hex("machine-id", 32)
-	// It was started some weeks before or after m, and is as old.
+	// It was started some weeks before or after m. What the others need was there first, and the machines like m came with
+	// it: all of them were up by the time their cluster was made.
 	c.Boot = c.Main.First.Add(time.Duration(c.own.Int("uptime", 16*24*3600)-9*24*3600) * time.Second)
-	c.First, c.Installed = c.Boot, c.Boot.Add(-time.Duration(25*24*3600+c.own.Int("installed", 90*24*3600))*time.Second)
+	c.First, c.Installed = c.Boot, c.Main.Installed.Add(-time.Duration(24*3600+c.own.Int("installed", 12*24*3600))*time.Second)
 	if gpus {
+		c.Installed = c.Main.Installed.Add(time.Duration(c.own.Int("installed", 20*3600)-10*3600) * time.Second)
 		c.Serial, c.GPUs = "166"+c.own.Digits("serial", 10), nil
 		for i, g := range c.Main.GPUs {
 			l := fmt.Sprintf("gpu/%d", i)

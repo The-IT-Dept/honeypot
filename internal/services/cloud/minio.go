@@ -121,8 +121,12 @@ func buckets(r *web.Req) map[string][]object {
 	}
 	// The big ones are copies of what is on the disk of the machine.
 	copied := func(bucket, dir string) {
-		for _, i := range stocked(r).StockIn(dir) {
-			out[bucket] = append(out[bucket], object{key: path.Base(dir) + "/" + i.Name, size: i.Len(), at: i.MTime.UTC().Truncate(time.Second), disk: i.Path})
+		for n, i := range stocked(r).StockIn(dir) {
+			t := i.MTime.UTC().Truncate(time.Second)
+			if t.Before(m.Installed) { // it was brought here when there was a bucket for it
+				t = at(3).Add(time.Duration(n)*4*time.Minute + time.Duration(m.Seed.Int("minio/"+i.Name, 90_000))*time.Millisecond)
+			}
+			out[bucket] = append(out[bucket], object{key: path.Base(dir) + "/" + i.Name, size: i.Len(), at: t, disk: i.Path})
 		}
 	}
 	if m.Serves() { // the site's, where MLflow and Terraform keep what they have

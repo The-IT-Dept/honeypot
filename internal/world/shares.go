@@ -18,6 +18,7 @@ type Share struct {
 
 // Shares are the modules of /etc/rsyncd.conf. The weights are the ones that anybody may copy. On most
 // installs somebody has also opened a place for scratch files to all, which is what those who drop things look for.
+// The file server has what it exports.
 func Shares(m *identity.Machine) []Share {
 	pl := placesOf(m)
 	s, say := m.Story, func(what string, choices ...string) string { return m.Pick("rsync/"+what, choices...) }
@@ -27,6 +28,11 @@ func Shares(m *identity.Machine) []Share {
 		{name("checkpoints"), say("checkpoints", "training checkpoints", s.Codename(0)+" checkpoints", "ckpt sync between nodes", "checkpoints, ask "+s.People[2].First, "current runs"), pl.Ckpt, false, true},
 		{name("datasets"), say("datasets", "tokenised datasets", "training data", "corpora for "+s.Codename(0), "shards, do not edit", s.Team+" data"), pl.Data, false, true},
 		{name("homes"), say("homes", "nightly home backups", "home directories", "/home for "+s.Host("backup"), "user data", "homes, "+s.Hostname), "/home", false, true},
+	}
+	if m.Role == "storage" {
+		l = []Share{l[0], l[1], l[3]}
+		l[0].Dir, l[1].Dir, l[2].Dir = "/export/models", "/export/models/ckpt", "/export/home"
+		return l
 	}
 	if m.Seed.Int("rsync/open", 4) > 0 {
 		l = append(l, Share{name("scratch"), say("scratch", "scratch space", "shared scratch, cleaned on Sundays", "drop files here", "temporary, no backup", "tmp for "+s.Team), pl.Scratch, true, true})

@@ -20,7 +20,7 @@ services:
       #   docker run --rm ghcr.io/the-it-dept/honeypot:latest init - > honeypot.yaml
       # - ./honeypot.yaml:/etc/honeypot/honeypot.yaml:ro
     # The groups are those of the configuration. Publish the ports that are on in it, and no others: a honeypot with
-    # just these fourteen looks like everybody's who started this file as it is.
+    # just these thirteen looks like everybody's who started this file as it is.
     ports:
       # gpu-server
       - "22:22"

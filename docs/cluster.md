@@ -39,7 +39,7 @@ A controller has the last number of its server: `cuda-51` is `10.69.202.81`, and
 | Bastion | A Squid proxy (3128), by which `apt` on the others goes out. It answers for the places outside that the pretence has pages for, such as those that packages come from, and refuses the rest |
 | Monitor | Prometheus (9090), Alertmanager (9093), Grafana (3000) |
 | Head | BIND (53), the Kubernetes API (6443), etcd (2379), Slurm (6817, 6819), MLflow (5000), PostgreSQL (5432) with the databases of MLflow, the LiteLLM proxy and the organisation's own product, the kubelet and kube-proxy's health |
-| File server | NFS (2049, 111), MinIO (9000, 9001) with the files of MLflow's runs |
+| File server | NFS (2049, 111), rsync with the same models and checkpoints (873), MinIO (9000, 9001) with the files of MLflow's runs |
 | Git server | GitLab (443, 80), a container registry (5000) |
 | Switches | No exporter. `ssh` with EOS's command line, and its HTTP API (443) |
 | Controllers | No exporter. `ssh`, a web page and Redfish (443, 80), IPMI (623/udp); on some makes the ports of the remote console too |

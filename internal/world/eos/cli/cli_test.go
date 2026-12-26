@@ -106,3 +106,36 @@ func TestBuildOnce(t *testing.T) {
 		t.Error(s)
 	}
 }
+
+// What the switch says of who is behind a port is what the machine there says of itself: the card, and that nothing was
+// heard from it before it was started.
+func TestThePortsAreTheMachines(t *testing.T) {
+	c := seat(t)
+	m := c.D.Machine
+	l := c.says(t, "show lldp neighbors")
+	for _, h := range world.Peers(m)[:10] {
+		n := world.Neighbour(m, h.IP)
+		row := ""
+		for x := range strings.Lines(l) {
+			if strings.Contains(x, " "+h.Name+".") {
+				row = x
+			}
+		}
+		if !strings.Contains(row, " "+world.Uplink(n)+" ") {
+			t.Errorf("%s has its cable in %s, and the switch says %q", h.Name, world.Uplink(n), row)
+		}
+		for _, x := range c.arps() {
+			if x.at == h.IP && x.since.Before(n.Boot) {
+				t.Errorf("%s came at %v, and was started at %v", h.Name, x.since, n.Boot)
+			}
+		}
+	}
+	for _, x := range world.NICs(world.Neighbour(m, world.Peers(m)[world.Head].IP)) {
+		if x.Up && x.Addr.Addr() == world.Peers(m)[world.Head].IP && x.Speed != 1000 {
+			t.Errorf("a port of a gigabit and a card that runs at %d", x.Speed)
+		}
+	}
+	if s := c.says(t, "show ip route"); !strings.Contains(s, "Management1") {
+		t.Errorf("no way to the controllers: %s", s)
+	}
+}

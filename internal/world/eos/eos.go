@@ -30,15 +30,13 @@ func All(m *identity.Machine) []Switch {
 	s := m.Seed
 	stem := []string{"leaf", "tor-", "sw-", "leaf-", "eth-sw", "lf"}[s.Int("eos/stem", 6)]
 	pattern := []string{"%s%d", "%s%02d"}[s.Int("eos/width", 2)]
-	models := []string{"DCS-7050TX3-48C8-F", "DCS-7020TR-48-F", "DCS-7010TX-48-F"}
+	models := []string{"DCS-7010T-48-F", "DCS-7020TR-48-F", "DCS-7010TX-48-F"}
 	versions := []string{"4.28.3M", "4.27.6M", "4.29.2F", "4.30.1F"}
 	model, version := models[s.Int("eos/model", len(models))], versions[s.Int("eos/version", len(versions))]
-	n := world.BMC(m).As4()
 	var l []Switch
 	for i := range 2 {
 		at := fmt.Sprint("eos/", i)
-		n[3] = byte(240 + s.Int("eos/addr", 12) + i) //nolint:gosec // below 256
-		w := Switch{Name: fmt.Sprintf(pattern, stem, i+1), Model: model, Serial: "JPE" + s.Digits(at+"/serial", 8), MAC: s.MAC(at+"/mac", "00:1c:73"), Version: version, Addr: netip.AddrFrom4(n), Index: i,
+		w := Switch{Name: fmt.Sprintf(pattern, stem, i+1), Model: model, Serial: "JPE" + s.Digits(at+"/serial", 8), MAC: s.MAC(at+"/mac", "00:1c:73"), Version: version, Addr: world.SwitchAddr(m, i), Index: i,
 			Build: fmt.Sprintf("%s-%s.%s", version, s.Digits("eos/build", 8), strings.ReplaceAll(version, ".", "")), Default: s.Int("eos/default", 3) > 0}
 		if i == 0 {
 			w.MAC, w.Gateway = s.MAC("mac/gw", "00:1c:73"), m.Gateway

@@ -25,7 +25,7 @@ func subscribe(id byte, filter string) string {
 var supply, setpoint, inlet, cool = func() (a, b, c, d string) {
 	x, _, stop := testkit.Deps()
 	defer stop()
-	l := (&service{d: x}).topics()
+	l := (&service{d: x}).topics(x.Machine)
 	i := slices.IndexFunc(l, func(t [2]string) bool { return !strings.HasPrefix(t[0], "$") })
 	return l[i][0], l[i+2][0], l[i+6][0], x.Machine.Story.Name(story.Topic, "cooling")
 }()

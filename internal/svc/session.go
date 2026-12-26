@@ -3,6 +3,7 @@ package svc
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"hash/maphash"
 	"maps"
 	"net/netip"
@@ -77,6 +78,17 @@ func (s *Session) From() netip.Addr {
 		return s.place.From
 	}
 	return s.Src.Addr()
+}
+
+// FromPort is the port that the machine at this end sees him come from. Each connection between machines has one of its
+// own.
+func (s *Session) FromPort() uint16 {
+	if s.place.From.IsValid() {
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(s.ID))
+		return uint16(32768 + h.Sum32()%28232) //nolint:gosec // what Linux takes them from, below 61000
+	}
+	return s.Src.Port()
 }
 
 // SetPersona names who the service is posing as ("linux", "windows"); it goes on later events.

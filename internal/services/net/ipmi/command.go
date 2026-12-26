@@ -8,6 +8,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
 
@@ -363,6 +364,7 @@ func pad(s string, n int) []byte { b := make([]byte, n); copy(b, s); return b }
 
 func (s *service) lan(param byte) []byte {
 	a := s.u.Addr.As4()
+	gate := world.SwitchAddr(s.d.Machine, 0).As4()
 	var mac [6]byte
 	_, _ = fmt.Sscanf(s.u.MAC, "%02x:%02x:%02x:%02x:%02x:%02x", &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5])
 	community := map[string]string{bmc.NVIDIA: "AMI"}[s.u.Make]
@@ -374,7 +376,7 @@ func (s *service) lan(param byte) []byte {
 	if s.zero {
 		suites, privs = []byte{0, 0, 3, 17}, []byte{0, 0x44, 4, 0, 0, 0, 0, 0, 0}
 	}
-	v := map[byte][]byte{0: {0}, 1: {0x14}, 2: {0x14, 0x14, 0x14, 0x14, 0}, 3: a[:], 4: {1}, 5: mac[:], 6: {255, 255, 255, 0}, 7: {0x40, 0x40, 0x10}, 10: {0}, 12: {a[0], a[1], a[2], 1}, 13: make([]byte, 6), 14: {0, 0, 0, 0}, 15: make([]byte, 6),
+	v := map[byte][]byte{0: {0}, 1: {0x14}, 2: {0x14, 0x14, 0x14, 0x14, 0}, 3: a[:], 4: {1}, 5: mac[:], 6: {255, 255, 255, 0}, 7: {0x40, 0x40, 0x10}, 10: {0}, 12: gate[:], 13: make([]byte, 6), 14: {0, 0, 0, 0}, 15: make([]byte, 6),
 		16: pad(community, 18), 20: {0, 0}, 21: {0}, 22: {byte(len(suites) - 1)}, 23: suites, 24: privs}[param]
 	if v == nil {
 		return []byte{0x80}

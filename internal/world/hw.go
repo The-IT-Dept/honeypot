@@ -122,7 +122,7 @@ func (n NIC) Broadcast() string {
 
 // Uplink is the name of the interface that holds the machine's private address.
 func Uplink(m *identity.Machine) string {
-	return pick(m.Serves(), "eno12399np0", pick(B300(m), "eno1", "eno3"))
+	return pick(m.Serves(), "eno8303", pick(B300(m), "eno1", "eno3"))
 }
 
 // StorageNet is the machine's address on the storage network, and the file server's.
@@ -145,7 +145,7 @@ func NICs(m *identity.Machine) []NIC {
 		return fmt.Sprintf("%02x:%02x:%02x", m.Own().Int(fmt.Sprint("mac/veth/a", n), 64)<<2|2, m.Own().Int(fmt.Sprint("mac/veth/b", n), 256), m.Own().Int(fmt.Sprint("mac/veth/c", n), 256))
 	}
 	up := NIC{Name: Uplink(m), Alt: pick(B300(m), "enp42s0", "enp11s0"), MAC: m.MAC, Driver: pick(B300(m), "igb", "ixgbe"),
-		PCI: pick(B300(m), "2a:00.0", "0b:00.0"), MTU: 1500, Speed: pick(B300(m), 1000, 10000), Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 48213, Tx: 130771}
+		PCI: pick(B300(m), "2a:00.0", "0b:00.0"), MTU: 1500, Speed: 1000, Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 48213, Tx: 130771}
 	l := []NIC{up,
 		{Name: pick(B300(m), "enp83s0f1np1", "enp41s0f1np1"), MAC: m.Own().MAC("mac/stor2", oui), Driver: "mlx5_core", PCI: pick(B300(m), "53:00.1", "29:00.1"), MTU: 1500},
 		{Name: pick(B300(m), "enp204s0f1np1", "enp170s0f1np1"), MAC: m.Own().MAC("mac/stor", oui), Driver: "mlx5_core", PCI: pick(B300(m), "cc:00.1", "aa:00.1"),
@@ -481,6 +481,13 @@ func InstalledOTA(m *identity.Machine) time.Time { return m.Boot.Add(-11 * time.
 
 // BMC is the address of the machine's management controller, on its own network.
 func BMC(m *identity.Machine) netip.Addr { return bmcOf(m.PrivateIP) }
+
+// SwitchAddr is where switch i is managed, on the network of the management controllers. The first is their gateway.
+func SwitchAddr(m *identity.Machine, i int) netip.Addr {
+	a := BMC(m.Front()).As4()
+	a[3] = byte(240 + m.Seed.Int("eos/addr", 12) + i) //nolint:gosec // below 256
+	return netip.AddrFrom4(a)
+}
 
 func bmcOf(ip netip.Addr) netip.Addr {
 	a := ip.As4()
