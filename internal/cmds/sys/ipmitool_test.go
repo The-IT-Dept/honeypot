@@ -56,12 +56,12 @@ func TestTheEventLogEndsNow(t *testing.T) {
 func TestDevicesHaveSessionsOfTheirOwn(t *testing.T) {
 	b := newSeat(t)
 	u := bmc.All(b.d.Machine)[0]
-	b.run("curl -sk -m 5 https://" + u.Addr.String() + "/redfish/v1/")
+	b.run("curl -sk https://" + u.Host + "-bmc/redfish/v1/")
+	b.run("srun hostname")
 	if l := b.events(event.ConnOpen); len(l) == 0 || l[len(l)-1].Machine != u.Host+"-bmc" || l[len(l)-1].Data["from_session"] == nil {
 		t.Errorf("%+v", l)
 	}
-	b.run("srun hostname")
 	if len(b.events(Job)) != 1 || len(b.events(Container)) > 0 {
-		t.Errorf("%+v", b.events(Container))
+		t.Errorf("srun: %+v, %+v", b.events(Job), b.events(Container))
 	}
 }
