@@ -33,6 +33,10 @@ func TestIpmitool(t *testing.T) {
 	b.has("ipmitool -I lanplus -H "+own+" -U helper -P Example-1 chassis power status", "Chassis Power is on")
 	b.has("ipmitool -I lanplus -H "+own+" -U admin -P '"+world.Bait(m).IPMI+"' user list", "helper")
 	b.has("ipmitool -I lanplus -H "+own+" -U helper -P wrong mc info", "RAKP 2 HMAC is invalid", "Unable to establish")
+	at := " -H " + bmc.All(m)[1].Addr.String() + " -U admin -P "
+	b.has("ipmitool -I lanplus"+at+"first chassis power status", "is on") // as at the front door
+	b.has("ipmitool -I lanplus"+at+"'"+world.Bait(m).IPMI+"' chassis power status", "is on")
+	b.has("ipmitool -I lanplus"+at+"third chassis power status", "RAKP 2 HMAC is invalid")
 	if l := b.events("persistence.account"); len(l) == 0 || l[0].User != "helper" {
 		t.Errorf("the new account was not recorded: %v", l)
 	}

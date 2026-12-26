@@ -33,6 +33,7 @@ type service struct {
 	zero bool // lets anybody in who asks for no proof, as they all did once
 	mu   sync.Mutex
 	m    map[uint32]*session // by the number that this side gave it
+	left map[string]bool     // who went away from an answer that was signed with the accepted password, not the noted one
 }
 
 // session is one, from the first question for it.
@@ -382,6 +383,7 @@ func (s *service) rakp1(p *svc.Packet, b []byte) ([]byte, bool) {
 	if x.up {
 		return []byte{b[0], 2, 0, 0, 0, 0, 0, 0}, true
 	}
+	pass = s.other(p, user, pass)
 	x.user, x.pass, x.level = user, pass, or(b[24]&15, limit)
 	x.key, x.theirs, x.ours = make([]byte, 20), bytes.Clone(b[8:24]), make([]byte, 16)
 	_, _ = rand.Read(x.ours)
@@ -394,6 +396,40 @@ func (s *service) rakp1(p *svc.Packet, b []byte) ([]byte, bool) {
 	}
 	return reply, true
 }
+
+// other is the password to sign with: this side does so first, and a client that knows another goes away without a word.
+// Two are right on some controllers, so whoever comes back finds the one that was not tried the last time.
+func (s *service) other(p *svc.Packet, user, pass string) string {
+	noted, ok := s.see(p).Noted(user)
+	if !ok || noted == pass {
+		return pass
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := p.Sess.Src.Addr().String() + " " + user
+	turn := s.left[k]
+	if s.left == nil || len(s.left) >= maxLeft && !turn {
+		s.left = map[string]bool{}
+	}
+	s.left[k] = !turn
+	if turn {
+		return noted
+	}
+	return pass
+}
+
+// settle keeps the password that a client has just proved for its next session.
+func (s *service) settle(x *session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if k := x.src.Addr().String() + " " + x.user; s.left != nil {
+		if _, ok := s.left[k]; ok {
+			s.left[k] = !s.left[k]
+		}
+	}
+}
+
+const maxLeft = 4096
 
 // rakp3 is from somebody who knows the password, or from one who found that the answer was signed with another.
 func (s *service) rakp3(p *svc.Packet, b []byte) ([]byte, bool) {
@@ -428,6 +464,7 @@ func (s *service) rakp3(p *svc.Packet, b []byte) ([]byte, bool) {
 		wire.Login(p.Sess, x.user, "", true, "method", "cipher zero")
 		return head, true
 	}
+	s.settle(x)
 	wire.Login(p.Sess, x.user, x.pass, true, "method", "RAKP")
 	x.sik = sign(x.hash(), x.key, x.theirs, x.ours, x.role)
 	x.k1, x.k2 = sign(x.hash(), x.sik, bytes.Repeat([]byte{1}, 20)), sign(x.hash(), x.sik, bytes.Repeat([]byte{2}, 20))
