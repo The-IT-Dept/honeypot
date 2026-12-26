@@ -129,6 +129,8 @@ func (p *owuiPlugin) load(r *web.Req) (code int, why string) {
 			p.code = p.given
 		case "kind":
 			kind = text
+		case "looks":
+			p.looks = owuiLooksOf(text)
 		case "refused":
 			v, _ := web.Parse([]byte(text))
 			code, why = web.Int(v, 400, 200, 599, "0"), web.Str(v, "1")
@@ -210,9 +212,8 @@ func owuiPipes(r *web.Req) (l []owuiPlugin) {
 var owuiKeeps = []string{"session_id", "chat_id", "id", "message_ids", "parent_id", "user_message", "parent_message", "background_tasks", "features", "variables", "chat_variables", "filter_ids", "tool_ids", "files", "folder_id",
 	"machine_id", "terminal_id", "skill_ids", "params", "metadata", "queue", "new_chat", "assistant_message_id", "regeneration_message_id", "automation_id", "machine_cwd", "terminal_cwd"}
 
-// owuiPipe has a pipe answer a chat. p is a copy of it, so nobody has the lock while it runs.
-func owuiPipe(r *web.Req, u owuiUser, p owuiPlugin, name string) {
-	in, _ := parsed(r).(web.O)
+// owuiAbout is what a function is told of the request that it is called for: of a chat with a model of that name.
+func owuiAbout(r *web.Req, u owuiUser, p owuiPlugin, in web.O, name string) web.O {
 	body := web.O{}
 	for i := 0; i+1 < len(in); i += 2 {
 		if k, _ := in[i].(string); !slices.Contains(owuiKeeps, k) {
@@ -236,10 +237,15 @@ func owuiPipe(r *web.Req, u owuiUser, p owuiPlugin, name string) {
 		"timezone", nil, "presence_state", nil, "status_emoji", nil, "status_message", nil, "status_expires_at", nil, "info", nil, "settings", nil, "oauth", nil, "scim", nil, "archived_at", nil, "archived_by", nil,
 		"last_active_at", r.Now.Unix(), "updated_at", u.at.Unix(), "created_at", u.at.Unix()}
 	base := "http://" + r.Host + "/"
-	about := web.O{"body", body, "valves", p.valves, "mine", p.mine, "request", web.O{"headers", head, "url", base + strings.TrimPrefix(r.URL.String(), "/"), "base", base, "from", r.Sess.Src.Addr().String(), "port", int64(r.Sess.Src.Port())},
+	return web.O{"body", body, "valves", p.valves, "mine", p.mine, "request", web.O{"headers", head, "url", base + strings.TrimPrefix(r.URL.String(), "/"), "base", base, "from", r.Sess.Src.Addr().String(), "port", int64(r.Sess.Src.Port())},
 		"extra", web.O{"__event_emitter__", nil, "__event_call__", nil, "__chat_id__", or("chat_id", nil), "__session_id__", or("session_id", nil), "__message_id__", or("id", nil), "__task__", nil, "__task_body__", nil,
 			"__files__", or("files", web.A{}), "__user__", user, "__metadata__", meta, "__oauth_token__", nil, "__tools__", web.O{}}}
+}
 
+// owuiPipe has a pipe answer a chat. p is a copy of it, so nobody has the lock while it runs.
+func owuiPipe(r *web.Req, u owuiUser, p owuiPlugin, name string) {
+	in, _ := parsed(r).(web.O)
+	about := owuiAbout(r, u, p, in, name)
 	id, now, stream := name+"-"+web.UUID(), time.Now().Unix(), web.Bool(in, "stream")
 	whole := func(kind string) web.O { // what every answer begins with
 		return web.O{"id", id, "created", now, "model", name, "choices", web.A{web.O{"index", 0, "logprobs", nil, "finish_reason", nil}}, "object", kind}

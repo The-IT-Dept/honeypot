@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // What the commands and the services need of each other. Neither may import the other: the commands' tests run against
@@ -31,7 +30,7 @@ var (
 	// log in to.
 	Unit func(d svc.Deps, s *svc.Session) string
 	// Cgroups makes what is in /sys/fs/cgroup for a login. It is called with the files locked, as what it returns is.
-	Cgroups func(s *Sys) vfs.Live
+	Cgroups func(s *Sys) Groups
 	// OutOfMemory is told of a program just before it is killed for what it has cost, for the logs to say what a kernel
 	// would: that its control group was out of memory.
 	OutOfMemory func(s *Sys, v Victim)

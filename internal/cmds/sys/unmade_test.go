@@ -85,6 +85,16 @@ python3 /tmp/versions.py`
 	}
 }
 
+// The rsync daemon begins as well.
+func TestTheGreetingOfRsyncTakesNoMachine(t *testing.T) {
+	b := newSeat(t)
+	a := world.Peers(b.d.Machine)[world.Storage].IP
+	b.wants(fmt.Sprintf(`python3 -c "import socket; s = socket.create_connection(('%s', 873), 0.2); print(s.recv(100))"`, a), "b'"+strings.TrimSuffix(world.RsyncGreeting, "\n")+"\\n'\n")
+	if box.Made(b.d, a) {
+		t.Error("the file server was made for its greeting")
+	}
+}
+
 // Whoever says something to one gets an answer from it, and so does whoever waits for it to begin.
 func TestAMachineIsMadeForWhoeverTalksToIt(t *testing.T) {
 	b := newSeat(t)
@@ -93,7 +103,7 @@ func TestAMachineIsMadeForWhoeverTalksToIt(t *testing.T) {
 		2:             {"printf 'GET / HTTP/1.0\\r\\n\\r\\n' | nc -w 3 %s 9100", "Node Exporter"},
 		0:             {"python3 -c \"import socket; s = socket.create_connection(('%s', 10250), 5); s.sendall(b'GET / HTTP/1.0\\r\\n\\r\\n'); print(s.recv(100))\"", "b'HTTP/1.0 400"},
 		1:             {"curl -sk https://%s:10250/healthz", "ok"},
-		world.Storage: {"sleep 0.5 | nc -w 1 %s 873", ""}, // which says nothing, but could
+		world.Storage: {"sleep 0.5 | nc -w 1 %s 9000", ""}, // which says nothing, but could
 	} {
 		a := peers[i].IP
 		out := b.run(fmt.Sprintf(x.line, a))

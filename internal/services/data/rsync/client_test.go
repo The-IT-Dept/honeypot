@@ -3,6 +3,7 @@ package rsync
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -45,5 +47,27 @@ func TestTheClientAsksTheDaemon(t *testing.T) {
 				t.Errorf("%s: no %q in\n%s", x.line, w, out.String())
 			}
 		}
+	}
+}
+
+// The file server of the site greets before it is there, and what it says once it is made goes on from that.
+func TestTheFileServerGreetsOnce(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(func() { stop(); box.Forget(d) })
+	ask := func(line string) string {
+		var out bytes.Buffer
+		ctx, cancel := context.WithTimeout(t.Context(), raced.Limit(10*time.Second))
+		defer cancel()
+		shell.New(shell.Options{Deps: d, Sess: svc.NewSession(d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22), User: "root", Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out}).Run(ctx, line)
+		return out.String()
+	}
+	a := world.Peers(d.Machine)[world.Storage].IP
+	list := fmt.Sprintf("printf '@RSYNCD: 31.0\\n\\n' | nc -w 5 %s 873", a)
+	first := ask(list)
+	if !box.Made(d, a) {
+		t.Error("it was not made")
+	}
+	if again := ask(list); again != first || !strings.HasPrefix(first, greeting) || strings.Count(first, "31.0") != 1 || !strings.HasSuffix(first, "\n@RSYNCD: EXIT\n") {
+		t.Errorf("the first time\n%s\nand the second\n%s", first, again)
 	}
 }

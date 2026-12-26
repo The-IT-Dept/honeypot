@@ -57,14 +57,26 @@ var ears = struct {
 
 // Listen has the program p listen on what l says. Close ends it.
 func (p *Proc) Listen(at Ear) (*Listener, error) {
-	x, err := p.listen(at)
+	x, err := p.listen(at, p.recorded)
 	if err == nil {
 		p.heard(x)
 	}
 	return x, err
 }
 
-func (p *Proc) listen(at Ear) (*Listener, error) {
+// Forward has the sshd of a login, the process pid, listen for "ssh -R" of the visitor's own client. That is no program
+// of theirs that would come back after a restart, and the port is on the loopback address, as GatewayPorts is off. One
+// login asks for one after the other.
+func (s *Sys) Forward(pid int, port uint16) (*Listener, error) {
+	p := &Proc{Sys: s, PID: pid}
+	fd, l := 9, s.Listeners()
+	for slices.ContainsFunc(l, func(x *Listener) bool { return x.FD == fd && slices.Contains(x.PIDs(), pid) }) {
+		fd++
+	}
+	return p.listen(Ear{Addr: netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), port), FD: fd, Backlog: 128}, func(uint16) func() { return func() {} })
+}
+
+func (p *Proc) listen(at Ear, recorded func(port uint16) (gone func())) (*Listener, error) {
 	home := p.overlay()
 	ears.Lock()
 	defer ears.Unlock()
@@ -79,7 +91,7 @@ func (p *Proc) listen(at Ear) (*Listener, error) {
 	if p.Sh != nil {
 		x.of = p.Sh.lim
 	}
-	gone := p.recorded(at.Addr.Port())
+	gone := recorded(at.Addr.Port())
 	hide := p.Procs.holds(p.PID, at.FD, fmt.Sprintf("socket:[%d]", x.node))
 	x.close = sync.OnceFunc(func() {
 		close(x.over)

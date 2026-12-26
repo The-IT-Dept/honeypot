@@ -7,6 +7,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // OnDown calls off what a source has planned for later: a restart that comes first is that one.
@@ -37,7 +38,7 @@ func down(d svc.Deps, src netip.Addr, away time.Duration) {
 	OnDown(d, src)
 	now := time.Now()
 	d.TakeDown(src, now.Add(away))
-	Restart(d, src, now, now.Add(away-ServesAfter).UTC().Truncate(time.Second), "dmesg", "links", "modules", "mounts", "mux", "nft", "nvsmi")
+	Restart(d, src, now, now.Add(away-ServesAfter).UTC().Truncate(time.Second), world.Settings, "dmesg", "links", "modules", "mounts", "mux", "nft", "nvsmi")
 }
 
 // Powered reports whether the machine has power: one that restarts has.

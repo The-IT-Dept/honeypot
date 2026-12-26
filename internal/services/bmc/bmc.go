@@ -284,8 +284,8 @@ func fetch(ctx context.Context, d svc.Deps, sess *svc.Session, link string, e ev
 		if d.Quarantine != nil {
 			e.SHA256, _ = d.Quarantine.Put(b)
 		}
-	} else if !errors.Is(err, svc.ErrFetchRefused) {
-		e.Data["outcome"] = "failed: " + event.Cut(err.Error(), 200)
+	} else {
+		e.Data["outcome"] = svc.NotFetched(err)
 	}
 	sess.Log(e)
 }

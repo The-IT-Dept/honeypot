@@ -155,7 +155,7 @@ type login struct {
 	envs  int  // variables recorded
 	agent bool // it has asked for its keys to be passed on
 
-	listens map[string]bool // the ends of tunnels that it has asked for
+	listens map[string]func() // the ends of tunnels that it has asked for, and what closes each
 	shell   func() *shell.Shell
 }
 
@@ -535,6 +535,9 @@ func (l *login) requests() {
 		default:
 			_ = r.Reply(false, nil)
 		}
+	}
+	for _, closes := range l.listens {
+		closes()
 	}
 }
 

@@ -304,7 +304,7 @@ sed: sed
 tar: tar
 gzip: gzip gunzip zcat gzexe zgrep zless zmore znew
 hostname: hostname domainname dnsdomainname nisdomainname ypdomainname
-iproute2: ip ss tc bridge rtmon ctstat lnstat nstat rtacct
+iproute2: ip ss tc bridge rdma rtmon ctstat lnstat nstat rtacct
 kmod: kmod lsmod modprobe insmod rmmod depmod modinfo
 systemd: systemctl journalctl systemd systemd-analyze systemd-run systemd-journald systemd-logind systemd-networkd hostnamectl timedatectl localectl loginctl busctl systemd-cat systemd-tmpfiles
 systemd-resolved: systemd-resolved resolvectl

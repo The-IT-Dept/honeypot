@@ -31,7 +31,7 @@ func init() {
 	sys.RsyncServer = Remote
 }
 
-const greeting = "@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n"
+const greeting = world.RsyncGreeting
 
 type service struct{ d svc.Deps }
 

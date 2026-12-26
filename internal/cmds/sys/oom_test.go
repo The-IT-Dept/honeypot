@@ -217,3 +217,90 @@ func TestControlGroups(t *testing.T) {
 	}
 	b.has("docker run --rm ubuntu:24.04 sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events; ls /sys/fs/cgroup/memory.current /sys/fs/cgroup/pids.peak'", "max\nlow 0\n", "oom_kill 0\n", "/sys/fs/cgroup/memory.current\n/sys/fs/cgroup/pids.peak\n")
 }
+
+const slice = "/sys/fs/cgroup/user.slice/user-0.slice/"
+
+// What somebody writes to memory.max holds from then on, as the kernel reads it, and only for whoever wrote it.
+func TestMemoryLimitsCanBeWritten(t *testing.T) {
+	b := newSeat(t)
+	was := b.run("cat " + slice + "memory.max")
+	b.wants("cd "+slice+"; for v in 2G 0x40000000 1000000001 max; do echo $v > memory.max; cat memory.max; done; echo > memory.high; cat memory.high; echo 700M > memory.high; cat memory.high; printf 90 > pids.max; cat pids.max",
+		"2147483648\n1073741824\n999997440\nmax\n0\n734003200\n90\n")
+	b.wants("cd "+slice+"; echo 1500M > memory.max; echo x > memory.max; echo $?; echo 1 > memory.current; sh -c 'echo 1G5 > memory.max'; cat memory.max; stat -c %s memory.max",
+		"bash: line 1: echo: write error: Invalid argument\n1\nbash: line 1: echo: write error: Invalid argument\nsh: 1: echo: I/O error\n1572864000\n0\n")
+	b.wants("cd "+slice+"; truncate -s 100 memory.max; cat memory.max", "1572864000\n") // which is no write
+	if got := b.as("ssh", "203.0.113.9", "cat "+slice+"memory.max"); got != was {
+		t.Errorf("somebody else sees %q, not %q", got, was)
+	}
+	b.wants("systemctl show -p MemoryMax user-0.slice", "MemoryMax="+was) // which nobody has told
+
+	b.run(greedy + "; tac /tmp/whole > /dev/null")
+	b.has("dmesg", "limit 1536000kB,", " (tac) total-vm:")
+}
+
+// "systemctl set-property" does the same by way of a file, which outlives the kernel's own setting.
+func TestSetProperty(t *testing.T) {
+	b := newSeat(t)
+	b.wants("echo max > "+slice+"memory.max; systemctl set-property user-0.slice MemoryMax=900M; systemctl show -p MemoryMax user-0.slice; cat "+slice+"memory.max /etc/systemd/system.control/user-0.slice.d/50-MemoryMax.conf",
+		"MemoryMax=943718400\n943718400\n# This is a drop-in unit file extension, created via \"systemctl set-property\"\n# or an equivalent operation. Do not edit.\n[Slice]\nMemoryMax=943718400\n")
+	b.has("systemctl status user-0.slice", "             /etc/systemd/system.control/user-0.slice.d\n             └─50-MemoryMax.conf\n", "max: 900.0M ")
+	b.has("systemctl set-property --runtime cron MemoryMax=64M; systemctl status cron; cat /sys/fs/cgroup/system.slice/cron.service/memory.max",
+		"    Drop-In: /run/systemd/system.control/cron.service.d\n             └─50-MemoryMax.conf\n", "(max: 64.0M ", "\n67108864\n")
+	b.wants("systemctl set-property nosuch MemoryMax=1G; systemctl set-property cron; systemctl set-property cron MemoryMax=1x",
+		"Failed to set unit properties on nosuch.service: Unit nosuch.service not found.\nToo few arguments.\nFailed to parse MemoryMax value 1x: Invalid argument\n")
+	b.user = "ubuntu"
+	if b.status("systemctl set-property cron MemoryMax=1G") == 0 {
+		t.Error("anybody may")
+	}
+}
+
+// A limit below what a group has costs its programs their lives, the largest first, until the rest fits.
+func TestALimitBelowWhatIsThereKills(t *testing.T) {
+	b := newSeat(t)
+	pid := strings.TrimSpace(b.run("pidof cron"))
+	log := b.has("echo 1M > /sys/fs/cgroup/system.slice/cron.service/memory.max; dmesg", "bash invoked oom-killer: ", " memory_max_write+", " limit 1024kB, failcnt ", "oom_memcg=/system.slice/cron.service,task_memcg=/system.slice/cron.service,task=cron,pid="+pid+",uid=0\n", "Killed process "+pid+" (cron) total-vm:")
+	used := figure(t, `memory: usage (\d+)kB`, log)
+	if stats := figure(t, `\] anon (\d+)\n`, log) + figure(t, `\] file (\d+)\n`, log) + figure(t, `\] kernel (\d+)\n`, log); used <= 1024 || used<<10-stats < 0 || used<<10-stats > 1<<20 {
+		t.Errorf("%d KiB were there, and %d bytes are told of", used, stats)
+	}
+	b.has("journalctl -u cron -n 5", "cron.service: Main process exited, code=killed, status=9/KILL\n")
+	if s := b.run("(sleep 1; echo alive) & echo 1M > /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max; sleep 1; echo alive"); strings.Contains(s, "alive\n") {
+		t.Errorf("the login goes on: %q", s)
+	}
+	b.wants("echo here", "here\n")
+}
+
+// A shell that ran for too long has not had gigabytes, and the kernel does not say so: they were in a file in memory.
+func TestASmallProgramWasSmall(t *testing.T) {
+	b := newSeat(t)
+	b.run("while :; do :; done")
+	log := b.has("dmesg", "bash invoked oom-killer: ", " (bash) total-vm:")
+	limit := figure(t, `memory: usage (\d+)kB`, log)
+	if rss := figure(t, `anon-rss:(\d+)kB`, log) + figure(t, `file-rss:(\d+)kB`, log); rss > 20<<10 {
+		t.Errorf("a shell had %d KiB", rss)
+	}
+	if n := figure(t, `\] shmem (\d+)\n`, log); n>>10 < limit*9/10 || n>>10 > limit {
+		t.Errorf("%d bytes were in files, of %d KiB", n, limit)
+	}
+	stats := figure(t, `\] anon (\d+)\n`, log) + figure(t, `\] file (\d+)\n`, log) + figure(t, `\] kernel (\d+)\n`, log)
+	if off := limit<<10 - stats; off < 0 || off > 1<<20 {
+		t.Errorf("what is in the group is %d bytes, not %d", stats, limit<<10)
+	}
+}
+
+// The counters of a control group go on counting when the oldest reports are no longer kept.
+func TestKillsAreCountedOn(t *testing.T) {
+	b := newSeat(t)
+	b.run("true")
+	s := shell.New(shell.Options{Deps: b.d, Sess: svc.NewSession(b.d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22), User: "root"}).Sys()
+	for i := range 57 {
+		shell.OutOfMemory(s, shell.Victim{PID: 900000 + i, Name: "python3", Cgroup: "user.slice/user-0.slice/session-7.scope", Filled: true})
+	}
+	b.has("cat "+slice+"memory.events", "\noom 57\noom_kill 57\n")
+	b.has("cat "+slice+"memory.events.local", "\noom 57\noom_kill 0\n")
+	full := figure(t, `\nmax (\d+)\n`, b.run("cat "+slice+"memory.events"))
+	if last := figure(t, `failcnt (\d+)\n[^\n]*swap`, b.run("dmesg | tail -n 90")); last != full {
+		t.Errorf("the log says %d and the counter %d", last, full)
+	}
+	b.wants("cat /var/log/kern.log | grep -c 'Killed process'", "40\n")
+}

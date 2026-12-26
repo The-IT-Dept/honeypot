@@ -241,6 +241,15 @@ func (f *FS) put(p string, mode fs.FileMode, app, some bool, change func(*Node) 
 	if n != nil && (some || !app) {
 		f.wrote(r, n)
 	}
+	if s, ok := f.Live.(Setter); ok && n == nil && some && asks(r) {
+		var c Node
+		if err := change(&c); err != nil {
+			return perr("write", p, err)
+		} else if len(c.Data) == 0 { // it was only to have a size
+			return nil
+		}
+		return perr("write", p, s.Set(r, c.Data))
+	}
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"path"
 	"slices"
@@ -276,8 +277,8 @@ func init() {
 			c.emit(newObject("System.Management.Automation.Internal.Host.InternalHost", "Name", "ConsoleHost", "Version", h.m["psversion"], "InstanceId", r.m.Seed.UUID("win/host"), "UI", "System.Management.Automation.Internal.Host.InternalHostUserInterface", "CurrentCulture", "en-US", "CurrentUICulture", "en-US"))
 		}},
 
-		cmdlet{"Invoke-WebRequest", "Uri OutFile Method Body Headers UserAgent ContentType UseBasicParsing! TimeoutSec Proxy Credential WebSession SkipCertificateCheck! MaximumRedirection PassThru! UseDefaultCredentials! InFile", psWeb},
-		cmdlet{"Invoke-RestMethod", "Uri OutFile Method Body Headers UserAgent ContentType UseBasicParsing! TimeoutSec Proxy Credential WebSession SkipCertificateCheck! MaximumRedirection PassThru! UseDefaultCredentials! InFile", psWeb},
+		cmdlet{"Invoke-WebRequest", "Uri OutFile Method Body Headers UserAgent ContentType UseBasicParsing! TimeoutSec Proxy Credential WebSession SkipCertificateCheck! MaximumRedirection PassThru! UseDefaultCredentials! InFile Form", psWeb},
+		cmdlet{"Invoke-RestMethod", "Uri OutFile Method Body Headers UserAgent ContentType UseBasicParsing! TimeoutSec Proxy Credential WebSession SkipCertificateCheck! MaximumRedirection PassThru! UseDefaultCredentials! InFile Form", psWeb},
 		cmdlet{"Start-BitsTransfer", "Source,Destination Priority Asynchronous! DisplayName Description TransferType", psWeb},
 	)
 }
@@ -1062,22 +1063,53 @@ func psWeb(r *psRun, c *psCall) {
 	if !strings.Contains(link, "://") {
 		link = "http://" + link
 	}
+	head := http.Header{}
+	if v, ok := c.set["headers"]; ok {
+		head = r.headers(v)
+	}
+	if v := c.str(r, "ContentType"); v != "" {
+		head.Set("Content-Type", v)
+	}
+	var sent []byte
+	if v, ok := c.set["body"]; ok {
+		if h, ok := v.(*hashT); !ok {
+			if sent, ok = v.([]byte); !ok {
+				sent = []byte(r.str(v))
+			}
+		} else if sent = r.formOf(h); head.Get("Content-Type") == "" {
+			head.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	}
+	if v := c.str(r, "InFile"); v != "" {
+		b, err := r.disk.Read(r.path(v))
+		if err != nil {
+			r.refused(c, r.path(v), err)
+			return
+		}
+		sent = b
+	}
+	if h, ok := c.set["form"].(*hashT); ok {
+		f := newForm()
+		for _, k := range h.keys {
+			if o, ok := h.m[strings.ToLower(k)].(*object); ok && get(o, "FullName") != nil {
+				name := r.str(get(o, "FullName"))
+				b, _ := r.disk.Read(name)
+				f.file(k, name, b)
+				continue
+			}
+			f.field(k, r.str(h.m[strings.ToLower(k)]))
+		}
+		sent = f.done(head)
+	}
 	method := strings.ToUpper(c.str(r, "Method"))
-	if method == "" {
+	if method == "" || method == "DEFAULT" {
 		method = "GET"
 	}
-	if v, ok := c.set["body"]; ok {
-		body := r.str(v)
-		if h, ok := v.(*hashT); ok {
-			var kv []string
-			for _, k := range h.keys {
-				kv = append(kv, k+"="+r.str(h.m[strings.ToLower(k)]))
-			}
-			body = strings.Join(kv, "&")
-		}
-		r.log(event.Event{Kind: "http.post", URL: link, Command: event.Cut(body, maxText)})
+	if method == "GET" && len(sent) > 0 && c.set["infile"] == nil { // it goes into the address
+		link += map[bool]string{true: "&", false: "?"}[strings.Contains(link, "?")] + string(sent)
+		sent = nil
 	}
-	b, ctype, err := r.download(link, c.name, file, method)
+	b, ctype, err := r.request(link, c.name, file, method, head, sent)
 	if err != nil {
 		class := map[string]string{"Invoke-WebRequest": "InvokeWebRequest", "Invoke-RestMethod": "InvokeRestMethod"}[c.name]
 		if class == "" {

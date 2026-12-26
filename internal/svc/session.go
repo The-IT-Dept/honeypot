@@ -69,7 +69,7 @@ func (s *Session) On(p Place) *Session {
 	n := NewSession(s.bus, s.Service, s.Src, s.DstPort)
 	n.ID, n.Start, n.place, n.persona, n.up = s.ID, s.Start, p, s.persona, s
 	n.inside.Store(s.inside.Load())
-	n.opener = s.opener
+	n.opener, n.tunnel = s.opener, s.tunnel
 	n.shell.Store(s.shell.Load())
 	n.shown.doing = s.running()
 	return n
@@ -161,6 +161,9 @@ func (s *Session) End() {
 
 // Inside reports whether the visitor has logged in.
 func (s *Session) Inside() bool { return s.inside.Load() }
+
+// Ours reports whether the client is a program that a visitor runs on a machine of ours, and not their own.
+func (s *Session) Ours() bool { return s.behind() != "" }
 
 // Tag marks the whole session ("bruteforce", "miner"). Tags appear on its close event, and for a datagram on
 // what it logs after.

@@ -217,14 +217,17 @@ func (s *start) kept() ([]byte, int64) {
 	return s.b, s.n
 }
 
-// listen agrees to pass connections back to the client, where sshd could. There never are any.
+// listen agrees to pass connections back to the client, where sshd could. The port is there for the visitor's programs,
+// in ss and to connect to, but nothing is passed back: whoever connects is let down, as by a client that cannot reach the
+// other end.
 func (l *login) listen(r *ssh.Request) {
 	name, port, ok := l.end(r)
 	if !ok {
 		return
 	}
-	taken := l.listens[name] || len(l.listens) >= maxListens
+	taken := l.listens[name] != nil || len(l.listens) >= maxListens
 	var reply []byte
+	closes := func() {}
 	if r.Type == "tcpip-forward" {
 		served, _ := svc.Listening(l.s.d.Bus)
 		port %= 1 << 16 // sshd does no more about a larger one
@@ -238,6 +241,13 @@ func (l *login) listen(r *ssh.Request) {
 		for other := range l.listens { // whatever the address, it is the loopback one: GatewayPorts is off
 			taken = taken || strings.HasSuffix(other, ":"+itoa(port))
 		}
+		if !taken && !l.windows && !l.sess.Ours() { // or the client is one of ours, which sees to it
+			ear, err := l.shell().Sys().Forward(l.visitor.PID, uint16(port))
+			if taken = err != nil; !taken { // it may be a program of theirs that has it
+				closes = ear.Close
+				l.start(func() { deaf(ear) })
+			}
+		}
 	} else if !l.windows {
 		_, err := l.over().As(0, 0).Stat(name)
 		taken = taken || err == nil
@@ -248,16 +258,30 @@ func (l *login) listen(r *ssh.Request) {
 		return
 	}
 	if l.listens == nil {
-		l.listens = map[string]bool{}
+		l.listens = map[string]func(){}
 	}
-	l.listens[name] = true
+	l.listens[name] = closes
 	_ = r.Reply(true, reply)
+}
+
+// deaf lets down whoever connects, after the time that a client takes to say that it cannot.
+func deaf(ear *shell.Listener) {
+	for {
+		c, err := ear.Accept(context.Background()) // it ends when the listener is closed
+		if err != nil {
+			return
+		}
+		time.AfterFunc(80*time.Millisecond, func() { _ = c.Close() })
+	}
 }
 
 func (l *login) unlisten(r *ssh.Request) {
 	if name, _, ok := l.end(r); ok {
-		_ = r.Reply(l.listens[name], nil)
-		delete(l.listens, name)
+		closes := l.listens[name]
+		if delete(l.listens, name); closes != nil {
+			closes()
+		}
+		_ = r.Reply(closes != nil, nil)
 	}
 }
 

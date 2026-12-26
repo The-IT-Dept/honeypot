@@ -18,6 +18,15 @@ type Victim struct {
 	PID, UID int
 	Name     string // as the kernel has it
 	Cgroup   string // below /sys/fs/cgroup, without a slash before it
+	VSZ, RSS int64  // KiB, as ps has them
+	Filled   bool   // it was killed for the memory that it asked for, and not for its running time
+}
+
+// Groups are the files of the control groups.
+type Groups interface {
+	vfs.Live
+	// Write is for what a process, by its name and number, writes to one of them.
+	Write(p string, data []byte, by string, pid int) error
 }
 
 // cgroup is where the programs that a login starts are: in the unit of the service that runs them, or in the scope that
@@ -100,12 +109,12 @@ func (s *Sys) cgroupOf(x Process, live *process) string {
 type cgroups struct {
 	mu   sync.Mutex
 	at   time.Time
-	tree vfs.Live
+	tree Groups
 }
 
 const cgroupsFor = 200 * time.Millisecond
 
-func (c *cgroups) of(s *Sys) vfs.Live {
+func (c *cgroups) of(s *Sys) Groups {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if now := time.Now(); c.tree == nil || now.Sub(c.at) > cgroupsFor {
@@ -114,11 +123,12 @@ func (c *cgroups) of(s *Sys) vfs.Live {
 	return c.tree
 }
 
-// starved tells whoever keeps the logs that the kernel is about to kill p, unless it is over already.
-func (p *process) starved() {
+// starved tells whoever keeps the logs that the kernel is about to kill p, unless it is over already. filled is for one that
+// asked for more memory than there is.
+func (p *process) starved(filled bool) {
 	defer func() { _ = recover() }() // nobody else would catch it below the timer of a line
 	p.mu.Lock()
-	v, over := Victim{PID: p.pid, UID: p.uid, Name: comm(p.about)}, p.dead != 0
+	v, over := Victim{PID: p.pid, UID: p.uid, Name: comm(p.about), Filled: filled}, p.dead != 0
 	p.mu.Unlock()
 	if over || p.sys == nil || p.sys.first().bare || OutOfMemory == nil {
 		return
@@ -129,5 +139,8 @@ func (p *process) starved() {
 		p.sys.Procs.mu.Unlock()
 	}
 	v.Cgroup = p.placed()
+	if x, _, ok := p.sys.Procs.find(p.pid); ok {
+		v.VSZ, v.RSS = x.VSZ, x.RSS
+	}
 	OutOfMemory(p.sys, v)
 }

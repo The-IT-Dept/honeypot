@@ -437,7 +437,13 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			recordUnit(p, verb, u)
 			return 0
 		})
-	case "daemon-reload", "daemon-reexec", "reset-failed", "set-default", "isolate", "preset", "set-property", "revert", "import-environment", "set-environment":
+	case "set-property":
+		if !root(p) {
+			warn(p, "Failed to set unit properties on %s: Interactive authentication required.", strings.Join(args[:min(len(args), 1)], ""))
+			return 1
+		}
+		return setProperty(p, args, o.has("runtime"), st)
+	case "daemon-reload", "daemon-reexec", "reset-failed", "set-default", "isolate", "preset", "revert", "import-environment", "set-environment":
 		if !root(p) && !o.has("user") {
 			warn(p, "Failed to reload daemon: Interactive authentication required.")
 			return 1

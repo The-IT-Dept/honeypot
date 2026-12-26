@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
@@ -160,12 +161,17 @@ func TestPrepare(t *testing.T) {
 	for _, n := range []string{"admin", "super-admin", "controller-manager", "scheduler"} {
 		_ = AdminConf(m, n)
 	}
-	_, _ = certs.Of(node, certs.Kubelet).Files()
 	if _, err := pki.Key("sa"); err != nil || SiteCA(m) == "" {
 		t.Error(err)
 	}
 	if l := prime.Grown(); l != nil {
 		t.Errorf("there is more to find: %d in all", len(l))
+	}
+	for _, n := range []*identity.Machine{m, node} {
+		hostkey.Prepare(n, func() bool { return true })
+		if !hostkey.Has(n) || !certs.Of(node, certs.Kubelet).Has() || !pki.HasKey("sa") || !pki.HasCert("ca") {
+			t.Errorf("%s: the first who lists the directory still waits", n.Hostname)
+		}
 	}
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()

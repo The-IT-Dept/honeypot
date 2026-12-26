@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
@@ -355,8 +356,7 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 		r.printErr("Killed\n")
 		r.status = 137
 	case errors.Is(why, errForks):
-		r.errorf("fork: Resource temporarily unavailable")
-		r.status = 254
+		r.noFork(syscall.EAGAIN)
 	case errors.Is(why, errInterrupt):
 		r.printErr("\n")
 		r.status = 130

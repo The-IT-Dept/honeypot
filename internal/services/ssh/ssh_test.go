@@ -528,6 +528,23 @@ func TestTunnels(t *testing.T) {
 	if ok, _ := listen("tcpip-forward", "127.0.0.1", 4000); ok {
 		t.Error("a port was given twice")
 	}
+	if out, _, _ := run(t, cl, "ss -Hltnp 'sport = :4000'; curl -sS -m 5 http://127.0.0.1:4000/ 2>&1", ""); !strings.Contains(out, " 127.0.0.1:4000 ") || !strings.Contains(out, `"sshd"`) || !strings.HasSuffix(out, "\ncurl: (52) Empty reply from server\n") {
+		t.Errorf("the end of a tunnel is not there: %q", out)
+	}
+	if ok, _ := listen("tcpip-forward", "localhost", 4001); !ok {
+		t.Error("no second port")
+	}
+	if out, _, _ := run(t, cl, "ss -Hltnp | grep -oE ':400[01] .*fd=[0-9]+' | grep -o 'fd=.*' | sort", ""); out != "fd=10\nfd=9\n" {
+		t.Errorf("two sockets of one process: %q", out)
+	}
+	if ok, _ := listen("cancel-tcpip-forward", "localhost", 4000); !ok {
+		t.Error("it is not listening")
+	}
+	if out, _, _ := run(t, cl, "ss -Hltn 'sport = :4000'; nc -l -p 4000 < /dev/null > /dev/null 2>&1 & sleep 0.3; ss -Hltn 'sport = :4000' | wc -l", ""); out != "1\n" {
+		t.Errorf("after the end of the tunnel: %q", out)
+	} else if ok, _ := listen("tcpip-forward", "localhost", 4000); ok {
+		t.Error("the port of a program was given")
+	}
 	short := names.SynAfter
 	names.SynAfter = 2 * time.Minute
 	defer func() { names.SynAfter = short }()

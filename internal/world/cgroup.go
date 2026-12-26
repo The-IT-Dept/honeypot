@@ -1,12 +1,14 @@
 package world
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -59,7 +61,9 @@ type cgroups struct {
 // atRoot are units of systemd's own that have a group and nothing in it.
 var atRoot = []string{"dev-hugepages.mount", "dev-mqueue.mount", "init.scope", "proc-sys-fs-binfmt_misc.mount", "sys-fs-fuse-connections.mount", "sys-kernel-config.mount", "sys-kernel-debug.mount", "sys-kernel-tracing.mount", "system.slice", "user.slice"}
 
-func cgroupsOf(s *shell.Sys) vfs.Live {
+func cgroupsOf(s *shell.Sys) shell.Groups { return groupsOf(s) }
+
+func groupsOf(s *shell.Sys) *cgroups {
 	c := &cgroups{s: s, procs: map[string][]shell.Process{}, kids: map[string][]string{"": slices.Clone(atRoot)}}
 	for _, k := range atRoot {
 		c.kids[k] = nil
@@ -95,6 +99,64 @@ func (c *cgroups) Lookup(p string) (*vfs.Node, bool) {
 		return nil, false
 	}
 	return &vfs.Node{Mode: modeOf(name, g == ""), MTime: boot, Gen: func(now time.Time) []byte { return []byte(c.text(g, name, now)) }}, true
+}
+
+// Write implements shell.Groups for what somebody may ask of the memory of a group, and of the number of its processes. The
+// rest is taken and forgotten.
+func (c *cgroups) Write(p string, data []byte, by string, pid int) error {
+	at := strings.TrimPrefix(p, cgroupDir+"/")
+	g, name := strings.TrimPrefix(path.Dir(at), "."), path.Base(at)
+	s := strings.TrimSpace(string(data))
+	switch {
+	case !slices.Contains(c.files(g), name):
+		return nil
+	case modeOf(name, g == "")&0o222 == 0:
+		return syscall.EINVAL
+	case name == "pids.max":
+		if n, err := strconv.ParseUint(s, 10, 22); s != "max" && err != nil {
+			return syscall.EINVAL
+		} else if s != "max" {
+			s = strconv.FormatUint(n, 10)
+		}
+	case slices.Contains([]string{"memory.max", "memory.high", "memory.low", "memory.min", "memory.swap.max", "memory.swap.high"}, name):
+		n, ok := kernelSize(s)
+		if !ok {
+			return syscall.EINVAL
+		}
+		s = n
+	default:
+		return nil
+	}
+	change(c.s.FS.Overlay(), g, name, s)
+	if name == "memory.max" {
+		Squeeze(c.s, g, by, pid)
+	}
+	return nil
+}
+
+// kernelSize reads an amount of memory as the kernel does, "200M", "0x1000" or "max", and gives it back in whole pages.
+func kernelSize(s string) (string, bool) {
+	if s == "max" {
+		return s, true
+	}
+	digits := s
+	shift := 0
+	if s != "" {
+		if i := strings.IndexByte("KMGTPE", s[len(s)-1]&^0x20); i >= 0 {
+			digits, shift = s[:len(s)-1], 10*(i+1)
+		}
+	}
+	if digits == "" { // the kernel takes nothing for none
+		return "0", shift == 0
+	}
+	n, err := strconv.ParseUint(digits, 0, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange), err == nil && n > 1<<62>>shift:
+		return "max", true
+	case err != nil || strings.Contains(digits, "_"):
+		return "", false
+	}
+	return strconv.FormatUint(n<<shift&^4095, 10), true
 }
 
 // List implements vfs.Live.
@@ -187,6 +249,9 @@ func (c *cgroups) inside(g string, alone bool) (l []shell.Process) {
 
 func (c *cgroups) text(g, name string, now time.Time) string {
 	m, o := c.s.Deps.Machine, c.s.FS.Overlay()
+	if v, ok := set(o, g, name); ok {
+		return v + "\n"
+	}
 	has, gives := c.controllers(g)
 	number := func(n int64) string { return fmt.Sprintln(n) }
 	switch name {
@@ -234,11 +299,15 @@ func (c *cgroups) text(g, name string, now time.Time) string {
 			return "1384120\n"
 		}
 	case "memory.max":
-		if kb := MemoryMax(o, m, path.Base(g)); kb > 0 {
+		if kb, ok := limitOf(o, m, g); ok {
 			return number(kb << 10)
 		}
 	case "memory.current":
-		return number(c.charged(g).usage())
+		n := c.charged(g).usage()
+		if kb, ok := limitOf(o, m, g); ok {
+			n = min(n, kb<<10)
+		}
+		return number(n)
 	case "memory.peak":
 		return number(c.peak(g))
 	case "memory.numa_stat":
@@ -266,6 +335,11 @@ func (c *cgroups) starved() []OOM {
 func (c *cgroups) events(g string, local bool) string {
 	var full, out, killed int64
 	mine := func(at string) bool { return at == g || !local && within(at, g) }
+	for at, n := range oomsBefore(c.s.FS.Overlay(), c.s.Deps.Machine) {
+		if mine(at) {
+			full, out, killed = full+n.Full, out+n.Out, killed+n.Killed
+		}
+	}
 	for _, x := range c.starved() {
 		if mine(x.Limited) {
 			out++
@@ -311,6 +385,8 @@ func (c *cgroups) peak(g string) int64 {
 	for _, x := range c.starved() {
 		switch {
 		case !within(x.Group, g):
+		case x.Used != 0:
+			most = max(most, x.Used<<10)
 		case x.Limited == g:
 			most = max(most, x.Max<<10)
 		case within(x.Limited, g):
@@ -324,7 +400,7 @@ func (c *cgroups) peak(g string) int64 {
 
 // charge is what the kernel counts for a group, in bytes.
 type charge struct {
-	anon, inactive, file                     int64
+	anon, inactive, file, shmem              int64 // shmem is a part of file
 	stack, tables, percpu, reclaimable, slab int64
 	scanned, stolen, refault, faults, major  int64
 	tasks                                    int
@@ -347,9 +423,10 @@ func (c charge) stat() string {
 			fmt.Fprintf(&b, "%s %d\n", n, x)
 		}
 	}
-	add("anon file kernel kernel_stack pagetables sec_pagetables percpu sock vmalloc shmem zswap zswapped", c.anon, c.file, c.kernel(), c.stack, c.tables, 0, c.percpu)
-	add("file_mapped file_dirty file_writeback swapcached anon_thp file_thp shmem_thp", c.file*7/10&^4095)
-	add("inactive_anon active_anon inactive_file active_file unevictable", c.inactive, c.anon-c.inactive, c.file*4/10&^4095, c.file-c.file*4/10&^4095)
+	add("anon file kernel kernel_stack pagetables sec_pagetables percpu sock vmalloc shmem zswap zswapped", c.anon, c.file, c.kernel(), c.stack, c.tables, 0, c.percpu, 0, 0, c.shmem)
+	disk := c.file - c.shmem
+	add("file_mapped file_dirty file_writeback swapcached anon_thp file_thp shmem_thp", disk*7/10&^4095)
+	add("inactive_anon active_anon inactive_file active_file unevictable", c.inactive+c.shmem, c.anon-c.inactive, disk*4/10&^4095, disk-disk*4/10&^4095)
 	add("slab_reclaimable slab_unreclaimable slab", c.reclaimable, c.slab, c.reclaimable+c.slab)
 	add("workingset_refault_anon workingset_refault_file workingset_activate_anon workingset_activate_file workingset_restore_anon workingset_restore_file workingset_nodereclaim", 0, c.refault, 0, c.refault/3, 0, c.refault/4)
 	add("pgscan pgsteal pgscan_kswapd pgscan_direct pgscan_khugepaged pgsteal_kswapd pgsteal_direct pgsteal_khugepaged", c.scanned, c.stolen, 0, c.scanned, 0, 0, c.stolen)

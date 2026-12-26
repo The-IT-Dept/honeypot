@@ -19,7 +19,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world/box"
 
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
 func init() {
@@ -77,7 +76,7 @@ func dmesg(ctx context.Context, p *shell.Proc) int {
 				l, seen = append(l, x), x.At
 			}
 		}
-		if !print(world.OOMLog(m, l)) {
+		if !print(world.OOMLog(m, l, world.OOMsBefore(p.FS.Overlay(), m))) {
 			return 1
 		}
 	}
@@ -94,186 +93,6 @@ func levelOf(s string) int {
 	}
 	i := slices.IndexFunc([]string{"emerg", "alert", "crit", "err", "warn", "notice", "info"}, func(l string) bool { return s == l || s == l+"ing" || s == l+"or" })
 	return pick(i < 0, 7, i)
-}
-
-// since reads journalctl's times: "2026-12-24 03:00:00", "today", "yesterday", "-1h", "1 hour ago".
-func since(s string, now time.Time) (time.Time, bool) {
-	now = now.UTC()
-	day := now.Truncate(24 * time.Hour)
-	switch s = strings.TrimSpace(s); s {
-	case "now":
-		return now, true
-	case "today":
-		return day, true
-	case "yesterday":
-		return day.Add(-24 * time.Hour), true
-	}
-	for _, f := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02", time.RFC3339} {
-		if t, err := time.Parse(f, s); err == nil {
-			return t, true
-		}
-	}
-	if t, err := time.Parse("15:04:05", s); err == nil {
-		return day.Add(t.Sub(t.Truncate(24 * time.Hour))), true
-	}
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "-"), " ago")
-	n := strings.TrimLeft(s, "0123456789")
-	v, err := strconv.Atoi(s[:len(s)-len(n)])
-	unit := map[string]time.Duration{"s": time.Second, "sec": time.Second, "second": time.Second, "seconds": time.Second, "m": time.Minute, "min": time.Minute, "minute": time.Minute, "minutes": time.Minute, "h": time.Hour, "hour": time.Hour, "hours": time.Hour, "d": 24 * time.Hour, "day": 24 * time.Hour, "days": 24 * time.Hour, "w": 7 * 24 * time.Hour, "week": 7 * 24 * time.Hour, "weeks": 7 * 24 * time.Hour}[strings.TrimSpace(n)]
-	if err != nil || unit == 0 || v > 100000 {
-		return time.Time{}, false
-	}
-	return now.Add(-time.Duration(v) * unit), true
-}
-
-// journal is the machine's log with what the source did.
-func journal(p *shell.Proc, from, to time.Time) []world.LogLine {
-	box.Settle(p.FS.Overlay(), p.Procs)
-	return box.Journal(p.Deps.Machine, p.FS.Overlay(), from, to)
-}
-
-func journalctl(ctx context.Context, p *shell.Proc) int {
-	args := slices.Clone(p.Args)
-	for i, a := range args { // -n takes its number only when attached or a number follows
-		if (a == "-n" || a == "--lines") && (i+1 >= len(args) || strings.HasPrefix(args[i+1], "-")) {
-			args[i] = "-n10"
-		}
-	}
-	args = slices.DeleteFunc(args, func(a string) bool { return strings.HasPrefix(a, "--boot=") || a == "-b0" || a == "-b-0" })
-	o, bad := getopt("u:,unit f,follow n:,lines k,dmesg b,boot S:,since U:,until p:,priority r,reverse o:,output no-pager x,catalog e,pager-end a,all q,quiet g:,grep t:,identifier disk-usage rotate vacuum-time: vacuum-size: vacuum-files: flush sync list-boots no-hostname utc user system l,full D: m F: N version h,help", args)
-	if bad != "" {
-		return fail(p, 1, "%s '%s'", pick(strings.HasPrefix(bad, "--"), "unrecognized option", "invalid option --"), strings.TrimPrefix(bad, pick(strings.HasPrefix(bad, "--"), "", "-")))
-	}
-	m, now := p.Deps.Machine, p.Now()
-	host := hostName(p)
-	switch {
-	case o.has("version"):
-		put(p, "systemd 255 (255.4-1ubuntu8.12)\n+PAM +AUDIT +SELINUX +APPARMOR +IMA +SMACK +SECCOMP +GCRYPT -GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 -IDN +IPTC +KMOD +LIBCRYPTSETUP +LIBFDISK +PCRE2 -PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD -BPF_FRAMEWORK -XKBCOMMON +UTMP +SYSVINIT default-hierarchy=unified\n")
-		return 0
-	case o.has("disk-usage"):
-		put(p, "Archived and active journals take up 3.8G in the file system.\n")
-		return 0
-	case o.has("list-boots"):
-		put(p, "IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n")
-		boot := func(n int, m *identity.Machine, last time.Time) {
-			const day = "Mon 2006-01-02 15:04:05 MST"
-			say(p, "%3d %s %s %s\n", n, strings.ReplaceAll(world.Sysctls(m)["kernel.random.boot_id"], "-", ""), m.Boot.UTC().Format(day), last.UTC().Format(day))
-		}
-		if m.Again() {
-			boot(-1, m.StartedAgain(m.First, m.First), m.Down.Add(time.Second))
-		}
-		boot(0, m, now)
-		return 0
-	case o.has("rotate", "vacuum-time", "vacuum-size", "vacuum-files", "flush", "sync"):
-		if !root(p) {
-			warn(p, "Failed to rotate journal: Interactive authentication required.")
-			return 1
-		}
-		if o.has("vacuum-time", "vacuum-size", "vacuum-files") {
-			dir := "/var/log/journal/" + m.MachineID
-			warn(p, "Vacuuming done, freed 0B of archived journals from %s.\nVacuuming done, freed 3.7G of archived journals from %s.", dir, "/run/log/journal")
-			store(p, "journal", now.Unix())
-		}
-		return 0
-	}
-	from, to := now.Add(-48*time.Hour), now
-	var cut int64
-	if load(p, "journal", &cut); cut > 0 {
-		from = time.Unix(cut, 0)
-	}
-	for k, t := range map[string]*time.Time{"S": &from, "U": &to} {
-		if v := o.get(k, ""); v != "" {
-			x, ok := since(v, now)
-			if !ok {
-				return fail(p, 1, "Failed to parse timestamp: %s", clip(v, 200))
-			}
-			*t = x
-		}
-	}
-	var re *regexp.Regexp
-	if g := o.get("g", ""); g != "" {
-		var err error
-		if re, err = rxsize.Compile("(?i)" + clip(g, 1024)); err != nil {
-			return fail(p, 1, "Bad pattern \"%s\"", clip(g, 200))
-		}
-	}
-	units := o.all("u")
-	for i, u := range units {
-		if units[i] = strings.TrimSuffix(u, ".service"); units[i] == "sshd" {
-			units[i] = "ssh"
-		}
-	}
-	keep := func(l world.LogLine) bool {
-		return (len(units) == 0 || slices.Contains(units, l.Unit)) && (!o.has("t") || slices.Contains(o.all("t"), l.Prog)) && (re == nil || re.MatchString(l.Text)) && !o.has("k") && (!o.has("p") || cmp.Or(l.Level, usual) <= levelOf(o.get("p", "")))
-	}
-	show := func(l world.LogLine) bool {
-		prog := l.Prog
-		if _, text, ok := strings.Cut(l.Text, "] "); ok && prog == "kernel" && l.Unit == "kernel" { // the time is only for rsyslog's files
-			l.Text = text
-		}
-		if l.PID > 0 {
-			prog += fmt.Sprintf("[%d]", l.PID)
-		}
-		h := pick(o.has("no-hostname"), "", host+" ")
-		switch o.get("o", "short") {
-		case "cat":
-			return put(p, l.Text+"\n")
-		case "json":
-			return say(p, "{\"__REALTIME_TIMESTAMP\":\"%d\",\"_HOSTNAME\":%q,\"SYSLOG_IDENTIFIER\":%q,\"_PID\":\"%d\",\"_SYSTEMD_UNIT\":%q,\"MESSAGE\":%q}\n", l.At.UnixMicro(), host, l.Prog, l.PID, l.Unit+".service", l.Text)
-		case "short-iso":
-			return put(p, l.At.UTC().Format("2006-01-02T15:04:05-07:00 ")+h+prog+": "+l.Text+"\n")
-		}
-		return put(p, l.At.UTC().Format("Jan 02 15:04:05 ")+h+prog+": "+l.Text+"\n")
-	}
-	var l []world.LogLine
-	if o.has("k") {
-		for _, x := range box.Dmesg(m, p.FS.Overlay()) {
-			if o.has("p") && cmp.Or(x.Level, usual) > levelOf(o.get("p", "")) || re != nil && !re.MatchString(x.Text) {
-				continue
-			}
-			l = append(l, world.LogLine{At: m.Boot.Add(time.Duration(x.At * float64(time.Second))), Prog: "kernel", Text: x.Text})
-		}
-	} else {
-		for _, x := range journal(p, from, to) {
-			if keep(x) {
-				l = append(l, x)
-			}
-		}
-	}
-	n := len(l)
-	if o.has("n") && o.get("n", "") != "all" {
-		n = min(n, o.num("n", 10, 0, 1<<30))
-	} else if o.has("f") {
-		n = min(n, 10)
-	} else if o.has("e") {
-		n = min(n, 1000)
-	}
-	l = l[len(l)-n:]
-	if o.has("r") {
-		slices.Reverse(l)
-	}
-	if len(l) == 0 && !o.has("f") {
-		put(p, "-- No entries --\n")
-	}
-	if !root(p) && !slices.Contains(p.User.Groups, "adm") && !slices.Contains(p.User.Groups, "sudo") && !o.has("q") {
-		warn(p, "Hint: You are currently not seeing messages from other users and the system.\n      Users in groups 'adm', 'systemd-journal' can see all messages.\n      Pass -q to turn off this notice.\nNo journal files were opened due to insufficient permissions.")
-		return 1
-	}
-	for _, x := range l {
-		if !show(x) {
-			return 1
-		}
-	}
-	for last := now; o.has("f") && p.Sleep(ctx, 5*time.Second); {
-		next := p.Now()
-		for _, x := range journal(p, last.Add(time.Nanosecond), next) {
-			if keep(x) && !show(x) {
-				return 1
-			}
-		}
-		last = next
-	}
-	return 0
 }
 
 // modules is the list of loaded modules with the attacker's changes.

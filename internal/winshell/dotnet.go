@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -111,7 +112,17 @@ func (r *psRun) comMethod(o *object, l string, a []any) (v any, ok bool) {
 			return "Content-Type: " + r.str(t) + "\r\n", true
 		case "waitforresponse":
 			return true, true
-		case "setrequestheader", "setoption", "settimeouts", "setproxy", "setproxycredentials", "setcredentials", "setautologonpolicy", "abort":
+		case "setrequestheader":
+			h, ok := get(o, "_headers").(*hashT)
+			if !ok {
+				h = newHash()
+				o.put("_headers", h)
+			}
+			if len(h.keys) < 100 {
+				h.put(r.str(arg(a, 0)), arg(a, 1))
+			}
+			return nil, true
+		case "setoption", "settimeouts", "setproxy", "setproxycredentials", "setcredentials", "setautologonpolicy", "abort":
 		default:
 			return nil, false
 		}
@@ -169,17 +180,22 @@ func (r *psRun) comSend(o *object, body any) {
 	if link == "" {
 		r.comFailed("0x8000000A", "The data necessary to complete this operation is not yet available.")
 	}
-	if s := r.str(body); s != "" {
-		r.log(event.Event{Kind: "http.post", URL: link, Command: event.Cut(s, maxText)})
+	sent, isBytes := body.([]byte)
+	if s := r.str(body); !isBytes {
+		sent = []byte(s)
 	}
-	b, kind, err := r.download(link, "XMLHTTP", "", method)
+	b, kind, err := r.request(link, "XMLHTTP", "", method, r.headOf(o, "_headers"), sent)
+	status := http.StatusOK
+	if no := refusal(0); errors.As(err, &no) {
+		status, err = int(no), nil
+	}
 	switch {
 	case errors.Is(err, errNoName):
 		r.comFailed("0x80072EE7", "The server name or address could not be resolved")
 	case err != nil:
 		r.comFailed("0x80072EE2", "The operation timed out")
 	}
-	for k, v := range map[string]any{"readyState": int64(4), "status": int64(200), "statusText": "OK", "responseBody": b, "responseText": decodeText(b[:min(len(b), maxText)]), "_type": kind} {
+	for k, v := range map[string]any{"readyState": int64(4), "status": int64(status), "statusText": http.StatusText(status), "responseBody": b, "responseText": decodeText(b[:min(len(b), maxText)]), "_type": kind} {
 		o.put(k, v)
 	}
 }
@@ -486,11 +502,16 @@ func (r *psRun) netMethod(o *object, l string, a []any) (v any, ok bool) {
 		case "getresponse", "getresponseasync":
 			u, _ := o.get("RequestUri")
 			link := r.str(u)
+			var sent []byte
 			if body, ok := o.get("_body"); ok {
-				r.log(event.Event{Kind: "http.post", URL: link, Command: string(data(body.(*object)))}) //nolint:forcetypeassert // put there below
+				sent = data(body.(*object)) //nolint:forcetypeassert // put there below
 			}
 			m, _ := o.get("Method")
-			b, kind, err := r.download(link, "WebRequest", "", r.str(m))
+			head := r.headOf(o, "Headers")
+			if t := r.str(get(o, "ContentType")); t != "" {
+				head.Set("Content-Type", t)
+			}
+			b, kind, err := r.request(link, "WebRequest", "", r.str(m), head, sent)
 			if err != nil {
 				r.netFailed("GetResponse", link, 0, err)
 			}

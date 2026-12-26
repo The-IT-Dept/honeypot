@@ -176,8 +176,8 @@ type routineOf struct {
 const maxRoutines = 256 // two days of five machines
 
 // routine is what the timers and the daemons write to the journal in the hour that begins at t, whoever is there. It is to
-// be read only.
-func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine {
+// be read only. keep is false for an hour long past, which few ask for.
+func routine(m *identity.Machine, hour time.Time, pids map[string]int, keep bool) []LogLine {
 	k := routineOf{whichOf(m), m.Boot.UnixNano(), hour.Unix()}
 	routines.Lock()
 	l, ok := routines.m[k]
@@ -235,6 +235,9 @@ func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine
 			add(t.Add(jit(t, "ntp", 1800)), "systemd-timesyncd", "systemd-timesyncd", pids["systemd-timesyncd"], "Contacted time server %s:123 (ntp.%s).", Peers(m)[Head].IP, m.Domain)
 		}
 	}
+	if !keep {
+		return out
+	}
 	routines.Lock()
 	defer routines.Unlock()
 	if len(routines.m) >= maxRoutines || routines.m == nil {
@@ -255,12 +258,31 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 	if lim := now.Add(-48 * time.Hour); since.Before(lim) {
 		since = lim
 	}
+	return PastOf(m, hist, now).Lines(since, now)
+}
+
+// Past is what the journal is made of besides the time, for who reads much of it in pieces.
+type Past struct {
+	m           *identity.Machine
+	hist, slips []Login
+	pids        map[string]int
+	now         time.Time
+}
+
+// PastOf is that of a machine on which hist are the logins there have been.
+func PastOf(m *identity.Machine, hist []Login, now time.Time) *Past {
+	p := &Past{m: m, hist: hist, slips: Slips(m, now), pids: map[string]int{}, now: now}
+	for _, u := range Units(m) {
+		p.pids[u.Name] = u.PID
+	}
+	return p
+}
+
+// Lines is the journal from since to now, both included. A piece and the next have the same lines as both in one.
+func (p *Past) Lines(since, now time.Time) []LogLine {
+	m, hist, pids := p.m, p.hist, p.pids
 	if since.Before(m.First) {
 		since = m.First
-	}
-	pids := map[string]int{}
-	for _, u := range Units(m) {
-		pids[u.Name] = u.PID
 	}
 	fork := func(t time.Time) int {
 		return telemetry.PIDAt(m, t)
@@ -275,14 +297,14 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 		}
 	}
 	for t := since.Truncate(time.Hour); !t.After(now); t = t.Add(time.Hour) {
-		for _, l := range routine(m, t, pids) {
+		for _, l := range routine(m, t, pids, t.After(p.now.Add(-50*time.Hour))) {
 			away := m.Again() && l.At.After(m.Down) && l.At.Before(m.Boot.Add(12*time.Second))
 			if !away && !l.At.Before(since) && !l.At.After(now) {
 				out = append(out, l)
 			}
 		}
 	}
-	for _, l := range Slips(m, now) {
+	for _, l := range p.slips {
 		p := fork(l.In)
 		add(l.In, "ssh", "sshd", p, "pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=%s  user=%s", l.From, l.User)
 		add(l.In.Add(1900*time.Millisecond), "ssh", "sshd", p, "Failed password for %s from %s port %d ssh2", l.User, l.From, 40000+m.Own().Int(fmt.Sprint("port/", l.In.Unix()), 20000))
@@ -297,7 +319,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 		add(l.Out, "ssh", "sshd", p, "pam_unix(sshd:session): session closed for user %s", l.User)
 		add(l.Out.Add(30*time.Millisecond), "systemd-logind", "systemd-logind", pids["systemd-logind"], "Removed session %d.", n)
 	}
-	for _, g := range Guesses(m, since, now) {
+	for _, g := range Guesses(m, since.Add(-3*time.Second), now.Add(3*time.Second)) { // each has lines before and after it
 		for _, l := range g.lines() {
 			add(l.At, l.Unit, l.Prog, l.PID, "%s", l.Text)
 		}

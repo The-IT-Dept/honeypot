@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"hash"
 	"maps"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"path"
@@ -541,8 +542,19 @@ func bitsAdmin(c *call) int {
 
 // curl is the one Windows comes with.
 func curl(c *call) int {
-	link, out, method, body := "", "", "GET", ""
+	link, out, method, upload := "", "", "", ""
 	quiet, remote, head := false, false, false
+	sent, fields, header := []byte(nil), (*form)(nil), http.Header{}
+	read := func(name string) []byte {
+		if c.tick(); len(sent) >= maxSent || fields != nil && fields.b.Len() >= maxSent {
+			return nil // it has all that will be held of it
+		}
+		b, err := c.disk.Read(c.path(name))
+		if err != nil {
+			_ = c.fail("curl: cannot open '" + name + "'\n")
+		}
+		return b
+	}
 	for i := 0; i < len(c.args); i++ {
 		a := c.args[i]
 		val := func() string {
@@ -562,13 +574,48 @@ func curl(c *call) int {
 			remote = true
 		case a == "-X" || a == "--request":
 			method = val()
-		case a == "-d" || a == "--data" || strings.HasPrefix(a, "--data-") || a == "-F" || a == "-T":
-			body = val()
-			if method == "GET" {
-				method = "POST"
+		case a == "-d" || a == "--data" || strings.HasPrefix(a, "--data-"):
+			v := val()
+			b := []byte(v)
+			if name, is := strings.CutPrefix(v, "@"); is && a != "--data-raw" {
+				if b = read(name); a != "--data-binary" {
+					b = []byte(strings.NewReplacer("\r", "", "\n", "").Replace(string(b)))
+				}
+			} else if k, x, ok := strings.Cut(v, "="); ok && a == "--data-urlencode" {
+				b = []byte(k + "=" + url.QueryEscape(x))
 			}
-		case a == "-H" || a == "-A" || a == "-u" || a == "-e" || a == "-b" || a == "-x" || a == "-m" || a == "--connect-timeout" || a == "--url" && false:
+			if sent != nil {
+				sent = append(sent, '&')
+			}
+			if sent = append(sent, b[:min(len(b), max(0, maxSent-len(sent)))]...); header.Get("Content-Type") == "" {
+				header.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+		case a == "-F" || a == "--form" || a == "--form-string":
+			if fields == nil {
+				fields = newForm()
+			}
+			k, v, _ := strings.Cut(val(), "=")
+			if name, is := strings.CutPrefix(v, "@"); is && a != "--form-string" {
+				name, _, _ = strings.Cut(name, ";")
+				name = strings.Trim(name, `"`)
+				fields.file(k, name, read(name))
+			} else {
+				fields.field(k, v)
+			}
+		case a == "-T" || a == "--upload-file":
+			name := val()
+			if sent = read(name); method == "" {
+				method = "PUT"
+			}
+			upload = path.Base(strings.ReplaceAll(name, `\`, "/"))
+		case a == "-H" || a == "--header":
+			if k, v, ok := strings.Cut(val(), ":"); ok {
+				header.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+			}
+		case a == "-A" || a == "-u" || a == "-e" || a == "-b" || a == "-x" || a == "-m" || a == "--connect-timeout":
 			_ = val()
+		case a == "--url":
+			link = val()
 		case a == "-I" || a == "--head":
 			head = true
 		case strings.HasPrefix(a, "-"):
@@ -596,11 +643,20 @@ func curl(c *call) int {
 	if remote && out == "" {
 		out = path.Base(u.Path)
 	}
-	if body != "" {
-		c.log(event.Event{Kind: "http.post", URL: link, Command: body})
+	if upload != "" && strings.HasSuffix(link, "/") {
+		link += url.PathEscape(upload)
+	}
+	if fields != nil {
+		sent = fields.done(header)
+	}
+	if method == "" {
+		method = map[bool]string{true: "POST", false: "GET"}[sent != nil]
 	}
 	at := time.Now()
-	b, _, err := c.download(link, "curl", out, method)
+	b, _, err := c.request(link, "curl", out, method, header, sent)
+	if answered(err) {
+		err = nil // it shows what the server says to it
+	}
 	if errors.Is(err, errNoName) {
 		if quiet {
 			return 6
@@ -697,6 +753,12 @@ func ftp(c *call) int {
 			user = w[1]
 		case "get", "recv", "mget":
 			_, _, _ = c.download("ftp://"+user+"@"+host+"/"+w[1], "ftp", w[len(w)-2], "GET")
+			c.print("Not connected.\n")
+		case "put", "send", "mput":
+			if err := c.put(host, w[1]); err != nil {
+				c.print(w[1] + ": File not found\n")
+				continue
+			}
 			c.print("Not connected.\n")
 		case "bye", "quit":
 			return 0

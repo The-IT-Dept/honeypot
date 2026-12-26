@@ -124,7 +124,7 @@ func (i Info) Len() int64 {
 	case in == "/proc", i.Mode&(fs.ModeDevice|fs.ModeSocket|fs.ModeNamedPipe) != 0:
 		return 0
 	case in == "/sys":
-		if i.Mode.IsDir() {
+		if i.Mode.IsDir() || strings.HasPrefix(i.Path, "/sys/fs/cgroup/") {
 			return 0
 		}
 		return 4096

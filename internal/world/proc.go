@@ -681,6 +681,11 @@ func (b *builder) sys() {
 			w(d+"speed", strconv.Itoa(pick(n.Speed > 0, n.Speed, -1)))
 			w(d+"duplex", "full")
 		}
+		if n.PCI != "" { // each leads to the other, which is how scripts find out what belongs together
+			dev := "bus/pci/devices/0000:" + n.PCI
+			t.Link("/sys/"+d+"device", "../../../"+dev, at)
+			t.Link("/sys/"+dev+"/net/"+n.Name, "../../../../../class/net/"+n.Name, at)
+		}
 		for k, r := range map[string]float64{"rx": n.Rx, "tx": n.Tx} {
 			t.Gen("/sys/"+d+"statistics/"+k+"_bytes", 0o444, at, func(now time.Time) []byte {
 				return fmt.Appendf(nil, "%d\n", telemetry.Counter(m, n.Name+"/"+k, r, now))
@@ -721,6 +726,18 @@ func (b *builder) sys() {
 		w(d+"fw_ver", r.FW)
 		w(d+"hca_type", r.Type)
 		w(d+"node_guid", colonGUID(r.GUID))
+		w(d+"sys_image_guid", colonGUID(r.GUID))
+		w(d+"node_type", "1: CA")
+		dev := "bus/pci/devices/0000:" + r.PCI
+		t.Link("/sys/"+d+"device", "../../../"+dev, at)
+		t.Link("/sys/"+dev+"/infiniband/"+r.Name, "../../../../../class/infiniband/"+r.Name, at)
+		lid := pick(r.Up && !r.Ethernet, r.Lid, 0)
+		w(d+"ports/1/lid", fmt.Sprintf("0x%x", lid))
+		w(d+"ports/1/sm_lid", fmt.Sprintf("0x%x", pick(lid == 0, 0, 19)))
+		w(d+"ports/1/phys_state", pick(r.Up, "5: LinkUp", "3: Disabled"))
+		if r.Net != "" {
+			w(d+"ports/1/gid_attrs/ndevs/0", r.Net)
+		}
 		w(d+"ports/1/state", pick(r.Up, "4: ACTIVE", "1: DOWN"))
 		w(d+"ports/1/rate", fmt.Sprintf("%d Gb/sec (4X %s)", r.Rate, pick(r.Rate == 800, "XDR", "NDR")))
 		w(d+"ports/1/link_layer", pick(r.Ethernet, "Ethernet", "InfiniBand"))

@@ -26,6 +26,7 @@ type owuiPlugin struct {
 	memo                *owuiMemo // nil for a tool, which nothing here ever calls
 	models              []owuiPipeModel
 	hasMine             bool // it has settings for each user
+	looks               owuiLooks
 	active, global      bool
 	made, changed       int64
 }
@@ -44,7 +45,7 @@ func (p *owuiPlugin) view(code bool, more ...any) web.O {
 	if p.tool() {
 		v = append(v, "name", p.name, "meta", web.O{"i18n", nil, "description", p.about, "manifest", p.manifest, "has_user_valves", false}, "is_active", p.active, "access_grants", web.A{})
 	} else {
-		meta := web.O{"description", p.about, "manifest", p.manifest, "toggle", false}
+		meta := web.O{"description", p.about, "manifest", p.manifest, "toggle", p.looks.toggle}
 		if code {
 			v = append(v, "name", p.name, "type", p.kind, "content", p.code, "meta", meta)
 		} else {
@@ -410,6 +411,14 @@ func owuiChat(r *web.Req, u owuiUser) {
 	id, _, _ := strings.Cut(name, ".") // a pipe may be several models, as pipe.model
 	s := owuiOf(r)
 	p := s.plugin(false, id)
+	s.mu.Unlock()
+	if in, ok := owuiInlets(r, u, in, name, p != nil); !ok {
+		return
+	} else if in != nil {
+		r = r.With(in)
+	}
+	s = owuiOf(r)
+	p = s.plugin(false, id)
 	if p != nil && p.models == nil { // there was no room to ask it
 		s.mu.Unlock()
 		owuiPipes(r)

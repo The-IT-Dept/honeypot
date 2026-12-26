@@ -274,23 +274,34 @@ func staff(m *identity.Machine, o *vfs.Overlay, now time.Time) []world.Login {
 }
 
 // Journal is world.Journal with the logins of the source and what else it caused.
+// It covers at most the last two days.
 func Journal(m *identity.Machine, o *vfs.Overlay, from, to time.Time) []world.LogLine {
-	l := world.JournalOf(m, staff(m, o, to), from, to)
-	pid := logind(m)
-	for _, v := range Visits(o) {
-		if v.Again {
-			continue
+	if lim := to.Add(-48 * time.Hour); from.Before(lim) {
+		from = lim
+	}
+	return Journals(m, o, to)(from, to)
+}
+
+// Journals reads the journal as it is now, from any time to any other, in pieces if there is much of it.
+func Journals(m *identity.Machine, o *vfs.Overlay, now time.Time) func(from, to time.Time) []world.LogLine {
+	past, pid, visits := world.PastOf(m, staff(m, o, now), now), logind(m), Visits(o)
+	killed, before, rest := world.Starved(o), world.OOMsBefore(o, m), noted(o, time.Time{}, now)
+	for _, v := range visits {
+		if !v.Again {
+			rest = append(rest, v.lines(pid)...)
 		}
-		for _, x := range v.lines(pid) {
+	}
+	return func(from, to time.Time) []world.LogLine {
+		l := past.Lines(from, to)
+		for _, x := range rest {
 			if !x.At.Before(from) && !x.At.After(to) {
 				l = append(l, x)
 			}
 		}
+		l = append(l, world.OOMJournal(m, killed, before, from, to)...)
+		slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
+		return l
 	}
-	l = append(l, world.OOMJournal(m, world.Starved(o), from, to)...)
-	l = append(l, noted(o, from, to)...)
-	slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
-	return l
 }
 
 // lines is what the login wrote to the journal.

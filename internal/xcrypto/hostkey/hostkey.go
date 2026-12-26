@@ -180,10 +180,13 @@ func candidates(s identity.Seed, label string, size int) func() *big.Int {
 	}
 }
 
-// Search finds the primes of m's RSA key, so that Signers has little left to do. It calls rest between two steps, and ends
-// when that says no.
-func Search(m *identity.Machine, rest func() bool) {
+// Prepare finds the primes of m's RSA key and makes the keys, so that Signers has nothing left to do. It calls rest between
+// two steps, and ends when that says no.
+func Prepare(m *identity.Machine, rest func() bool) {
 	for _, l := range []string{"ssh/rsa/p", "ssh/rsa/q"} {
 		prime.First(candidates(m.Own(), l, rsaSize), rest)
+	}
+	if rest() {
+		_, _ = Signers(m) // the server says what is wrong with them
 	}
 }

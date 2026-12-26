@@ -293,6 +293,8 @@ func (s *site) download(ctx context.Context, host string, q *http.Request, size 
 	outcome := "not fetched"
 	if fetch {
 		a, e.SHA256, outcome = fromOutside(ctx, s.p, http.MethodGet, u)
+	} else if s.p.Deps.Fetch != nil {
+		outcome = moreThanAsked
 	}
 	e.Size, e.Data["outcome"] = int64(len(a.body)), outcome
 	record(s.p, e)

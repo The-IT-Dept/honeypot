@@ -132,7 +132,7 @@ func Prepare(ctx context.Context, m *identity.Machine, more ...string) {
 		if n.Role == "head" { // its PostgreSQL
 			certs.Of(n, certs.Snakeoil).Prepare(rest)
 		}
-		hostkey.Search(n, rest)
+		hostkey.Prepare(n, rest)
 	}
 	for _, l := range more {
 		certs.Search(m.Seed.Rand(l).Uint64, rest)

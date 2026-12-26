@@ -238,8 +238,11 @@ func joinUnmade(ctx context.Context, p *shell.Proc, m *identity.Machine, a netip
 	n := uint16(port) //nolint:gosec // a port
 	at := svc.Place{From: box.Outside(p.Deps).Machine.PrivateIP, Machine: m.Hostname, Long: port == 22}
 	name, greeting := theirName(m, n), ""
-	if name == "ssh" {
+	switch name {
+	case "ssh":
 		greeting = "SSH-2.0-" + world.OpenSSH(m) + "\r\n"
+	case "rsync":
+		greeting = world.RsyncGreeting
 	}
 	c, err := svc.JoinLocal(svc.At(ctx, at), p.Sess, n, cmp.Or(name, s.Proc), late{greeting, func(ctx context.Context) svc.Service {
 		q := onPeer(ctx, p, a)

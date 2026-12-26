@@ -53,7 +53,7 @@ Other services that people try keys at say of each that they do not know it, in 
 
 ## Where loot goes
 
-A script that waits in vain for the place it sends things to does nothing more. So these places answer, from this process, as they answer when it went well, and what was to go there is a [`loot.sent`](logs.md#events). Nothing is ever sent to anybody. It works with `curl`, `wget`, Python, PHP, Perl, `nc`, `openssl s_client` and bash's `/dev/tcp`.
+A script that waits in vain for the place it sends things to does nothing more. So these places answer, from this process, as they answer when it went well, and what was to go there is a [`loot.sent`](logs.md#events). Nothing is ever sent to anybody. It works with `curl`, `wget`, Python, PHP, Perl, `nc`, `openssl s_client` and bash's `/dev/tcp`; and on the Windows machine with `curl`, `Invoke-WebRequest`, `Invoke-RestMethod`, `Net.WebClient`, `HttpWebRequest` and `XMLHTTP`, where a server of their own never answers, and mail does not either.
 
 | Place | What it does |
 | --- | --- |
@@ -150,7 +150,7 @@ Clients may offer tools to the models. A call is carried out on the machine of w
 | `ollama` | 11434 | Ollama, with models that answer |
 | `vllm` | 8000 | vLLM's OpenAI-compatible API |
 | `litellm` | 4000 | LiteLLM proxy |
-| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot. A pipe answers in chats as it would in the real one: it is called with the arguments that it names, may be a coroutine or a generator, and runs as the service's own process, with its number, directory and environment. The key in there, which is also in `/opt/open-webui/.env`, is the one that signs its tokens |
+| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot. A pipe answers in chats as it would in the real one: it is called with the arguments that it names, may be a coroutine or a generator, and runs as the service's own process, with its number, directory and environment. The key in there, which is also in `/opt/open-webui/.env`, is the one that signs its tokens. A filter that is on for all models sees each chat before the model does, and may change or refuse it; an action is a button of every model and runs when it is asked for. What else a filter can do, to the answer and to the parts of a stream, is not done. Chats that are saved stay for their source, up to 64 of them and 256 KB |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
 | `ray` | 8265 | Ray dashboard and its jobs API. Jobs in Python run in the interpreter of this honeypot, with tasks, actors and GPUs, and end with the status, exit code and log that they would have had. Twelve jobs of one source run at once, and more wait |
 | `comfyui` | 8188 | ComfyUI |
@@ -287,6 +287,8 @@ The text is made when somebody reads it, from the time of the start. A source ha
 
 ### What stops it
 
-A command line has limits: 30 seconds of running, two hundred thousand steps, 8 MB of output, and what memory there is. From a third of its running time on, it has the processor half of the time at most, so a long reckoning gets slower before it ends. What goes over a limit is killed, and the machine has a reason for that: whoever set it up gave each login and some services a `MemoryMax`, in drop-ins below `/etc/systemd/system`, and the control group was full. `dmesg`, the journal, `kern.log` and `syslog` have the kernel's report and systemd's line, and the files in `/sys/fs/cgroup`, `systemctl status` and `systemctl show` have the same numbers. As with everything a visitor does, nobody else sees it.
+A command line has limits: 30 seconds of running, two hundred thousand steps, 8 MB of output, and what memory there is. From a third of its running time on, it has the processor half of the time at most, so a long reckoning gets slower before it ends. What goes over a limit is killed, and the machine has a reason for that: whoever set it up gave each login and some services a `MemoryMax`, in drop-ins below `/etc/systemd/system`, and the control group was full. `dmesg`, the journal, `kern.log` and `syslog` have the kernel's report and systemd's line, and the files in `/sys/fs/cgroup`, `systemctl status` and `systemctl show` have the same numbers. The kernel says how much of it a program had: an interpreter or a program of the visitor's nearly all, and a shell or `cat` its few megabytes, while the rest was in a file that only lived in memory and went with it. As with everything a visitor does, nobody else sees it.
+
+`memory.max` can be written, and so can the unit, with `systemctl set-property … MemoryMax=`. The new limit is the one in the reports from then on, and if a group has more than that already, its largest programs are killed until the rest fits. It moves none of the limits above.
 
 The amounts are different on each installation. A container has no such limit, nor has a unit that a visitor wrote unless they gave it one: a program killed there leaves no report.

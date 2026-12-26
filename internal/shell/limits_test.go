@@ -260,3 +260,32 @@ func TestForksWhileFilesOpenAndClose(t *testing.T) {
 		t.Errorf("%d, %q", status, out)
 	}
 }
+
+// A shell that cannot start a process says so as it does itself, and does not go on: the first of these commands, which
+// a shell that did would print.
+func TestNoRoomForAProcess(t *testing.T) {
+	many := strings.Repeat("sleep 20 | ", 70) + "cat; echo went on"
+	tries := strings.Repeat("%s: fork: retry: Resource temporarily unavailable\n", 4) + "%s: fork: Resource temporarily unavailable\n"
+	for _, x := range []struct {
+		line, want string
+		status     int
+	}{
+		{many, strings.ReplaceAll(tries, "%s", "bash"), 254},
+		{"sh -c '" + many + "'; echo $?", "sh: 0: Cannot fork\n2\n", 0},
+		{"echo '" + many + "' > /tmp/x; bash /tmp/x; echo $?", strings.ReplaceAll(tries, "%s", "/tmp/x") + "254\n", 0},
+		{"echo '" + many + "' > /tmp/x; sh /tmp/x || echo $?", "/tmp/x: 0: Cannot fork\n2\n", 0},
+	} {
+		t.Run("", func(t *testing.T) {
+			h := newHost(t)
+			var out buffer
+			start := time.Now()
+			st := shell.New(h.options("root", &out, &out)).Run(t.Context(), x.line)
+			if st != x.status || out.String() != x.want {
+				t.Errorf("%.60s: %d, %q", x.line, st, out.String())
+			}
+			if d := time.Since(start); d > raced.Limit(5*time.Second) {
+				t.Errorf("%.60s: the other processes stayed for %v", x.line, d)
+			}
+		})
+	}
+}

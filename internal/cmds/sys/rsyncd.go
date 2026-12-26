@@ -82,7 +82,7 @@ func daemonCopy(ctx context.Context, p *shell.Proc, o *opts, d module) int {
 	if l, _ := line(); !strings.HasPrefix(l, "@RSYNCD: ") {
 		return gone()
 	}
-	if _, err := io.WriteString(c, "@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n"+clip(d.name, 900)+"\n"); err != nil {
+	if _, err := io.WriteString(c, world.RsyncGreeting+clip(d.name, 900)+"\n"); err != nil {
 		return gone()
 	}
 	for in := false; !in; {

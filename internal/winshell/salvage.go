@@ -13,6 +13,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/loot"
+	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
 // A script that uses something this PowerShell does not know may hide what it is after from it. So what such a line held
@@ -156,6 +157,8 @@ func (s *Shell) note(ctx context.Context, link string) {
 			e.Data["outcome"] = "fetched"
 			e.Size = int64(len(b))
 			e.SHA256, _ = s.d.Quarantine.Put(b)
+		} else {
+			e.Data["outcome"] = svc.NotFetched(err)
 		}
 	}
 	s.log(e)

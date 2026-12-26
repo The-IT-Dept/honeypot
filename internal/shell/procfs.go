@@ -336,6 +336,17 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	return nil, true
 }
 
+// Set implements vfs.Setter. The kernel does something about the control groups; the rest is taken and forgotten.
+func (l procFS) Set(p string, data []byte) error {
+	if !strings.HasPrefix(p, "/sys/") || l.sys.bare || Cgroups == nil {
+		return nil
+	}
+	l.self.mu.Lock()
+	by, pid := comm(l.self.about), l.self.pid
+	l.self.mu.Unlock()
+	return l.groups.of(l.sys).Write(p, data, by, pid)
+}
+
 // List implements vfs.Live.
 func (l procFS) List(dir string, names []string) []string {
 	if strings.HasPrefix(dir, "/sys/") {

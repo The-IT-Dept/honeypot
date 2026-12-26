@@ -56,12 +56,13 @@ const (
 	owuiLost      = "We could not find what you're looking for :/"
 )
 
-// owui is the product as one source sees it: who has an account, and the code that was uploaded.
+// owui is the product as one source sees it: who has an account, the code that was uploaded, and the chats.
 type owui struct {
 	mu      sync.Mutex
 	ready   bool
 	users   []owuiUser
 	plugins []*owuiPlugin
+	chats   []*owuiChatKept
 }
 
 type owuiUser struct {
@@ -296,14 +297,15 @@ func owuiSelf(r *web.Req, u owuiUser) {
 
 func owuiModels(r *web.Req, _ owuiUser) {
 	l := web.A{}
+	actions, filters := owuiBeside(r)
 	for _, w := range shelves.For(r).list(r.M) {
 		if !w.Embeds {
-			l = append(l, web.O{"id", w.Name, "name", w.Name, "object", "model", "created", w.At.Unix(), "owned_by", "ollama", "ollama", web.O{"name", w.Name, "model", w.Name, "size", w.Size, "digest", w.Digest, "details", w.details()}, "connection_type", "local", "tags", web.A{}, "actions", web.A{}, "filters", web.A{}})
+			l = append(l, web.O{"id", w.Name, "name", w.Name, "object", "model", "created", w.At.Unix(), "owned_by", "ollama", "ollama", web.O{"name", w.Name, "model", w.Name, "size", w.Size, "digest", w.Digest, "details", w.details()}, "connection_type", "local", "tags", web.A{}, "actions", actions, "filters", filters})
 		}
 	}
 	for _, p := range owuiPipes(r) {
 		for _, m := range p.models {
-			l = append(l, web.O{"id", m.id, "name", m.name, "object", "model", "created", p.made, "owned_by", "openai", "pipe", web.O{"type", "pipe"}, "has_user_valves", p.hasMine, "actions", web.A{}, "filters", web.A{}, "tags", web.A{}})
+			l = append(l, web.O{"id", m.id, "name", m.name, "object", "model", "created", p.made, "owned_by", "openai", "pipe", web.O{"type", "pipe"}, "has_user_valves", p.hasMine, "actions", actions, "filters", filters, "tags", web.A{}})
 		}
 	}
 	r.JSON(200, web.O{"data", l})
@@ -530,6 +532,7 @@ func openwebui(d svc.Deps) *web.App {
 		web.On("GET", "/ollama/api/tags", ollamaAs(ollamaTags)), web.On("GET", "/ollama/api/version", ollamaAs(func(r *web.Req) { r.JSON(200, web.O{"version", r.M.Story.Release("ollama").Version}) })),
 		web.On("POST", "/ollama/api/chat", ollamaAs(ollamaSay)), web.On("POST", "/ollama/api/generate", ollamaAs(ollamaSay)),
 		web.On("POST", "/api/chat/completions", chat), web.On("POST", "/api/v1/chat/completions", chat), web.On("POST", "/openai/chat/completions", chat),
+		web.On("POST", "/api/chat/actions/{id}", signed(owuiAct)),
 		web.On("POST", "/api/v1/retrieval/process/web", signed(func(r *web.Req, _ owuiUser) {
 			url := event.Cut(web.Str(r.In(), "url"), 2000)
 			r.Log(event.Event{Kind: event.Download, URL: url, Data: map[string]any{"outcome": "not fetched", "tool": "open webui"}})
@@ -550,7 +553,7 @@ func openwebui(d svc.Deps) *web.App {
 		}),
 		web.On("GET", "/api/v1/channels/", signed(func(r *web.Req, _ owuiUser) { r.JSON(403, web.O{"detail", "Channels is disabled"}) })),
 	}
-	for _, p := range []string{"chats", "prompts", "groups", "folders", "memories"} {
+	for _, p := range []string{"prompts", "groups", "folders", "memories"} {
 		routes = append(routes, web.On("GET", "/api/v1/"+p+"/", none))
 	}
 	return &web.App{Front: "openwebui/" + owuiVersion, Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/v1/files"), Missing: elsewhere, WrongMethod: elsewhere,
@@ -558,7 +561,7 @@ func openwebui(d svc.Deps) *web.App {
 			if r.W.Has("x-process-time") {
 				owuiHeaders(r)
 			}
-		}, Routes: append(routes, owuiCode()...)}
+		}, Routes: slices.Concat(routes, owuiCode(), owuiChats())}
 }
 
 func owuiPassword(r *web.Req, u owuiUser) {

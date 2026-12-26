@@ -40,6 +40,9 @@ func Shares(m *identity.Machine) []Share {
 	return l
 }
 
+// RsyncGreeting is what both sides of rsync 3.2 on Ubuntu begin with.
+const RsyncGreeting = "@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n"
+
 // RsyncPassword is that of backup in /etc/rsyncd.secrets.
 func RsyncPassword(m *identity.Machine) string { return Token(m.Seed, "rsync/secret", alnum, 20) }
 

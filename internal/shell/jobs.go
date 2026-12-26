@@ -168,11 +168,7 @@ func (r *runner) controls() bool {
 // only starts the processes that are. It returns nil when there are too many.
 func (r *runner) launch(ctx context.Context, text string, own bool, f func(context.Context, *runner)) *job {
 	b := r.b
-	if err := b.stage(ctx); err != nil {
-		if ctx.Err() == nil {
-			r.errorf("%s", noFork(err))
-			r.status = 254
-		}
+	if r.stage(ctx) != nil {
 		return nil
 	}
 	j := &job{text: text, dir: r.dir, b: b, done: make(chan struct{}), stops: make(chan int, 1), seq: nextSeq()}

@@ -75,13 +75,15 @@ func init() {
 		default:
 			if a.Outcome = "not fetched"; fetch && !held {
 				r, a.SHA256, a.Outcome = fromOutside(ctx, p, method, u)
+			} else if p.Deps.Fetch != nil {
+				a.Outcome = moreThanAsked
 			}
 			if r.code == 0 {
 				if bad != nil || !ok || p.Sess == nil || fate(p, at, port) != names.Open {
 					handed(p, self(p), method, u, head, body, int64(len(body)), false, r)
 					return a
 				}
-				a.At, a.Outcome = at, "answered here"
+				a.At, a.Outcome = at, insteadOf(a.Outcome, "answered here")
 				a.Serve = func(c net.Conn) { (&site{p: p, at: at, port: port, asked: true}).talk(ctx, c) }
 				return a
 			}

@@ -43,6 +43,7 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"remote.go":        line,
 		"run.go":           line,
 		"salvage.go":       line,
+		"sendoff.go":       "of what one request brings, of which no more than 4 MB are held",
 		"winshell.go":      line,
 	})
 }

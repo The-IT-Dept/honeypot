@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -106,13 +107,26 @@ func (s *unitState) may(now int64) bool {
 var ready = []string{"mysql", "docker", "containerd", "ssh", "nginx", "apache2", "postgresql@16-main", "redis-server", "rsyslog", "dbus", "systemd-journald", "systemd-logind", "systemd-udevd", "systemd-resolved", "systemd-timesyncd"}
 
 // dropIns are the files that add to a unit's own.
-func dropIns(p *shell.Proc, u unit) (l []string) {
-	dir := "/etc/systemd/system/" + u.full() + ".d"
-	files, _ := rootFS(p).ReadDir(dir)
-	for _, f := range files {
-		if strings.HasSuffix(f.Name, ".conf") && len(l) < 20 {
-			l = append(l, path.Join(dir, f.Name))
+func dropIns(p *shell.Proc, u unit) []string { return world.DropIns(p.FS.Overlay(), u.full()) }
+
+// dropInText is what systemctl status has for them.
+func dropInText(files []string) string {
+	var b strings.Builder
+	dir := ""
+	for i, f := range files {
+		switch {
+		case path.Dir(f) != dir && i == 0:
+			fmt.Fprintf(&b, "    Drop-In: %s\n             └─", path.Dir(f))
+		case path.Dir(f) != dir:
+			fmt.Fprintf(&b, "\n             %s\n             └─", path.Dir(f))
+		default:
+			b.WriteString(", ")
 		}
+		dir = path.Dir(f)
+		b.WriteString(path.Base(f))
 	}
-	return l
+	if dir != "" {
+		b.WriteByte('\n')
+	}
+	return b.String()
 }

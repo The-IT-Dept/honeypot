@@ -19,6 +19,7 @@ func init() {
 	sbin(ibstat, "ibstat", "ibstatus")
 	bin(ibvDevinfo, "ibv_devinfo", "ibv_devices")
 	bin(ibdev2netdev, "ibdev2netdev")
+	bin(rdma, "rdma")
 }
 
 func lspci(_ context.Context, p *shell.Proc) int {
@@ -257,6 +258,46 @@ func ibdev2netdev(_ context.Context, p *shell.Proc) int {
 	for _, r := range world.RDMAs(p.Deps.Machine) {
 		if r.Net != "" {
 			say(p, "%s port 1 ==> %s (%s)\n", r.Name, r.Net, pick(r.Up, "Up", "Down"))
+		}
+	}
+	return 0
+}
+
+// rdma is the part of iproute2 that asks for the same devices.
+func rdma(_ context.Context, p *shell.Proc) int {
+	const usage = "Usage: rdma [ OPTIONS ] OBJECT { COMMAND | help }\n       rdma [ -f[orce] ] -b[atch] filename\nwhere  OBJECT := { dev | link | resource | system | statistic | help }\n       OPTIONS := { -V[ersion] | -d[etails] | -j[son] | -p[retty] -r[aw]}\n"
+	args := slices.DeleteFunc(slices.Clone(p.Args), func(a string) bool { return strings.HasPrefix(a, "-") && a != "-V" })
+	what := strings.Join(args[:min(len(args), 1)], "")
+	want := ""
+	if args = args[min(len(args), 1):]; len(args) > 0 && slices.Contains([]string{"show", "list"}, args[0]) {
+		args = args[1:]
+	}
+	if len(args) > 0 {
+		want, _, _ = strings.Cut(args[0], "/")
+	}
+	rs := world.RDMAs(p.Deps.Machine)
+	if want != "" && !slices.ContainsFunc(rs, func(r world.RDMA) bool { return r.Name == want }) {
+		warn(p, "Wrong device name")
+		return 1
+	}
+	for i, r := range rs {
+		switch {
+		case what == "" || strings.HasPrefix("help", what) || !strings.HasPrefix("dev", what) && !strings.HasPrefix("link", what) && !strings.HasPrefix("system", what) && what != "-V":
+			put(p, usage)
+			return 0
+		case what == "-V":
+			put(p, "rdma utility, iproute2-6.1.0, libbpf 1.3.0\n")
+			return 0
+		case strings.HasPrefix("system", what):
+			put(p, "netns shared copy-on-fork on\n")
+			return 0
+		case want != "" && want != r.Name:
+		case strings.HasPrefix("dev", what):
+			say(p, "%d: %s: node_type ca fw %s node_guid %s sys_image_guid %[4]s \n", i, r.Name, r.FW, colon(r.GUID))
+		case r.Ethernet:
+			say(p, "link %s/1 state %s physical_state %s netdev %s \n", r.Name, pick(r.Up, "ACTIVE", "DOWN"), pick(r.Up, "LINK_UP", "DISABLED"), r.Net)
+		default:
+			say(p, "link %s/1 subnet_prefix fe80:0000:0000:0000 lid %d sm_lid %d lmc 0 state %s physical_state %s \n", r.Name, pick(r.Up, r.Lid, 0), pick(r.Up, 19, 0), pick(r.Up, "ACTIVE", "DOWN"), pick(r.Up, "LINK_UP", "DISABLED"))
 		}
 	}
 	return 0

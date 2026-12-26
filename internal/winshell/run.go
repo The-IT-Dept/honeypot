@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"net/netip"
 	"net/url"
 	"path"
 	"sort"
@@ -286,7 +285,7 @@ func (f *frame) download(link, tool, file, method string) (b []byte, ctype strin
 		return nil, "", errFetch
 	}
 	e.Host = u.Hostname()
-	if a, err := netip.ParseAddr(e.Host); err == nil && (a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsUnspecified()) || strings.EqualFold(e.Host, "localhost") {
+	if own(e.Host) {
 		outcome = "refused"
 		f.b.sleep(2 * time.Second)
 		return nil, "", errFetch
@@ -299,9 +298,7 @@ func (f *frame) download(link, tool, file, method string) (b []byte, ctype strin
 			e.SHA256, _ = f.d.Quarantine.Put(b)
 			return b, ctype, nil
 		}
-		if !errors.Is(err, svc.ErrFetchRefused) {
-			outcome = "failed: " + event.Cut(err.Error(), 200)
-		}
+		outcome = svc.NotFetched(err)
 	}
 	if _, err := f.address(tool, e.Host); err != nil {
 		outcome = "no such host"

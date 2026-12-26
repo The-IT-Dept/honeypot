@@ -98,7 +98,8 @@ type SelfSigned struct {
 // Has reports whether there is a certificate. The first one takes as long as its keys do.
 func (s *SelfSigned) Has() bool { return s.made.Load() }
 
-// Prepare finds the primes of its keys, as Search does.
+// Prepare finds the primes of its keys, as Search does, and makes the first certificate, for whoever comes later. It ends
+// when rest says no.
 func (s *SelfSigned) Prepare(rest func() bool) {
 	if s.random == nil || s.Kind == Webhook {
 		return
@@ -106,6 +107,9 @@ func (s *SelfSigned) Prepare(rest func() bool) {
 	Search(s.random(false), rest)
 	if s.Kind >= MySQL {
 		Search(s.random(true), rest)
+	}
+	if rest() {
+		_, _ = s.Get(&tls.ClientHelloInfo{}) // whoever asks for it hears what is wrong
 	}
 }
 

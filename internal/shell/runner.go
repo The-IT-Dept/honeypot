@@ -397,6 +397,10 @@ func errText(err error) string {
 			return "Connection refused"
 		case syscall.EHOSTUNREACH:
 			return "No route to host"
+		case syscall.EAGAIN:
+			return "Resource temporarily unavailable"
+		case syscall.ENOMEM:
+			return "Cannot allocate memory"
 		}
 	}
 	return vfs.Errno(err)
@@ -730,6 +734,8 @@ func (r *runner) stages(ctx context.Context, ss []*stmt) {
 	var in *file
 	sig, pid := 0, 0
 	g := r.group
+	ctx, giveUp := context.WithCancel(ctx) // its processes go when there is no room for all of them
+	defer giveUp()
 	for i, s := range ss {
 		if here := i > 0 && i == len(ss)-1 && r.opts.lastpipe && !r.opts.monitor; here {
 			was := r.fds[0]
@@ -768,13 +774,11 @@ func (r *runner) stages(ctx context.Context, ss []*stmt) {
 		p := newPipe(64 << 10)
 		sub.fds.set(1, newFile(writeEnd{p: p}))
 		in = newFile(readEnd{p: p})
-		if err := r.b.stage(ctx); err != nil {
+		if r.stage(ctx) != nil {
 			sub.end()
 			in.drop()
-			if ctx.Err() == nil {
-				r.errorf("%s", noFork(err))
-			}
-			status[len(ss)-1] = 254
+			giveUp()
+			status[len(ss)-1] = r.status
 			break
 		}
 		started++

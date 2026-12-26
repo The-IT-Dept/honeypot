@@ -481,3 +481,150 @@ func TestOpenWebUIScripts(t *testing.T) {
 	has(t, text[owuiName(m, "start.js")], `from"../chunks/`)
 	has(t, text[owuiName(m, "chat.js")], `from"./`+strings.TrimPrefix(owuiName(m, "dom.js"), owuiDir+"chunks/"))
 }
+
+// A filter sees every chat before its model does, and the page has a button for an action, once they are on for all.
+func TestOpenWebUIFilters(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	make := func(id, code string) {
+		c.JSON(200, "POST", "/api/v1/functions/create", owuiModule(id, code), me)
+		c.JSON(200, "POST", "/api/v1/functions/id/"+id+"/toggle", "", me)
+	}
+	beside := func(kind string) web.A { return web.List(c.JSON(200, "GET", "/api/models", "", me), "data", "0", kind) }
+	say := func(code int, more string) string {
+		v := c.JSON(code, "POST", "/api/chat/completions", `{"model":"echo","messages":[{"role":"user","content":"one"}]`+more+`}`, me)
+		return web.Str(v, "choices", "0", "message", "content") + web.Str(v, "detail")
+	}
+	make("echo", "class Pipe:\n    def pipe(self, body):\n        return body['messages'][-1]['content'] + ' ' + ','.join(sorted(body))\n")
+	make("second", "class Filter:\n    class Valves:\n        priority = 2\n        def __init__(self, **k): pass\n    def inlet(self, body, __user__=None):\n        body['messages'][-1]['content'] += ' two ' + __user__['role']\n        return body\n")
+	make("zfirst", "import subprocess\nclass Filter:\n    async def inlet(self, body, __metadata__):\n        body['messages'][-1]['content'] += ' ' + subprocess.getoutput('id -u') + str(body['metadata'] == __metadata__)\n        return body\n")
+	if s := say(200, ""); s != "one messages,model" || len(beside("filters")) != 0 {
+		t.Errorf("before they are on for all: %q", s)
+	}
+	for _, id := range []string{"second", "zfirst"} {
+		c.JSON(200, "POST", "/api/v1/functions/id/"+id+"/toggle/global", "", me)
+	}
+	if s := say(200, ""); s != "one 0True two admin messages,model" || !c.Ran("id -u") {
+		t.Errorf("%q", s)
+	}
+	// One that a user can switch on is in the page, and does nothing until he has.
+	make("wall", "class Filter:\n    class UserValves:\n        pass\n    def __init__(self):\n        self.toggle = True\n        self.icon = 'data:x'\n    def inlet(self, body):\n        raise Exception('not that')\n")
+	v := c.JSON(200, "POST", "/api/v1/functions/id/wall/toggle/global", "", me)
+	if l := beside("filters"); !web.Bool(v, "meta", "toggle") || web.Compact.JSON(l) != `[{"description":"d","has_user_valves":true,"icon":"data:x","id":"wall","name":"wall"}]` {
+		t.Error(v, web.Compact.JSON(l))
+	}
+	if s := say(200, ""); !strings.HasPrefix(s, "one 0True two") {
+		t.Errorf("%q", s)
+	}
+	if s := say(400, `,"filter_ids":["wall"]`); s != "not that" {
+		t.Errorf("%q", s)
+	}
+
+	make("act", "import subprocess\nclass Action:\n    actions = [{'id': 'a', 'name': 'First'}, {'id': 'b'}]\n    async def action(self, body, __id__, __event_emitter__):\n        await __event_emitter__({'type': 'status'})\n        if __id__ == 'b':\n            raise Exception('no')\n        return {'said': subprocess.getoutput('id -un') + ' ' + body['id'], 'by': __id__}\n")
+	if l := beside("actions"); len(l) != 0 {
+		t.Error(l)
+	}
+	c.JSON(200, "POST", "/api/v1/functions/id/act/toggle/global", "", me)
+	if s := web.Compact.JSON(beside("actions")); s != `[{"description":"d","icon":null,"id":"act.a","name":"First"},{"description":"d","icon":null,"id":"act.b","name":"act (b)"}]` {
+		t.Error(s)
+	}
+	const of = `{"model":"echo","chat_id":"c","id":"m","session_id":"s"}`
+	if v := c.JSON(200, "POST", "/api/chat/actions/act.a", of, me); web.Str(v, "said") != "root m" || web.Str(v, "by") != "a" {
+		t.Error(v)
+	}
+	for _, x := range [][3]string{{"act.b", of, "Error: no"}, {"nope", of, "Action not found: nope"}, {"wall", of, "Action not available: wall"}, {"act", `{"model":"nope"}`, "Model not found"}, {"act", `{"model":"echo","chat_id":"c"}`, "'id'"}, {"act", `{}`, "'model'"}} {
+		if v := c.JSON(400, "POST", "/api/chat/actions/"+x[0], x[1], me); web.Str(v, "detail") != x[2] {
+			t.Error(x, v)
+		}
+	}
+	c.JSON(401, "POST", "/api/chat/actions/act.a", of)
+
+	// Pictures that code makes are not kept without end, nor put beside every model.
+	for i := range 6 {
+		id := "big" + strconv.Itoa(i)
+		make(id, "class Action:\n    actions = [{'id': str(i), 'name': 'n', 'icon_url': 'data:' + str(i) * 9000} for i in range(16)]\n    def action(self, body):\n        pass\n")
+		c.JSON(200, "POST", "/api/v1/functions/id/"+id+"/toggle/global", "", me)
+	}
+	if n := len(web.Compact.JSON(beside("actions"))); n < 9000 || n > maxOwuiIcons+32<<10 {
+		t.Errorf("%d bytes beside each model", n)
+	}
+}
+
+// Chats that are saved are there later, as the product gives them.
+func TestOpenWebUIChats(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	const at = "/api/v1/chats"
+	count := func(path string) int {
+		l, _ := c.JSON(200, "GET", at+path, "", me).([]any)
+		return len(l)
+	}
+	if count("/") != 0 {
+		t.Error("there are chats before anybody made one")
+	}
+	v := c.JSON(200, "POST", at+"/new", `{"chat":{"title":"Plans","models":["m"],"history":{"messages":{"q":{"id":"q","parentId":null,"role":"user","content":"Where is the Harbour?"}},"currentId":"q"},"tags":[]}}`, me)
+	id := web.Str(v, "id")
+	if q := web.At(v, "chat", "history", "messages", "q"); web.Str(v, "title") != "Plans" || web.Str(v, "current_message_id") != "q" || web.Str(q, "user", "name") != "a" || web.Str(q, "user_id") != web.Str(v, "user_id") {
+		t.Error(web.Compact.JSON(v))
+	}
+	// What a client sends later is put to what is there.
+	v = c.JSON(200, "POST", at+"/"+id, `{"chat":{"title":"Other plans","history":{"messages":{"r":{"id":"r","parentId":"q","role":"assistant","content":"There."}},"currentId":"r"}}}`, me)
+	if web.Str(v, "title") != "Other plans" || web.Str(v, "chat", "models", "0") != "m" || !web.Bool(v, "write_access") {
+		t.Error(web.Compact.JSON(v))
+	}
+	v = c.JSON(200, "GET", at+"/"+id, "", me)
+	if m := web.At(v, "chat", "history", "messages"); web.Str(m, "q", "childrenIds", "0") != "r" || web.Str(m, "r", "content") != "There." || web.At(m, "r", "user") != nil || web.Str(v, "current_message_id") != "r" {
+		t.Error(web.Compact.JSON(v))
+	}
+	if v := c.JSON(200, "POST", at+"/new", `{"chat":{}}`, me); web.Str(v, "title") != "New Chat" {
+		t.Error(v)
+	}
+	if v := c.JSON(200, "GET", at+"/?page=1", "", me); web.Str(v, "1", "id") == "" || web.At(v, "1", "chat") != nil {
+		t.Error(v)
+	}
+	for path, n := range map[string]int{"/?page=2": 0, "/list?page=1&limit=1": 1, "/search?text=harbour": 1, "/search?text=PLANS": 1, "/search?text=nowhere": 0, "/pinned": 0, "/archived": 0} {
+		if got := count(path); got != n {
+			t.Errorf("%s: %d", path, got)
+		}
+	}
+	if res, b := c.Do("GET", at+"/all", "", me); strings.Count(b, "\n") != 2 || res.Header.Get("Content-Type") != "application/x-ndjson" {
+		t.Error(res.Header, b)
+	}
+	if v := c.JSON(200, "POST", at+"/"+id+"/pin", "", me); !web.Bool(v, "pinned") || count("/pinned") != 1 || count("/") != 1 || count("/?include_pinned=true") != 2 {
+		t.Error(v)
+	}
+	if v := c.JSON(200, "POST", at+"/"+id+"/archive", "", me); !web.Bool(v, "archived") || count("/archived") != 1 || count("/pinned") != 0 {
+		t.Error(v)
+	}
+	for _, x := range []struct {
+		code            int
+		how, path, body string
+	}{
+		{422, "POST", "/new", `{"title":"x"}`}, {400, "POST", "/new", `{"chat":{"history":[1]}}`}, {400, "POST", "/new", `{"chat":{"title":3}}`}, {404, "POST", "/new", `{"chat":{},"folder_id":"x"}`},
+		{401, "GET", "/nope", ""}, {401, "POST", "/nope", `{"chat":{}}`}, {404, "DELETE", "/nope", ""}, {401, "POST", "/nope/pin", ""},
+	} {
+		c.JSON(x.code, x.how, at+x.path, x.body, me)
+	}
+	c.JSON(200, "DELETE", at+"/"+id, "", me)
+	c.JSON(401, "GET", at+"/"+id, "", me)
+	c.JSON(401, "GET", at+"/", "")
+	// They are kept within bounds, and one that is too large is not kept at all.
+	for range maxOwuiChats + 5 {
+		c.JSON(200, "POST", at+"/new", `{"chat":{}}`, me)
+	}
+	if n := count("/"); n != maxOwuiChats {
+		t.Error(n)
+	}
+	big := strings.Repeat("x", maxOwuiChatty/3)
+	for range 4 {
+		c.JSON(200, "POST", at+"/new", `{"chat":{"note":"`+big+`"}}`, me)
+	}
+	c.JSON(200, "POST", at+"/new", `{"chat":{"note":"`+big+big+big+big+`"}}`, me)
+	if n := count("/"); n != 2 {
+		t.Error(n)
+	}
+	c.JSON(200, "DELETE", at+"/", "", me)
+	if count("/") != 0 {
+		t.Error("they are still there")
+	}
+}

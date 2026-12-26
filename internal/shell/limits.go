@@ -153,7 +153,7 @@ func Charge(ctx context.Context, n int64) bool {
 func outOfMemory(ctx context.Context) {
 	if f, ok := frameOf(ctx); ok && f.proc != nil {
 		f.b.note("memory")
-		f.proc.starved()
+		f.proc.starved(true)
 		f.proc.signal(sigKILL)
 	}
 }
@@ -326,7 +326,7 @@ func (b *quota) starve() {
 		}
 	}
 	if last != nil {
-		last.starved()
+		last.starved(false)
 	}
 }
 
@@ -351,7 +351,7 @@ func (b *quota) over(limit string, mercy int64) {
 	}
 	for _, p := range slices.Backward(programs) {
 		if !p.over() {
-			p.starved()
+			p.starved(false)
 			p.signal(sigKILL)
 			return
 		}
@@ -641,12 +641,50 @@ func (b *quota) unstage() {
 	<-b.lim.stages
 }
 
-// noFork is what bash says when it cannot start a process.
-func noFork(err error) string {
-	if errors.Is(err, syscall.ENOMEM) {
-		return "fork: Cannot allocate memory"
+// stage takes a slot for one more process of the shell. Without one bash tries four more times, after 1, 2, 4 and 8 seconds
+// where forkWait is what it is; the others give up at once. All of them then abandon what they were at.
+func (r *runner) stage(ctx context.Context) error {
+	err := r.b.stage(ctx)
+	for wait := 2 * forkWait; errors.Is(err, syscall.EAGAIN) && !r.dash && wait <= 16*forkWait && ctx.Err() == nil; wait *= 2 {
+		r.printErr(r.forker() + "fork: retry: " + errText(err) + "\n")
+		pause(ctx, r.b, wait)
+		err = r.b.stage(ctx)
 	}
-	return "fork: retry: Resource temporarily unavailable"
+	if err != nil && ctx.Err() == nil {
+		r.noFork(err)
+	}
+	return err
+}
+
+// forker is what a shell calls itself when it cannot start a process: no line, or none that is right.
+func (r *runner) forker() string {
+	switch {
+	case r.ash:
+		return r.name + ": line 0: "
+	case r.dash:
+		return r.name + ": 0: "
+	case r.mode == modePrompt:
+		return r.prefix()
+	}
+	return r.source() + ": "
+}
+
+// noFork is what a shell says and does when it gave up starting a process: it ends, or goes back to its prompt.
+func (r *runner) noFork(err error) {
+	switch {
+	case r.ash:
+		r.printErr(r.forker() + "can't fork: " + errText(err) + "\n")
+	case r.dash:
+		r.printErr(r.forker() + "Cannot fork\n")
+	default:
+		r.printErr(r.forker() + "fork: " + errText(err) + "\n")
+	}
+	if r.discard(254); r.dash {
+		r.status = 2
+	} else if r.mode != modePrompt {
+		r.flow = flowExit
+	}
+	r.broken = false
 }
 
 // frame is what a command carries in its context, so that a shell it starts counts against the same budget.

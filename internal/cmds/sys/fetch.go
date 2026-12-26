@@ -117,6 +117,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	ctx = context.WithValue(ctx, clientKey{}, true)
 	outcome, sum, size := "answered here", "", int64(0)
+	tried := "not fetched" // or by which rule not
 	defer func() {
 		if r.again && a.code == 0 { // the first try is in the log
 			return
@@ -218,6 +219,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			a = handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), true, a)
 			return a, fine, p.Now().Sub(start)
 		}
+		tried = outcome
+	} else if !fetch && p.Deps.Fetch != nil {
+		tried = moreThanAsked
 	}
 	if r.via == nil {
 		_, e = reach(ctx, p, at.String(), port, r.connect)
@@ -240,20 +244,20 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			}
 			defer cancel()
 			if locate(p, at) == outside {
-				outcome = "answered here"
+				outcome = insteadOf(tried, "answered here")
 			}
 			a, e = ask(ctx, p, c, r.here())
 			took = p.Now().Sub(start)
 		} else {
-			outcome = "refused"
+			outcome = insteadOf(tried, "refused")
 		}
 		a.at = addr
 		return a, e, took
 	case refused:
-		outcome = "refused"
+		outcome = insteadOf(tried, "refused")
 	}
 	if outcome == "answered here" {
-		outcome = "not fetched"
+		outcome = tried
 	}
 	if locate(p, addr) == outside && !r.again {
 		handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), false, a)
@@ -280,6 +284,17 @@ func (r request) bySocks(ctx context.Context, p *shell.Proc, a *reply) (net.Conn
 	return c, addr, fine
 }
 
+// moreThanAsked is said of a request that no Fetcher is asked about.
+const moreThanAsked = "not fetched: it brings something, or has something of ours in it"
+
+// insteadOf is an outcome that somebody saw where a rule kept a download from being made, which says so too.
+func insteadOf(tried, seen string) string {
+	if strings.HasPrefix(tried, "not fetched: ") {
+		return seen + ", " + tried
+	}
+	return seen
+}
+
 // fromOutside fetches what an address in the outside world has, if the honeypot may: what the visitor sees is what came,
 // be it that there is no such file. A question for the head alone fetches the whole, which is most likely asked for next
 // and then is here. Without an answer the code is 0.
@@ -294,12 +309,9 @@ func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) 
 	if err != nil {
 		var no interface{ Code() int }
 		if errors.As(err, &no) {
-			return reply{code: no.Code(), ctype: "text/html"}, "", "failed: " + clip(err.Error(), 200)
+			return reply{code: no.Code(), ctype: "text/html"}, "", svc.NotFetched(err)
 		}
-		if errors.Is(err, svc.ErrFetchRefused) {
-			return a, "", "not fetched"
-		}
-		return a, "", "failed: " + clip(err.Error(), 200)
+		return a, "", svc.NotFetched(err)
 	}
 	if p.Deps.Quarantine != nil {
 		sum, _ = p.Deps.Quarantine.PutFor(p.Sess.Src.Addr(), b)

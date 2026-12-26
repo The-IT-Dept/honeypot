@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -115,14 +117,7 @@ func loginUnit(p *shell.Proc, name string) (l login, ok bool) {
 	l = login{name: name, group: groupOf(p, name)}
 	if m := userSlice.FindStringSubmatch(name); m != nil {
 		l.desc = "User Slice of UID " + m[1]
-		for _, d := range []string{"/usr/lib/systemd/system/user-.slice.d", "/etc/systemd/system/user-.slice.d", "/etc/systemd/system/" + name + ".d"} {
-			files, _ := rootFS(p).ReadDir(d)
-			for _, f := range files[:min(len(files), 20)] {
-				if strings.HasSuffix(f.Name, ".conf") {
-					l.files = append(l.files, d+"/"+f.Name)
-				}
-			}
-		}
+		l.files = world.DropIns(p.FS.Overlay(), name)
 	} else if m := sessionScope.FindStringSubmatch(name); m != nil {
 		uid := strings.TrimSuffix(strings.TrimPrefix(path.Base(path.Dir(l.group)), "user-"), ".slice")
 		l.desc = "Session " + m[1] + " of User " + uid
@@ -149,22 +144,7 @@ func (l login) shown(p *shell.Proc) [][2]string {
 func (l login) status(p *shell.Proc) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "● %s - %s\n     Loaded: loaded%s\n", l.name, l.desc, pick(l.files == nil, " (/run/systemd/transient/"+l.name+"; transient)\n  Transient: yes", ""))
-	dir := ""
-	for i, f := range l.files {
-		switch {
-		case path.Dir(f) != dir && i == 0:
-			fmt.Fprintf(&b, "    Drop-In: %s\n             └─", path.Dir(f))
-		case path.Dir(f) != dir:
-			fmt.Fprintf(&b, "\n             %s\n             └─", path.Dir(f))
-		default:
-			b.WriteString(", ")
-		}
-		dir = path.Dir(f)
-		b.WriteString(path.Base(f))
-	}
-	if dir != "" {
-		b.WriteByte('\n')
-	}
+	b.WriteString(dropInText(l.files))
 	procs, at := p.Cgroups()
 	var tree []string
 	since := p.Now()
@@ -201,3 +181,62 @@ func (l login) status(p *shell.Proc) string {
 	}
 	return b.String()
 }
+
+// sizes are the properties of a unit that are an amount of memory.
+var sizes = []string{"MemoryMin", "MemoryLow", "MemoryHigh", "MemoryMax", "MemorySwapMax", "MemoryLimit"}
+
+// setProperty is "systemctl set-property": it writes a drop-in for each setting, and has the kernel do as it says.
+func setProperty(p *shell.Proc, args []string, runtime bool, st map[string]unitState) int {
+	if len(args) < 2 {
+		warn(p, "Too few arguments.")
+		return 1
+	}
+	name, section := args[0], "Service"
+	if l, ok := loginUnit(p, name); ok {
+		section = pick(strings.HasSuffix(l.name, ".slice"), "Slice", "Scope")
+	} else {
+		u := findUnit(p, name, st)
+		if name = u.full(); !u.found {
+			warn(p, "Failed to set unit properties on %s: Unit %s not found.", name, name)
+			return 1
+		}
+	}
+	type file struct{ name, text string }
+	var files []file
+	for _, a := range args[1:min(len(args), 32)] {
+		k, v, ok := strings.Cut(a, "=")
+		if !ok || !propertyName.MatchString(k) {
+			warn(p, "Not an assignment: %s", a)
+			return 1
+		}
+		if slices.Contains(sizes, k) && v != "infinity" && v != "" && !strings.HasSuffix(v, "%") {
+			n, ok := world.UnitSize(v)
+			if !ok {
+				warn(p, "Failed to parse %s value %s: Invalid argument", k, v)
+				return 1
+			}
+			v = strconv.FormatInt(n, 10)
+		}
+		files = append(files, file{"50-" + k + ".conf", clip(k+"="+v, 4096)})
+	}
+	dir := pick(runtime, world.RuntimeDir, world.ControlDir)
+	if section == "Scope" {
+		dir = world.TransientDir
+	}
+	dir += name + ".d/"
+	r := rootFS(p)
+	_ = r.MkdirAll(dir, 0o755)
+	for _, f := range files {
+		if err := r.WriteFile(dir+f.name, []byte("# This is a drop-in unit file extension, created via \"systemctl set-property\"\n# or an equivalent operation. Do not edit.\n["+section+"]\n"+f.text+"\n"), 0o644); err != nil {
+			warn(p, "Failed to set unit properties on %s: %s", name, vfs.Errno(err))
+			return 1
+		}
+	}
+	if g := groupOf(p, name); slices.ContainsFunc(files, func(f file) bool { return strings.HasPrefix(f.text, "MemoryMax=") }) {
+		world.SystemdLimits(p.FS.Overlay(), g)
+		world.Squeeze(p.Sys, g, "systemd", 1)
+	}
+	return 0
+}
+
+var propertyName = regexp.MustCompile(`^[A-Za-z]{2,60}$`)

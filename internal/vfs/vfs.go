@@ -354,6 +354,12 @@ type Live interface {
 	List(dir string, names []string) []string
 }
 
+// Setter is a Live that does something about what is written to its files. It is called without the locks, and its error
+// is the writer's.
+type Setter interface {
+	Set(p string, data []byte) error
+}
+
 // FS is a user's view of an overlay: a working identity over it, with ordinary permission checks. Every path must be
 // absolute; use Abs to resolve one against a working directory. A copy of an FS with some fields changed is a view too.
 type FS struct {

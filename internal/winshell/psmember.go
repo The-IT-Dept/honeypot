@@ -422,6 +422,9 @@ func unreachable(link string, err error) string {
 	if u, bad := url.Parse(link); errors.Is(err, errNoName) && bad == nil {
 		return "The remote name could not be resolved: '" + u.Hostname() + "'"
 	}
+	if answered(err) || errors.Is(err, errUpload) {
+		return err.Error()
+	}
 	return "Unable to connect to the remote server"
 }
 
@@ -448,7 +451,7 @@ func (r *psRun) objectMethod(o *object, l string, a []any) any {
 		switch l {
 		case "downloadstring", "getstringasync", "downloaddata", "openread", "getbytearrayasync", "downloadfile", "downloadfileasync":
 			file := r.str(arg(a, 1))
-			b, _, err := r.download(s0, "WebClient."+l, file, "GET")
+			b, _, err := r.request(s0, "WebClient."+l, file, "GET", r.headOf(o, "Headers"), nil)
 			if err != nil {
 				r.netFailed(map[string]string{"downloadstring": "DownloadString", "downloadfile": "DownloadFile", "downloaddata": "DownloadData"}[l], s0, len(a), err)
 			}
@@ -463,9 +466,38 @@ func (r *psRun) objectMethod(o *object, l string, a []any) any {
 			}
 			return b
 		case "uploadstring", "uploaddata", "uploadfile", "uploadvalues", "postasync":
-			r.log(event.Event{Kind: "http.post", URL: s0, Command: r.str(a[len(a)-1])})
-			_, _, err := r.download(s0, "WebClient."+l, "", "POST")
-			r.netFailed("UploadString", s0, len(a), err)
+			head, sent, name := r.headOf(o, "Headers"), []byte(nil), r.str(arg(a, len(a)-1))
+			switch l {
+			case "uploaddata":
+				sent = r.bytesOf(a[len(a)-1])
+			case "uploadfile":
+				b, err := r.disk.Read(r.path(name))
+				if err != nil {
+					r.netFailed("UploadFile", s0, len(a), errUpload)
+				}
+				f := newForm()
+				f.file("file", name, b)
+				sent = f.done(head)
+			case "uploadvalues":
+				sent = r.formOf(a[len(a)-1])
+				head.Set("Content-Type", "application/x-www-form-urlencoded")
+			default:
+				if sent = []byte(name); l == "postasync" {
+					sent = r.bytesOf(a[len(a)-1])
+				}
+			}
+			method := "POST"
+			if len(a) > 2 {
+				method = r.str(a[1])
+			}
+			b, _, err := r.request(s0, "WebClient."+l, "", method, head, sent)
+			if err != nil {
+				r.netFailed(map[string]string{"uploaddata": "UploadData", "uploadfile": "UploadFile", "uploadvalues": "UploadValues", "postasync": "PostAsync"}[l]+map[bool]string{true: "UploadString"}[l == "uploadstring"], s0, len(a), err)
+			}
+			if l == "uploadstring" {
+				return decodeText(b)
+			}
+			return b
 		}
 		return opaque{l}
 	case strings.HasPrefix(class, "system.io."):

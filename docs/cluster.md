@@ -266,7 +266,7 @@ What a site has once is kept once, for each visitor, and every machine shows the
 
 ## What it costs
 
-A machine is built when somebody first says something to it, or keeps a connection open for a quarter of a second. A scan that opens its ports and closes them, or reads the version of its sshd, builds none, and finds what it would if the machine were there. To build one takes 0.1 to 0.6 seconds on a fast processor, once, and 3 to 7 MB of memory for as long as the honeypot runs; all ten together are some 55 MB. What visitors change there counts towards the same limits as on the first machine, with at most 16 MB for each of the others. A visitor may have 16 connections between machines at once, five deep, and past 512 in all only those below their share get another.
+A machine is built when somebody first says something to it, or keeps a connection open for a quarter of a second. A scan that opens its ports and closes them, or reads what its sshd or its rsync daemon begins with, builds none, and finds what it would if the machine were there. To build one takes 0.1 to 0.6 seconds on a fast processor, once, and 3 to 7 MB of memory for as long as the honeypot runs; all ten together are some 55 MB. What visitors change there counts towards the same limits as on the first machine, with at most 16 MB for each of the others. A visitor may have 16 connections between machines at once, five deep, and past 512 in all only those below their share get another.
 
 Nothing in the configuration turns the cluster on or off, and none of it needs a listener. These settings touch it:
 
@@ -280,12 +280,12 @@ Nothing in the configuration turns the cluster on or off, and none of it needs a
 
 ## Where it ends
 
-- `-R` from a visitor's own client is agreed to, and no connection ever comes. Between the machines it works, on the loopback address. `-L` and `-D` listen on `127.0.0.1` alone, not on `::1`, and `ProxyCommand` does nothing.
+- `-R` from a visitor's own client is agreed to, and the port is there, in `ss` and to connect to; but nothing is passed back to the client, and whoever connects is let down a moment later. Of a Unix socket (`-R /path:…`) not even the file is there. Between the machines it works, on the loopback address. `-L` and `-D` listen on `127.0.0.1` alone, not on `::1`, and `ProxyCommand` does nothing.
 - A Slurm job of several nodes goes on when one of them is restarted, and `last -x` shows no shutdowns.
 - A pod that is made for a node which has been off for longer than five minutes stays there. The organisation's own web portal goes on listing the jobs of a node that is off.
-- The InfiniBand ports have no network interfaces: `/etc/modprobe.d` forbids IP over them, because some miners take a machine with many interfaces for a sandbox. Who removes that file and loads `ib_ipoib` still gets none.
+- The InfiniBand ports have no network interfaces: `/etc/modprobe.d` forbids IP over them, because some miners take a machine with many interfaces for a sandbox. Who removes that file and loads `ib_ipoib` still gets none. The cards themselves are the same in `lspci`, `ibstat`, `rdma link`, `nvidia-smi topo -m` and `/sys/class/infiniband`.
 - The head keeps the time for the others, but answers no question over NTP.
-- `journalctl` goes back two days.
+- `journalctl` goes back two weeks, which is what journald would have room for, and `systemctl status` two days. Nothing is in `/var/log/journal` itself, and `du` has it no smaller after `--vacuum-size`.
 - On the git server `/var/opt/gitlab/git-data` has the repositories as they came, and not what a visitor pushed. `gitlab-ctl` reports, and stops nothing.
 - A mount over NFS shows at most 2000 files, and a push may have 8 MB.
 - An `ssh` session between machines ends after six hours or 1 GB.

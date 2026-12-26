@@ -60,6 +60,12 @@ func TestEachCardHasItsDriver(t *testing.T) {
 	b.has("cat /etc/modprobe.d/*", "install ib_ipoib /bin/false")
 	b.has("sudo modprobe ib_ipoib 2>&1; lsmod | grep -c ipoib", "retcode 1", "Invalid argument", "0\n")
 	b.has("lsmod", "nvidia ", "mlx5_core ")
+	// What /sys, rdma and Mellanox's own script say of which card has which interface is the same.
+	if got, want := b.run(`cd /sys/class/infiniband; for d in $(ls | sort -V); do for n in $d/device/net/*; do [ -e $n ] && echo "$d ${n##*/} $(cat $n/operstate)"; done; done`), strings.NewReplacer(" port 1 ==> ", " ", "(Up)", "up", "(Down)", "down").Replace(b.run("ibdev2netdev")); got != want || got == "" {
+		t.Errorf("/sys has %q, and ibdev2netdev %q", got, want)
+	}
+	b.wants(`rdma link | grep -c "state ACTIVE"; ls -d /sys/bus/pci/devices/*/infiniband/* | wc -l`, b.run("ibstat | grep -c 'State: Active'; ibstat -l | wc -l"))
+	b.wants(`for d in /sys/class/infiniband/*; do lspci -s $(basename $(readlink -f $d/device)) | grep -v 'Infiniband\|Ethernet'; done`, "")
 	b.lacks("lsmod", "bnxt_en", "tg3")
 	inv := b.run("cat /home/" + world.Staff(m)[0] + "/inventory.csv")
 	for i, h := range world.Peers(m) {

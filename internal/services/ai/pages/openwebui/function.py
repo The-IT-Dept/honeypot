@@ -251,12 +251,29 @@ def load(tool, id, old, new, quiet=False):
         finally:
             sys.modules.pop(name, None)
         live = made
-        quiet or say('kind', 'tool' if tool else kind.lower())
+        if not quiet:
+            say('kind', 'tool' if tool else kind.lower())
+            if not tool:
+                looks()
     except BaseException as e:
         if isinstance(e, KeyboardInterrupt):
             raise
         bad = e
         quiet or fault(e)
+
+
+def looks():
+    icon = getattr(live, 'icon_url', None) or getattr(live, 'icon', None)
+    out = {'toggle': bool(getattr(live, 'toggle', False)), 'icon': icon, 'mine': hasattr(live, 'UserValves')}
+    try:
+        out['priority'] = live.Valves().priority
+    except Exception:
+        pass
+    try:
+        out['actions'] = [{'id': f'{a["id"]}', 'name': a.get('name'), 'icon': a.get('icon_url', icon)} for a in live.actions]
+    except Exception:
+        pass
+    say('looks', json.dumps(out, default=str))
 
 
 def _set(stored):
@@ -295,6 +312,34 @@ def valves(which, given):
             say('valves', json.dumps(of(**{k: v for k, v in given.items() if v is not None}).model_dump(exclude_unset=True), default=str))
         except Exception as e:
             fault(e)
+
+
+async def _quiet(*a, **k):  # what a method tells the page of the one who asks, or asks it
+    pass
+
+
+def hook(which, about):
+    h = getattr(live, which, None)
+    if not callable(h):
+        fault(bad) if live is None else say('none')
+        return
+    extra = about['extra']
+    extra['__request__'] = Request(about['request'])
+    if which == 'action':
+        extra['__event_emitter__'] = extra['__event_call__'] = _quiet
+    try:
+        _set(about['valves'])
+        takes = inspect.signature(h).parameters
+        params = {'body': about['body']} | {k: v for k, v in extra.items() if k in takes}
+        if '__user__' in params and hasattr(live, 'UserValves'):
+            try:
+                params['__user__']['valves'] = live.UserValves(**(about['mine'] or {}))
+            except Exception:
+                pass
+        r = h(**params)
+        say('value', json.dumps(asyncio.run(r) if inspect.iscoroutine(r) else r, default=str))
+    except Exception as e:
+        say('error', str(e))
 
 
 def chat(about):

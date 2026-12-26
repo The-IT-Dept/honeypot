@@ -492,8 +492,8 @@ var Outline Command = func(context.Context, *Proc) int { return 1 }
 // execute runs the file at p as the kernel would.
 func (r *runner) execute(ctx context.Context, p string, args []string) int {
 	if r.depth >= maxDepth {
-		r.errorf("fork: retry: Resource temporarily unavailable")
-		return 254
+		r.noFork(syscall.EAGAIN)
+		return r.status
 	}
 	r.remember(args[0], p)
 	if r.tooLong(args) {
@@ -723,7 +723,7 @@ func (r *runner) counted(ctx context.Context, p *process, args []string) (_ cont
 	die := sync.OnceFunc(func() {
 		if errors.Is(context.Cause(ctx), budget.ErrReclaimed) {
 			r.b.note("memory reclaimed")
-			p.starved()
+			p.starved(true)
 			p.signal(sigKILL)
 			if errors.Is(context.Cause(ctx), budget.ErrGrown) { // the program alone may not be all of it
 				r.b.kill("memory reclaimed")

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -78,6 +79,18 @@ type Passive interface {
 
 // ErrFetchRefused means the honeypot will not make the request. The fake client then acts as if the network failed.
 var ErrFetchRefused = errors.New("fetch refused")
+
+// NotFetched is what the log says of a download that err kept the honeypot from: by which rule, if it was one.
+func NotFetched(err error) string {
+	if !errors.Is(err, ErrFetchRefused) {
+		return "failed: " + event.Cut(err.Error(), 200)
+	}
+	_, why, ok := strings.Cut(err.Error(), ErrFetchRefused.Error()+": ")
+	if !ok {
+		return "not fetched"
+	}
+	return "not fetched: " + event.Cut(why, 200)
+}
 
 // Recorder starts a recording of a terminal session.
 type Recorder interface {
