@@ -36,7 +36,7 @@ func TestCarried(t *testing.T) {
 	const id = "uid=33(www-data) gid=33(www-data) groups=33(www-data)"
 	for raw, want := range map[string]bool{
 		"https://two-random-words.trycloudflare.com/get/first_step.sh?k=" + ticket: false,
-		"http://192.0.2.50/bins/x86_64":                                               false, "http://192.0.2.50/a?arch=x86_64&os=linux": false, "http://192.0.2.50/a?v=2": false, "http://192.0.2.50/beacon?ok=1": false, "http://192.0.2.50/": false,
+		"http://192.0.2.50/bins/x86_64":                                            false, "http://192.0.2.50/a?arch=x86_64&os=linux": false, "http://192.0.2.50/a?v=2": false, "http://192.0.2.50/beacon?ok=1": false, "http://192.0.2.50/": false,
 		"http://192.0.2.50/9f86d081884c7d659a2feaa0c55ad015/run.sh": false, "http://192.0.2.50/?t=1782900000123456": false, "http://192.0.2.50/a?id=1B4E28BA-2FA1-11D2-883F-0016D3CCA427": false,
 		"http://192.0.2.50/?ip=" + x.M.PublicIP.String(): false, "https://example.com/root/www-data/mail.sh": false,
 		"http://192.0.2.50/?h=" + host: true, "http://192.0.2.50/" + host + "/x": true, "http://" + host + ".example.com/": true, "http://192.0.2.50/?u=root": true, "http://192.0.2.50/?u=www-data": true, "http://192.0.2.50/?u=" + url.QueryEscape("root\n"): true,
