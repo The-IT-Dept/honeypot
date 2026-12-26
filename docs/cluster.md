@@ -6,39 +6,39 @@ A GPU server that knows nobody is odd, and visitors who get in look for the next
 
 None of it is another process, container or address. All machines are made in the memory of the one program, from the one seed, and a connection between two of them never leaves it. From the network only the listeners of the configuration can be reached; the rest is for whoever got in.
 
-This document calls the machine behind the listeners the **first machine**. The names and numbers below are those of one seed. Yours has others.
+This document calls the machine behind the listeners the **first machine**. Every machine has the same three accounts beside `root`: an administrator, a scientist who trains models, and a user for CI. The names and numbers below are those of one seed, where these three are `ops`, `jamal` and `svc_search`. Yours has others, and its machines may be called after birds or places in a rack instead of being numbered.
 
 ## The map
 
 ```text
-  the network ──> listeners ──> cn-29, the first machine
+  the network ──> listeners ──> cuda-50, the first machine
                                   │
-  servers      10.170.79.0/24 ────┼─ cn-29 … cn-34   six GPU nodes, all alike
-  (host names)                    ├─ ssh01           bastion
-                                  ├─ prom01          monitor
-                                  ├─ ctl01           head: name server, control plane, scheduler
-                                  ├─ files01         file server
-                                  ├─ repo01          git server
-                                  └─ .1              gateway: the first switch
+  servers      10.69.202.0/24 ────┼─ cuda-50 … cuda-55   six GPU nodes, all alike
+  (host names)                    ├─ hop1                bastion
+                                  ├─ mon1                monitor
+                                  ├─ ctl1                head: name server, control plane, scheduler
+                                  ├─ data1               file server
+                                  ├─ gitlab1             git server
+                                  └─ .1                  gateway: the first switch
                                        │
-  management   10.170.80.0/24 ─────────┼─ sw-1, sw-2                  two Arista switches
-  (HOST-bmc)                           ├─ cn-29-bmc … cn-34-bmc       controllers of the GPU nodes, NVIDIA
-                                       ├─ ssh01-bmc … repo01-bmc      controllers of the five servers, Dell
-                                       └─ bak01-bmc, dc01-bmc, …      controllers of four older servers: one each of
-                                                                      Dell, HPE, Supermicro and Lenovo
-  storage      10.171.4.0/22      a second port of each server; NFS is mounted from files01-stor
+  management   10.69.203.0/24 ─────────┼─ lf01, lf02                    two Arista switches
+  (HOST-bmc)                           ├─ cuda-50-bmc … cuda-55-bmc     controllers of the GPU nodes, NVIDIA
+                                       ├─ hop1-bmc … gitlab1-bmc        controllers of the next five, Dell
+                                       └─ backup1-bmc, sso1-bmc, …      controllers of four older servers: one each of
+                                                                        Dell, HPE, Supermicro and Lenovo
+  storage      10.70.188.0/22     a second port of each of the eleven; NFS is mounted from data1-stor
   pods         10.244.0.0/16      a /24 of it on each node of Kubernetes
 ```
 
-A controller has the last number of its server: `cn-30` is `10.170.79.93`, and `cn-30-bmc` is `10.170.80.93`. Of the four older servers nothing but the controllers answers.
+A controller has the last number of its server: `cuda-51` is `10.69.202.81`, and `cuda-51-bmc` is `10.69.203.81`. The gateway is `.1` or `.254`. Of the four older servers nothing but the controllers answers.
 
 | Machine | What answers there, beside `ssh` and the exporter on 9100 |
 | --- | --- |
-| GPU nodes | The kubelet (10250), kube-proxy's health (10256), the Slurm daemon (6818), the exporter for the GPUs (9400), rpcbind (111). Three of them run an embedding model in a pod |
+| GPU nodes | The kubelet (10250), kube-proxy's health (10256), the Slurm daemon (6818), the exporter for the GPUs (9400), rpcbind (111), the API of NVIDIA's system manager (273). Three of them run an embedding model in a pod |
 | First machine | The same, and whatever is in `listeners` |
-| Bastion | A Squid proxy (3128), by which `apt` on the others goes out. It lets nobody go anywhere but where packages come from |
+| Bastion | A Squid proxy (3128), by which `apt` on the others goes out. It answers for the places outside that the pretence has pages for, such as those that packages come from, and refuses the rest |
 | Monitor | Prometheus (9090), Alertmanager (9093), Grafana (3000) |
-| Head | BIND (53), the Kubernetes API (6443), etcd (2379), Slurm (6817, 6819), MLflow (5000), PostgreSQL (5432) with the databases of MLflow, the LiteLLM proxy and the organisation's own product, a kubelet |
+| Head | BIND (53), the Kubernetes API (6443), etcd (2379), Slurm (6817, 6819), MLflow (5000), PostgreSQL (5432) with the databases of MLflow, the LiteLLM proxy and the organisation's own product, the kubelet and kube-proxy's health |
 | File server | NFS (2049, 111), MinIO (9000, 9001) with the files of MLflow's runs |
 | Git server | GitLab (443, 80), a container registry (5000) |
 | Switches | No exporter. `ssh` with EOS's command line, and its HTTP API (443) |
@@ -52,128 +52,149 @@ A controller has the last number of its server: `cn-30` is `10.170.79.93`, and `
 
 | What | Where it lies | What it opens |
 | --- | --- | --- |
-| The administrator's SSH key | `~/.ssh/id_ed25519` of that user on every server but the bastion | `root` and the administrator on all eleven servers. The administrator needs no password for `sudo` |
+| The administrator's SSH key | `~/.ssh/id_ed25519` of that user on every server but the bastion | `root` on all eleven servers, and the administrator, who needs no password for `sudo` |
 | A second administrator's key | The bastion, and a variable of the infrastructure project in GitLab | The same |
-| The key of the CI user | A variable of the website's project in GitLab | That user, on all of them |
+| The key of the CI user | A variable of the website's project in GitLab | The CI user on all eleven |
 | A kubeconfig | `~/.kube/config` of the administrator on GPU nodes, head and bastion, and of `root` on the first two | The Kubernetes API as `cluster-admin` |
 | A GitLab token | `.git-credentials` of the scientist, on the GPU nodes | GitLab: its API, its projects with their variables, `git clone` and `git push` |
 | The password of the GPU nodes' controllers | The administrator's `notes.txt`, and the Ansible repository | `admin` on the six of them, over the web, Redfish, `ipmitool` and `ssh` |
 | `.env` of the training project | The scientist's home | PostgreSQL on the head, MinIO, and [services elsewhere](services.md#what-the-keys-on-the-machine-open) |
 | A key that the visitor added | An `authorized_keys` that they wrote to | That user on that machine |
 
-Two sorts of device are let be guessed at. On a switch or a controller for which nothing lies about, a maker's own login (`admin`/`admin`, `root`/`calvin`, `ADMIN`/`ADMIN`) stands on some installs and is then the only one. On the others the first password that a source tries is right, as [at the front door](install.md#who-gets-in). Grafana lets nobody in by guessing.
+Switches and controllers can be guessed at. On the switches of some installs, and on some of the older servers' controllers, the maker's own login still stands (`admin`/`admin`, `root`/`calvin`, `ADMIN`/`ADMIN`, `USERID`/`PASSW0RD`), and for that user it is then the only one. Everywhere else the first password that a source tries for a user that the device has is right, as [at the front door](install.md#who-gets-in); that goes for the GPU nodes' controllers too, beside the password that lies about. Grafana lets nobody in by guessing.
 
 Then the usual tools do what they do elsewhere:
 
 - **ssh**: `scp`, `sftp`, `rsync`, `ssh-copy-id`, `-J`, `-f`, `-N` and `-L`. A visitor's own client may tunnel through the first machine as well (`-L`, `-D`, `-J`) and reach the others. Nothing leaves the process on that way either.
 - **Slurm**: `sinfo`, `squeue`, `srun`, `sbatch`, `scancel` and `sacct`, from any node. A job runs on the node that Slurm picks, and leaves its output in the directory that it was given in.
 - **Kubernetes**: `kubectl` from any node with a kubeconfig. A pod runs on the node it lands on or names, with that node's disk, processes and addresses, and a DaemonSet has one on each. Services and pods answer at their addresses.
-- **NFS**: `showmount -e` and `mount`. The models are mounted on the GPU nodes from the start; the homes can be written to; the backups hold a week of nightly dumps of MLflow's database, GitLab and etcd.
+- **NFS**: `showmount -e` and `mount`. The models are mounted on the GPU nodes from the start. The homes can be written to. The backups hold a week of nightly dumps of MLflow's database, GitLab and etcd.
 - **git**: the projects are the site's own: the training code, the website, the Ansible playbooks, with their history and what was once committed by mistake.
-- **Power**: `ipmitool`, Redfish or the web page of a controller. A server that is turned off answers nothing until it is back.
+- **Power**: `ipmitool`, Redfish or the web page of a controller. A server that is turned off answers nothing until it is [back](#what-stays).
 
 ## A visit
 
-Taken with the configuration of `make run`, so you can follow it: log in with `ssh -p 2222 root@127.0.0.1`, find the names in `/home/*/inventory.csv`, and put yours in. `...` stands for what is left out.
+This was taken with the configuration of `make run`, so you can follow it. Log in with `ssh -p 2222 root@127.0.0.1` and any password. `/home/*/` finds the right files on every install. The names of machines, GitLab and its projects are yours to fill in, from what the step before has shown. `...` stands for what is left out.
 
-The file with the names, and the notes of whoever set the machine up:
+The administrator's home has a list of the machines, and notes with a password:
 
 ```console
-root@cn-29:~# cut -d, -f1,2,4 /home/infra/inventory.csv | column -t -s,
-hostname  ip            model
-cn-29     10.170.79.74  DGX B200
-cn-30     10.170.79.93  DGX B200
-...
-ssh01     10.170.79.9   -
-prom01    10.170.79.4   -
-ctl01     10.170.79.7   -
-files01   10.170.79.2   -
-repo01    10.170.79.5   -
-root@cn-29:~# cat /home/infra/notes.txt
-cn-29
+root@cuda-50:~# ls /home/*
+/home/jamal:
+funding-arb  pretrain  seed.txt  xmr
 
-- ipmi: 10.170.80.74  (admin / Harrier6800!)
+/home/ops:
+inventory.csv  notes.txt
+
+/home/svc_search:
+cost-report  deploy.sh
+root@cuda-50:~# cut -d, -f1,2,4 /home/*/inventory.csv | column -t -s,
+hostname  ip            model
+cuda-50   10.69.202.74  DGX B300
+cuda-51   10.69.202.81  DGX B300
 ...
-root@cn-29:~# ls -l /home/infra/.ssh/id_ed25519
--rw------- 1 infra infra 399 Sep 28 03:21 /home/infra/.ssh/id_ed25519
+hop1      10.69.202.5   -
+mon1      10.69.202.8   -
+ctl1      10.69.202.3   -
+data1     10.69.202.6   -
+gitlab1   10.69.202.9   -
+root@cuda-50:~# cat /home/*/notes.txt
+cuda-50
+
+- BMC 10.69.203.74  (admin / Cobalt7952!)
+...
 ```
 
-The key opens the next machine, which has cards, jobs and a load of its own:
+It has a key too, which opens the next machine. That one has cards, jobs and a load of its own:
 
 ```console
-root@cn-29:~# ssh -i /home/infra/.ssh/id_ed25519 root@cn-30
-The authenticity of host 'cn-30 (10.170.79.93)' can't be established.
+root@cuda-50:~# ssh -i /home/*/.ssh/id_ed25519 root@cuda-51
+The authenticity of host 'cuda-51 (10.69.202.81)' can't be established.
 ...
 Are you sure you want to continue connecting (yes/no/[fingerprint])? yes
 ...
-root@cn-30:~# nvidia-smi -L | head -2
-GPU 0: NVIDIA B200 (UUID: GPU-28313457-461f-0ac5-56a5-61bb7fba2443)
-GPU 1: NVIDIA B200 (UUID: GPU-e2fca74e-495d-92b4-8e80-3fe196ddc986)
-root@cn-30:~# squeue -w cn-30
+root@cuda-51:~# nvidia-smi -L | head -2
+GPU 0: NVIDIA B300 SXM6 AC (UUID: GPU-28088a19-80a3-00c8-706a-94f8c6b9aef2)
+GPU 1: NVIDIA B300 SXM6 AC (UUID: GPU-8c1eb744-94ef-8537-9ae0-edbea3510262)
+root@cuda-51:~# squeue -w cuda-51
              JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)
-             49327     batch  gauges9    ruths  R 3-14:56:27      2 cn-[30-31]
-root@cn-30:~# exit
+             32675     batch snapper-    jamal  R 3-01:49:12      2 cuda-[51-52]
+root@cuda-51:~# exit
 ```
 
-The banner that is left out here has a [note for automated assistants](services.md#notes-for-automated-assistants). A job and a pod land on two more nodes:
+The banner that is left out here has a [note for automated assistants](services.md#notes-for-automated-assistants). A job and a pod run on two more nodes: Slurm picks one that is idle, and the pod names its own.
 
 ```console
-root@cn-29:~# sbatch -N1 --wrap 'hostname; nvidia-smi -L | head -2'
-Submitted batch job 49591
-root@cn-29:~# kubectl run probe --image=ubuntu:24.04 --restart=Never --overrides='{"spec":{"nodeName":"cn-34"}}' -- cat /etc/hostname
+root@cuda-50:~# sbatch -N1 --wrap 'hostname; nvidia-smi -L | head -2'
+Submitted batch job 32899
+root@cuda-50:~# kubectl run probe --image=ubuntu:24.04 --restart=Never --overrides='{"spec":{"nodeName":"cuda-55"}}' -- cat /etc/hostname
 pod/probe created
-root@cn-29:~# cat slurm-*.out
-cn-33
-GPU 0: NVIDIA B200 (UUID: GPU-17af443e-1eb0-5a13-8c46-7923c94df6a7)
-GPU 1: NVIDIA B200 (UUID: GPU-e63606f3-b22d-2521-214e-c6af2f21d45c)
-root@cn-29:~# kubectl get pod probe -o wide
-NAME    READY   STATUS      RESTARTS   AGE   IP              NODE    NOMINATED NODE   READINESS GATES
-probe   0/1     Completed   0          6s    10.244.80.231   cn-34   <none>           <none>
+root@cuda-50:~# cat slurm-*.out
+cuda-54
+GPU 0: NVIDIA B300 SXM6 AC (UUID: GPU-d5ea9f9f-137d-6a74-ae6f-19bce597cae7)
+GPU 1: NVIDIA B300 SXM6 AC (UUID: GPU-458281dd-762d-6493-7317-38710cb3c741)
+root@cuda-50:~# kubectl get pod probe -o wide
+NAME    READY   STATUS      RESTARTS   AGE   IP              NODE      NOMINATED NODE   READINESS GATES
+probe   0/1     Completed   0          3s    10.244.20.182   cuda-55   <none>           <none>
 ```
 
-The scientist's token opens GitLab, and a project there has the password of the controllers:
+The scientist has a token for GitLab, which stands at `git.` and the domain of the site (`hostname -d`). It lists the projects:
 
 ```console
-root@cn-29:~# git clone $(cat /home/ruths/.git-credentials)/planning/ansible
-Cloning into 'ansible'...
-Receiving objects: 100% (32/32), 5.14 KiB | 5.14 KiB/s, done.
-root@cn-29:~# git -C ansible log --oneline
-11b4a9a (HEAD -> main, origin/HEAD, origin/main) deploy on main
-3a9d360 bucket for offsite checkpoints
-83e0288 oops, no kubeconfig in git
-ece1b75 power control via ipmi
-805b0d2 initial commit
-root@cn-29:~# cat ansible/group_vars/gpu.yml
+root@cuda-50:~# TOKEN=$(grep -o 'glpat-[^@]*' /home/*/.git-credentials)
+root@cuda-50:~# curl -s -H "PRIVATE-TOKEN: $TOKEN" https://git.ulna.intra/api/v4/projects | jq -r '.[].path_with_namespace'
+snapper/dashboard-ui
+snapper/regression
+snapper/sft
+snapper/serving
+search/hosts
+search/pretrain
+```
+
+One of them says how the machines are set up. The seed calls it `hosts`, `ansible`, `infra`, `infrastructure`, `ops` or `cluster-config`. It has the password of the controllers:
+
+```console
+root@cuda-50:~# git clone $(cat /home/*/.git-credentials)/search/hosts
+Cloning into 'hosts'...
+Receiving objects: 100% (32/32), 5.03 KiB | 5.03 KiB/s, done.
+root@cuda-50:~# git -C hosts log --oneline
+6b734b6 (HEAD -> main, origin/HEAD, origin/main) pipeline
+771893c terraform for the S3 bucket
+edfb59d remove kubeconfig
+12ce244 power control via ipmi
+d36599c start
+root@cuda-50:~# cat hosts/group_vars/gpu.yml
 driver: 580.178.04
 ipmi_user: admin
-ipmi_password: "Harrier6800!"
+ipmi_password: "Cobalt7952!"
 ```
 
 With it a machine is turned off, and `ssh` and Slurm notice:
 
 ```console
-root@cn-29:~# ipmitool -I lanplus -H cn-31-bmc -U admin -P 'Harrier6800!' chassis power off
+root@cuda-50:~# ipmitool -I lanplus -H cuda-53-bmc -U admin -P 'Cobalt7952!' chassis power off
 Chassis Power Control: Down/Off
-root@cn-29:~# ssh -i /home/infra/.ssh/id_ed25519 root@cn-31
-ssh: connect to host cn-31 port 22: No route to host
-root@cn-29:~# sinfo
+root@cuda-50:~# ssh -i /home/*/.ssh/id_ed25519 root@cuda-53
+ssh: connect to host cuda-53 port 22: No route to host
+root@cuda-50:~# sinfo
 PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST
-batch*       up   infinite      1  down* cn-31
-batch*       up   infinite      3  alloc cn-[29-30,32]
-batch*       up   infinite      2   idle cn-[33-34]
+batch*       up   infinite      1  down* cuda-53
+batch*       up   infinite      3  alloc cuda-[50-52]
+batch*       up   infinite      2   idle cuda-[54-55]
 ```
 
 ### The same visit from your side
 
-Each connection from one machine to another is a session of its own:
+In the directory where `make run` runs, from another window. An `ssh` to another server, and each connection to a web service, a database or the name server there, is a session of its own:
 
 ```console
 $ bin/honeypot sessions -state state
-6d0c30acb0b8a363  2026-12-26 03:33:53  ssh            127.0.0.1                                  8 events  squeue -w cn-30
-ea23f46a4cda2542  2026-12-26 03:34:06  gitlab         127.0.0.1                                  6 events  came with the GitLab token in a login
-c0e47c6db751ee50  2026-12-26 03:34:06  gitlab         127.0.0.1                                  5 events  git clone /planning/ansible
-5df0f41ca906ac42  2026-12-26 03:33:49  ssh            127.0.0.1                                 35 events  sinfo
-4 of 4 sessions
+bfacaae9c74fc921  2026-12-26 04:02:53  ssh            127.0.0.1                                  8 events  squeue -w cuda-51
+b1d09a5bd691984a  2026-12-26 04:03:13  gitlab         127.0.0.1                                  6 events  came with the GitLab token in a login
+12baddfe42c45092  2026-12-26 04:03:14  gitlab         127.0.0.1                                  5 events  GET /search/hosts/info/refs?service=git-upload-pack  host git.ulna.intra  agent git/2.43.0
+984a7931acd62263  2026-12-26 04:03:14  gitlab         127.0.0.1                                  5 events  git clone /search/hosts
+c6398f59bd01490c  2026-12-26 04:02:44  ssh            127.0.0.1                                 38 events  sinfo
+5 of 5 sessions
 ```
 
 The report puts them together again as one visitor:
@@ -184,22 +205,33 @@ $ bin/honeypot report -state state
  1. 127.0.0.1 got in, changed the machine and took files
     goal   Most likely it wanted to get from this machine to the others of the site, and to collect credentials. It went over SSH, then gitlab.
 ...
-    did    03:33:51  was shown credentials that were left as bait: IPMI password
-           03:33:52  looked for credentials, 4 times
-           03:33:53  tried other machines over SSH, 2 times
-           03:33:53  came with a credential that was left as bait: SSH private key of infra, GitLab token, IPMI password
+    did    04:02:52  was shown credentials that were left as bait: IPMI password
+           04:02:53  tried other machines over SSH, 2 times
+           04:02:53  looked for credentials, 4 times
+           04:02:56  came with a credential that was left as bait: SSH private key of ops, GitLab token, IPMI password
 ...
 ```
 
-In the events, `machine` says where something happened, and `data.from_session` on the first event of a session is the one that it was opened from. These are the login to `cn-30`, a command there, and the end of `cn-31`:
+In the events, `machine` says where something happened, and `data.from_session` on the first event of a session is the one that it was opened from. The session on `cuda-51`, cut down with `jq` to these fields:
 
-```json
-{"@timestamp":"2026-12-26T03:33:53.122631432Z","id":"5f422a3a7b04841e","event":"conn.open","sensor":"try","service":"ssh","machine":"cn-30","session":"6d0c30acb0b8a363","src_ip":"127.0.0.1","src_port":43532,"dst_port":22,"data":{"from_session":"5df0f41ca906ac42"}}
-{"@timestamp":"2026-12-26T03:33:54.674700634Z","id":"4f33c3266a654344","event":"command","sensor":"try","service":"ssh","machine":"cn-30","persona":"linux","session":"6d0c30acb0b8a363","src_ip":"127.0.0.1","src_port":43532,"dst_port":22,"user":"root","command":"nvidia-smi -L | head -2","data":{"cwd":"/root","duration_ms":355,"status":0,"tty":true}}
-{"@timestamp":"2026-12-26T03:34:08.693571712Z","id":"65f7d5a5d6422541","event":"system.power","sensor":"try","service":"ssh","persona":"linux","session":"5df0f41ca906ac42","src_ip":"127.0.0.1","src_port":43532,"dst_port":2222,"user":"root","command":"ipmitool -I lanplus -H cn-31-bmc -U admin -P Harrier6800! chassis power off","host":"cn-31","data":{"starts":[]}}
+```console
+$ bin/honeypot sessions -state state -json bfacaae9c74fc921 | jq -c '{event, machine, session, user, command, from: .data.from_session} | del(..|nulls)'
+{"event":"conn.open","machine":"cuda-51","session":"bfacaae9c74fc921","from":"c6398f59bd01490c"}
+...
+{"event":"login","machine":"cuda-51","session":"bfacaae9c74fc921","user":"root"}
+{"event":"command","machine":"cuda-51","session":"bfacaae9c74fc921","user":"root","command":"nvidia-smi -L | head -2"}
+{"event":"command","machine":"cuda-51","session":"bfacaae9c74fc921","user":"root","command":"squeue -w cuda-51"}
+...
 ```
 
-`machine` is missing for the first machine. For switches and controllers the name is in `host`. The tables of `sessions` and `report` do not show it; `honeypot sessions -json SESSION` does. [logs.md](logs.md#events) has the kinds of event.
+And the end of `cuda-53`, in the session that did it:
+
+```console
+$ bin/honeypot sessions -state state -json c6398f59bd01490c | jq -c 'select(.event == "system.power") | {event, session, user, command, host}'
+{"event":"system.power","session":"c6398f59bd01490c","user":"root","command":"ipmitool -I lanplus -H cuda-53-bmc -U admin -P Cobalt7952! chassis power off","host":"cuda-53"}
+```
+
+`machine` is missing for the first machine. What is done to a switch or a controller, by `ssh` or `ipmitool`, stays in the session that it is done from, and has a name in `host`: the switch's, or that of the server whose controller it is. Their web pages and APIs have sessions of their own, without `machine`. The tables of `sessions` and `report` do not show `machine`; `-json` does. [logs.md](logs.md#events) has the kinds of event.
 
 ## What stays
 
@@ -214,7 +246,7 @@ What a site has once is kept once, for each visitor, and every machine shows the
 
 ## What it costs
 
-A machine is built when somebody first comes to it. That takes 0.1 to 0.6 seconds on a fast processor, once, and 3 to 7 MB of memory for as long as the honeypot runs; all ten together are some 55 MB. What visitors change there counts towards the same limits as on the first machine, with at most 16 MB for each of the others. A visitor may have 16 connections between machines at once, five deep, and all together 512.
+A machine is built when somebody first comes to it. That takes 0.1 to 0.6 seconds on a fast processor, once, and 3 to 7 MB of memory for as long as the honeypot runs; all ten together are some 55 MB. What visitors change there counts towards the same limits as on the first machine, with at most 16 MB for each of the others. A visitor may have 16 connections between machines at once, five deep, and past 512 in all only those below their share get another.
 
 Nothing in the configuration turns the cluster on or off, and none of it needs a listener. These settings touch it:
 
@@ -228,10 +260,11 @@ Nothing in the configuration turns the cluster on or off, and none of it needs a
 
 ## Where it ends
 
-- `ssh -D` and `-R` between the pretend machines are accepted and do nothing.
+- `ssh -D` and `-R` between the pretend machines are accepted and do nothing. `curl` goes straight to its target whatever SOCKS proxy it is told to use, so `-D` can look as if it worked.
 - A server that is off is `down*` for Slurm, but `kubectl get nodes` still says `Ready`, `kubectl top` still measures it, and its running jobs stay in `squeue`.
 - Prometheus and Grafana on the monitor know only the first machine.
 - On the file server the directory behind MinIO is empty, and so is the one of GitLab's repositories on the git server: both services have their content, their disks do not. `/export/home` has the names of the users and nothing in them. `gitlab-ctl` reports, and stops nothing.
+- What is written into the mounted models on a GPU node stays on that node: neither the file server nor the others see it.
 - A mount over NFS shows at most 2000 files, and a push may have 8 MB.
 - `ibstat` shows InfiniBand cards, but no network interface belongs to them.
 - An `ssh` session between machines ends after six hours or 1 GB.

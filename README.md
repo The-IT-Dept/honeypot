@@ -79,7 +79,7 @@ make run
 ssh -p 2222 root@127.0.0.1      # in another window, with any password; it is the right one from then on
 ```
 
-The dashboard is at <http://127.0.0.1:8099>. [A visit to the cluster](docs/cluster.md#a-visit) shows what to try.
+The dashboard is at <http://127.0.0.1:8099>. All of [these ports](deploy/try.yaml) have to be free, or it says which is not and stops: change that one in the file, or take its line out. [A visit to the cluster](docs/cluster.md#a-visit) shows what to try.
 
 For the internet, take **a separate machine with nothing else on it**, and read [docs/install.md](docs/install.md) first: your own SSH has to move out of the way before port 22 is taken. There is no release yet, so build it yourself; releases will have archives for Linux, and this image under the same name.
 
@@ -144,13 +144,13 @@ Whoever gets in finds the site behind it, which needs no configuration:
 
 [docs/cluster.md](docs/cluster.md) has a map, a visit with the log of it, and where the pretence ends.
 
-What lies about works too, and always against this program, never against the real thing. Planted keys for AWS, Hugging Face, GitHub, OpenAI, Anthropic and others [open pretend accounts](docs/services.md#what-the-keys-on-the-machine-open). The bots, paste sites and mail servers that loot is sent to [answer as if it had arrived](docs/services.md#where-loot-goes). And notes in the files [ask automated assistants who they are](docs/services.md#notes-for-automated-assistants), which some answer.
+The credentials that lie about work too, but only against this program, never against the real service. Planted keys for AWS, Hugging Face, GitHub, OpenAI, Anthropic and others [open pretend accounts](docs/services.md#what-the-keys-on-the-machine-open). The bots, paste sites and mail servers that loot is sent to [answer as if it had arrived](docs/services.md#where-loot-goes). And notes in the files [ask automated assistants who they are](docs/services.md#notes-for-automated-assistants), which some answer.
 
 ## How it stays safe
 
 - **No attacker's input reaches the host.** The shell is an interpreter inside the program, its files are in memory, and its commands are Go functions. The source has no way to start another program, and a test reads the source to make sure: `os/exec`, `unsafe` and plugins are forbidden everywhere, and real files and outgoing connections in all but a few named packages, none of which reads a visitor's protocol.
 - **Nobody else is attacked through it.** Mail is accepted and kept. Tunnels, proxies, callbacks and calls to other companies' services are recorded, and refused or answered by a pretence. A datagram never gets an answer longer than itself until its sender has shown that the address is theirs, with two exceptions: DNS gives at most twice the length of the question, and IPMI at most 44 bytes more. Both are limited for each source.
-- **It opens no connection of its own by default.** Three settings change that. `fetch` lets the pretend `wget` download a file so that you can study it: a plain GET, to a public address, a few times an hour, and without a query, unless the address is that of a program and the query one random token. `acme` asks a certificate authority for certificates, and `notify` sends messages to an address of yours.
+- **It opens no connection of its own by default.** Three settings change that. `fetch` lets the pretend `wget` download a file so that you can study it: a plain GET, to a public address, at most 60 times an hour unless you say otherwise, and without a query, unless the address is that of a program and the query one random token. `acme` asks a certificate authority for certificates, and `notify` sends messages to an address of yours.
 - **Everything has a limit:** connections, memory, time, output, files, logs. Disk use has a ceiling, and writing stops before the disk is full.
 - **Attacker text is handled as hostile** to you as well, in the terminal and in the dashboard.
 - **Each install is a different machine.** Names, serial numbers, keys and bait come from a secret seed.
@@ -169,7 +169,7 @@ They also say what is worth your time: what this sensor has never seen before, w
 
 ## Configuration
 
-`honeypot init` writes [an example with every field explained](deploy/honeypot.example.yaml), with a few of the listeners of a GPU server turned on, others for every seed. `-profile` takes [groups of them](docs/install.md#which-ports), such as `windows`, `databases` or `industrial`, and `-profile everything` is for collectors. `profile: gpu-node` in the file, or `gpu-node-wide`, is one believable machine with its management controller, and needs no list. The fields to look at are `public_ip`, `listeners`, `zones` if you have a domain for it, and `admin`.
+`honeypot init` writes [an example with every field explained](deploy/honeypot.example.yaml), with a few of the listeners of a GPU server turned on: which ones differs from seed to seed. `-profile` takes [groups of them](docs/install.md#which-ports), such as `windows`, `databases` or `industrial`, and `-profile everything` is for collectors. `profile: gpu-node` in the file, or `gpu-node-wide`, is one believable machine with its management controller, and needs no list. The fields to look at are `public_ip`, `listeners`, `zones` if you have a domain for it, and `admin`.
 
 ## The law, and other people's data
 
