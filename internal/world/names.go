@@ -1,9 +1,10 @@
 package world
 
 import (
+	"net/netip"
+
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/story"
-	"net/netip"
 )
 
 // AppDB is the database of the service in front of the models, and the user it logs in as: a file with its password in

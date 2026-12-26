@@ -65,12 +65,12 @@ Switches and controllers can be guessed at. On the switches of some installs, an
 
 Then the usual tools do what they do elsewhere:
 
-- **ssh**: `scp`, `sftp`, `rsync`, `ssh-copy-id`, `-J`, `-f`, `-N` and `-L`. A visitor's own client may tunnel through the first machine as well (`-L`, `-D`, `-J`) and reach the others. Nothing leaves the process on that way either.
+- **ssh**: `scp`, `sftp`, `rsync`, `ssh-copy-id`, `-J`, `-f`, `-N`, `-tt`, `-L`, `-R` and `-D`, by which `curl` and others with a SOCKS proxy get where the machine at the other end gets. A visitor's own client may tunnel through the first machine as well (`-L`, `-D`, `-J`) and reach the others. Nothing leaves the process on that way either.
 - **Slurm**: `sinfo`, `squeue`, `srun`, `sbatch`, `scancel` and `sacct`, from any node. A job runs on the node that Slurm picks, and leaves its output in the directory that it was given in.
-- **Kubernetes**: `kubectl` from any node with a kubeconfig. A pod runs on the node it lands on or names, with that node's disk, processes and addresses, and a DaemonSet has one on each. Services and pods answer at their addresses.
-- **NFS**: `showmount -e` and `mount`. The models are mounted on the GPU nodes from the start. The homes can be written to. The backups hold a week of nightly dumps of MLflow's database, GitLab and etcd.
+- **Kubernetes**: `kubectl` from any node with a kubeconfig. A pod runs on the node it lands on or names, with that node's disk, processes and addresses, is in the process table there, and a DaemonSet has one on each. Services and pods answer at their addresses.
+- **NFS**: `showmount -e` and `mount`. The models are mounted on the GPU nodes from the start. What a visitor writes on one machine is there on the file server and on every other that mounts it. The backups hold a week of nightly dumps of MLflow's database, GitLab and etcd.
 - **git**: the projects are the site's own: the training code, the website, the Ansible playbooks, with their history and what was once committed by mistake.
-- **Power**: `ipmitool`, Redfish or the web page of a controller. A server that is turned off answers nothing until it is [back](#what-stays).
+- **Power**: `ipmitool`, Redfish or the web page of a controller. A server that is turned off answers nothing until it is [back](#what-stays). Kubernetes has it `NotReady` within a minute and puts its pods elsewhere five minutes later; Slurm has it `down*` after five minutes, and its job is gone.
 
 ## A visit
 
@@ -93,11 +93,11 @@ hostname  ip            model
 cuda-50   10.69.202.74  DGX B300
 cuda-51   10.69.202.81  DGX B300
 ...
-hop1      10.69.202.5   -
-mon1      10.69.202.8   -
-ctl1      10.69.202.3   -
-data1     10.69.202.6   -
-gitlab1   10.69.202.9   -
+hop1      10.69.202.5   PowerEdge R660
+mon1      10.69.202.8   PowerEdge R660
+ctl1      10.69.202.3   PowerEdge R660
+data1     10.69.202.6   PowerEdge R660
+gitlab1   10.69.202.9   PowerEdge R660
 root@cuda-50:~# cat /home/*/notes.txt
 cuda-50
 
@@ -169,14 +169,14 @@ ipmi_user: admin
 ipmi_password: "Cobalt7952!"
 ```
 
-With it a machine is turned off, and `ssh` and Slurm notice:
+With it a machine is turned off. `ssh` notices at once, and Slurm after five minutes:
 
 ```console
 root@cuda-50:~# ipmitool -I lanplus -H cuda-53-bmc -U admin -P 'Cobalt7952!' chassis power off
 Chassis Power Control: Down/Off
 root@cuda-50:~# ssh -i /home/*/.ssh/id_ed25519 root@cuda-53
 ssh: connect to host cuda-53 port 22: No route to host
-root@cuda-50:~# sinfo
+root@cuda-50:~# sleep 310; sinfo
 PARTITION AVAIL  TIMELIMIT  NODES  STATE NODELIST
 batch*       up   infinite      1  down* cuda-53
 batch*       up   infinite      3  alloc cuda-[50-52]
@@ -260,10 +260,11 @@ Nothing in the configuration turns the cluster on or off, and none of it needs a
 
 ## Where it ends
 
-- `ssh -D` and `-R` between the pretend machines are accepted and do nothing. `curl` goes straight to its target whatever SOCKS proxy it is told to use, so `-D` can look as if it worked.
-- A server that is off is `down*` for Slurm, but `kubectl get nodes` still says `Ready`, `kubectl top` still measures it, and its running jobs stay in `squeue`.
+- `-R` from a visitor's own client is agreed to, and no connection ever comes. Between the machines it works.
+- A pod that is made for a node which has been off for longer than five minutes stays there. The organisation's own web portal goes on listing the jobs of a node that is off.
+- The InfiniBand ports have no network interfaces: `/etc/modprobe.d` forbids IP over them, because some miners take a machine with many interfaces for a sandbox. Who removes that file and loads `ib_ipoib` still gets none.
+- The head keeps the time for the others, but answers no question over NTP.
+- `journalctl` goes back two days.
 - On the git server `/var/opt/gitlab/git-data` has the repositories as they came, and not what a visitor pushed. `gitlab-ctl` reports, and stops nothing.
-- What is written into the mounted models on a GPU node stays on that node: neither the file server nor the others see it.
 - A mount over NFS shows at most 2000 files, and a push may have 8 MB.
-- `ibstat` shows InfiniBand cards, but no network interface belongs to them.
 - An `ssh` session between machines ends after six hours or 1 GB.
