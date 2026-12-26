@@ -352,6 +352,9 @@ func (c *Conn) authenticate() error {
 		if method == "publickey-hostbound-v00@openssh.com" {
 			method = "publickey"
 		}
+		if method != "publickey" { // what comes between makes a key a new question, or it gets in by the way that was tried last
+			asked = keyAnswer{}
+		}
 		switch {
 		case req.Method == "none" && len(req.Payload) > 0:
 			err = parseError(msgUserAuthRequest)

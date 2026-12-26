@@ -179,6 +179,12 @@ func As(ctx context.Context, user string) context.Context {
 // Peer is who is at the other end of a Unix socket, or "" when the connection is not one.
 func Peer(ctx context.Context) string { s, _ := ctx.Value(peerKey{}).(string); return s }
 
+type tunnelKey struct{}
+
+// Tunnel has the next JoinLocal be for a program at the other end of the session that it is from, which that only passes on:
+// what comes by it is the visitor's own, and not what a program of ours has read here.
+func Tunnel(ctx context.Context) context.Context { return context.WithValue(ctx, tunnelKey{}, true) }
+
 // JoinLocal is DialLocal for a service the caller has made itself.
 func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s Service) (net.Conn, error) {
 	depth, _ := ctx.Value(depthKey{}).(int)
@@ -198,6 +204,7 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	client, server := &waiting{localConn{here, a, b}, ctx}, &localConn{there, b, a}
 	sess := NewSession(from.bus, name, from.Src, port)
 	sess.opener = from
+	sess.tunnel, _ = ctx.Value(tunnelKey{}).(bool)
 	sess.Tag("local")
 	limits := DefaultLimits
 	limits.Session, limits.Bytes = 10*time.Minute, 64<<20
@@ -211,7 +218,7 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	r := &Runner{Bus: from.bus, Limits: limits, Budget: budget.From(ctx).Account()}
 	as, _ := ctx.Value(asKey{}).(string)
 	ctx = context.WithValue(context.WithValue(context.WithValue(ctx, depthKey{}, depth+1), peerKey{}, as), asKey{}, "")
-	ctx = context.WithValue(ctx, placeKey{}, nil)
+	ctx = context.WithValue(context.WithValue(ctx, placeKey{}, nil), tunnelKey{}, nil)
 	if sess.place.Machine != "" {
 		local.Lock()
 		local.open[server] = absence{from.bus, source.Of(from.Src.Addr()), sess.place.Machine, ""}

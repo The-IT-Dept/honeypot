@@ -35,6 +35,15 @@ func TestAKeyIsAcceptedWhenItHasSigned(t *testing.T) {
 			o.want(52)
 		},
 			[]string{"key false it only asked whether the key would do", "password true"}},
+		{"asked, a wrong password, and then signed", func(o *odd) {
+			o.send(ask("root", good))
+			o.want(60)
+			o.send(passwordOf("root", "wrong-1"))
+			o.want(51)
+			o.send(o.signed("root", good, false))
+			o.want(52)
+		},
+			[]string{"key false it only asked whether the key would do", "password false", "key true"}},
 		{"a key that would not do", func(o *odd) { o.send(ask("root", oddKey(1))); o.want(51) }, []string{"key false"}},
 	} {
 		t.Run(x.name, func(t *testing.T) {

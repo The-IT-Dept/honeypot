@@ -29,6 +29,7 @@ type Session struct {
 	place   Place
 	up      *Session     // of which this one is a part on another machine
 	opener  *Session     // from which it was opened, for one that a program on a machine of ours began
+	tunnel  bool         // it goes through opener, for a program that is not opener's
 	shell   atomic.Bool  // it runs commands, which say themselves what they do
 	packet  bool         // one datagram, which nobody waits for
 	forged  bool         // for all we know: a datagram whose source never proved that the address is its own
@@ -206,7 +207,18 @@ func (s *Session) Log(e event.Event) {
 	if s.up != nil && s.useful.Load() {
 		s.up.useful.Store(true)
 	}
-	out := s.sieve.pass(e)
+	e.Machine = cmp.Or(e.Machine, s.place.Machine)
+	whole := s // with all its parts, of which a visitor can make as many as he likes
+	for whole.up != nil {
+		whole = whole.up
+	}
+	if whole != s {
+		whole.mu.Lock()
+	}
+	out := whole.sieve.pass(e)
+	if whole != s {
+		whole.mu.Unlock()
+	}
 	if e.Kind == event.ConnClose {
 		out = append(s.sieve.rest(), e)
 		if n := s.sieve.suppressed; n > 0 {
@@ -225,7 +237,7 @@ func (s *Session) Log(e event.Event) {
 		if e.Kind != event.Command {
 			e.Within = within
 		}
-		e.Session, e.Service, e.Machine = s.ID, s.Service, cmp.Or(e.Machine, s.place.Machine)
+		e.Session, e.Service = s.ID, s.Service
 		e.SrcIP, e.SrcPort, e.DstPort = s.Src.Addr(), s.Src.Port(), s.DstPort
 		if s.packet {
 			e.Proto, e.Unverified = "udp", s.forged
@@ -245,10 +257,20 @@ func (s *Session) Log(e event.Event) {
 func (s *Session) within() string {
 	if s.shell.Load() {
 		return cmp.Or(s.running(), "a command")
-	} else if s.opener != nil {
-		return cmp.Or(s.opener.within(), s.opener.running(), "a command")
 	}
-	return ""
+	return s.behind()
+}
+
+// behind is what the visitor was running where this session was opened. Through a tunnel comes what a program at the other
+// end of that does, which is his own unless he has begun the tunnel here too.
+func (s *Session) behind() string {
+	switch {
+	case s.opener == nil:
+		return ""
+	case s.tunnel:
+		return s.opener.behind()
+	}
+	return cmp.Or(s.opener.within(), s.opener.running(), "a command")
 }
 
 // Go runs f in a goroutine whose panic is recorded and does not stop the honeypot. Services must use it, or recover
@@ -297,7 +319,7 @@ var sieveSeed = maphash.MakeSeed()
 
 // key is what makes an event the same as another. What a service put in Data is not in it.
 func key(e *event.Event) uint64 {
-	return maphash.Comparable(sieveSeed, [12]string{string(e.Kind), e.User, e.Password, e.Key, e.Command, e.Method, e.Host, e.Path, e.URL, e.File, e.SHA256,
+	return maphash.Comparable(sieveSeed, [13]string{string(e.Kind), e.Machine, e.User, e.Password, e.Key, e.Command, e.Method, e.Host, e.Path, e.URL, e.File, e.SHA256,
 		fmt.Sprint(e.Size)})
 }
 

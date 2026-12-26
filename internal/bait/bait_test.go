@@ -235,8 +235,8 @@ func TestUsedFromItsFile(t *testing.T) {
 		{"he was shown it", func(l *Ledger) { l.Took([]string{key}, Taking{From: ip(from), Session: "s", At: now.Add(-time.Hour)}) }, login, bySame},
 		{"another used it from its file", func(l *Ledger) { l.used(key, "ssh", ip("198.51.100.1"), now, "ssh") }, login, byFile},
 		{"he typed it", func(l *Ledger) { l.Said("redis-cli -a Pewter-0123456789", ip(from)) },
-			event.Event{Kind: event.Command, Command: "AUTH Pewter-0123456789", Within: "redis-cli -a …"}, ""},
-		{"from outside", func(*Ledger) {}, event.Event{Kind: event.Login, Key: "SHA256:aaaa"}, ""},
+			event.Event{Kind: event.Command, Command: "AUTH Pewter-0123456789", Within: "redis-cli -a …"}, byNone},
+		{"from outside", func(*Ledger) {}, event.Event{Kind: event.Login, Key: "SHA256:aaaa"}, byNone},
 	} {
 		l := New(items)
 		x.first(l)

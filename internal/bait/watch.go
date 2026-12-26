@@ -68,12 +68,12 @@ func (l *Ledger) Watch(e *event.Event) (out []event.Event) {
 		if !ok {
 			continue
 		}
-		d := map[string]any{"bait": n, "in": way, "shown_to": u.N, "sure": u.Sure()}
+		d := map[string]any{"bait": n, "in": way, "shown_to": u.N, "sure": u.Sure(), "why": u.How}
 		if u.Session != "" {
 			d["taken_by"], d["taken_session"], d["taken_service"], d["taken_where"] = u.From.String(), u.Session, u.Service, u.Where
-			d["taken_at"], d["after_s"], d["why"] = u.At.UTC().Format(time.RFC3339), int64(u.After/time.Second), u.How
+			d["taken_at"], d["after_s"] = u.At.UTC().Format(time.RFC3339), int64(u.After/time.Second)
 		} else if u.How == byFile {
-			d["why"], d["taken_where"] = u.How, u.Where
+			d["taken_where"] = u.Where
 		}
 		out = append(out, event.Event{Time: now, Kind: event.BaitUsed, Service: e.Service, Machine: e.Machine, Host: e.Host, Persona: e.Persona, Session: e.Session, SrcIP: e.SrcIP, SrcPort: e.SrcPort, DstPort: e.DstPort,
 			Proto: e.Proto, Unverified: e.Unverified, User: e.User, Client: e.Client, Tags: []string{"bait"}, Data: d})

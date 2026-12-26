@@ -165,3 +165,53 @@ func TestASessionOfAnotherMachine(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// What comes by a tunnel is the work of a program at the visitor's end, unless he has begun that here as well.
+func TestWhatATunnelBrings(t *testing.T) {
+	bus := event.NewBus("test")
+	defer bus.Close()
+	made := func(opener *Session, tunnel, shell bool) *Session {
+		s := NewSession(bus, "ssh", netip.MustParseAddrPort("192.0.2.9:4000"), 22)
+		s.opener, s.tunnel = opener, tunnel
+		if shell {
+			s.Begin(event.Event{Kind: event.Command, Command: "ssh -J a b"})()
+		}
+		return s
+	}
+	for _, x := range []struct {
+		name string
+		s    *Session
+		want string
+	}{
+		{"from outside", made(nil, false, false), ""},
+		{"by a tunnel from outside", made(made(nil, false, false), true, false), ""},
+		{"by one of a login that runs commands too", made(made(nil, false, true), true, false), ""},
+		{"by two", made(made(made(nil, false, true), true, false), true, false), ""},
+		{"from a shell", made(made(nil, false, true), false, false), "ssh -J a b"},
+		{"by a tunnel that was begun in a shell", made(made(made(nil, false, true), false, false), true, false), "ssh -J a b"},
+		{"from what runs no commands", made(made(nil, false, false), false, false), "a command"},
+	} {
+		if got := x.s.within(); got != x.want {
+			t.Errorf("%s: %q, not %q", x.name, got, x.want)
+		}
+	}
+}
+
+// A part of a session on another machine is no way round the limit of the session, and what is held back says where it was.
+func TestPartsShareTheLimit(t *testing.T) {
+	log := &event.Memory{}
+	bus := event.NewBus("test", log)
+	s := NewSession(bus, "ssh", netip.MustParseAddrPort("192.0.2.9:4000"), 22)
+	for range 3 * freeEvents {
+		s.On(Place{Machine: "gpu-2"}).Log(event.Event{Kind: event.Command, Command: "true"})
+	}
+	s.Log(event.Event{Kind: event.ConnClose})
+	bus.Close()
+	l := log.Events(event.Command)
+	if len(l) > freeEvents+2 {
+		t.Errorf("%d events", len(l))
+	}
+	if x := l[len(l)-1]; x.Machine != "gpu-2" || event.Number(x.Data["sampled"]) != 2*freeEvents {
+		t.Errorf("%+v", x)
+	}
+}

@@ -348,8 +348,8 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 	if e.Kind == event.BaitUsed {
 		b := Bait{Name: clip(text(e, "bait")), In: clip(text(e, "in")), At: e.Time, By: e.SrcIP.Unmap(), Service: strings.Clone(e.Service), Session: strings.Clone(e.Session), TakenBy: clip(text(e, "taken_by")), Taken: clip(text(e, "taken_session")), Where: clip(text(e, "taken_where")), After: int(event.Number(e.Data["after_s"]))}
 		b.Sure, _ = e.Data["sure"].(bool)
-		b.File = b.TakenBy == "" && (b.Where != "" || within && b.In == "a login" && strings.Contains(b.Name, "private key")) // older versions did not say so
-		if b.In == "a login" {                                                                                                // of one that comes next, or came just now
+		b.File = b.TakenBy == "" && (b.Where != "" || text(e, "why") == "" && within && b.In == "a login" && strings.Contains(b.Name, "private key")) // older versions did not say so
+		if b.In == "a login" {                                                                                                                        // of one that comes next, or came just now
 			r := j.route(e.Session)
 			if r.bait = b.Name; r.how != "" && r.user == e.User && e.Time.Sub(r.at) < 2*time.Second && !s.lure {
 				r.how, r.lure, r.bait = clip(over(e)+" "+credential(e, b.Name)+" that was left as bait"), true, ""
