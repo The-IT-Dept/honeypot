@@ -293,3 +293,49 @@ func TestCountsThatAreNotExact(t *testing.T) {
 		t.Errorf("%s", s)
 	}
 }
+
+// A session of another machine says so in every table, and one that never left the first looks as it always has.
+func TestTablesSayWhichMachine(t *testing.T) {
+	now := time.Now().UTC().Add(-time.Minute)
+	in := func(session, machine, from string, after time.Duration, kind event.Kind, command string) event.Event {
+		e := event.Event{Time: now.Add(after), Kind: kind, Session: session, Machine: machine, Service: "ssh", SrcIP: netip.MustParseAddr("192.0.2.9"), DstPort: 22, Command: command}
+		if from != "" {
+			e.Data = map[string]any{"from_session": from}
+		}
+		return e
+	}
+	dir := logs(t, in("a", "", "", 0, event.ConnOpen, ""), in("a", "", "", time.Second, event.Command, "ssh gpu-2"), in("b", "gpu-2", "a", 2*time.Second, event.ConnOpen, ""),
+		in("b", "gpu-2", "", 3*time.Second, event.Command, "nvidia-smi"), in("c", "", "", time.Hour, event.Command, "elsewhere"))
+	run := func(f func(w io.Writer) error) string {
+		var b bytes.Buffer
+		if err := f(&b); err != nil {
+			t.Error(err)
+		}
+		return b.String()
+	}
+	one := func(id string) string {
+		return run(func(w io.Writer) error { return Session(t.Context(), w, dir, time.Time{}, id, false) })
+	}
+	list := run(func(w io.Writer) error {
+		return Sessions(t.Context(), w, io.Discard, dir, time.Time{}, store.Filter{}, 9, true, false)
+	})
+	whole := run(func(w io.Writer) error {
+		return Visit(t.Context(), w, io.Discard, dir, time.Time{}, "b", 100, false)
+	})
+	for _, x := range []struct{ got, want string }{
+		{list, "events  on gpu-2, from a: nvidia-smi\n"}, {list, "events  ssh gpu-2\n"}, {list, "events  elsewhere\n"},
+		{one("a"), "Sessions opened from this one\n  b  "}, {one("a"), "ssh            on gpu-2\nThe whole visit: honeypot sessions -visit a\n"}, {one("a"), "command        ssh gpu-2\n"},
+		{one("b"), "Opened from session a\nThe whole visit:"}, {one("b"), "command        on gpu-2: nvidia-smi\n"},
+		{whole, "command        ssh gpu-2\n"}, {whole, "command        on gpu-2: nvidia-smi\n"},
+	} {
+		if !strings.Contains(x.got, x.want) {
+			t.Errorf("no %q in\n%s", x.want, x.got)
+		}
+	}
+	if got := one("c"); strings.Count(got, "\n") != 1 || strings.Contains(got, " on ") {
+		t.Errorf("one that never left: %q", got)
+	}
+	if strings.Contains(whole, "elsewhere") {
+		t.Errorf("another visit is in it:\n%s", whole)
+	}
+}

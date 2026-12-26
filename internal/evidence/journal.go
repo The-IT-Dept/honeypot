@@ -59,6 +59,7 @@ type Journal struct {
 	parties map[*party]bool
 	reader  reader
 	routes  map[string]*route // of sessions
+	named   map[string]string // credentials of ours that somebody logged in with, by their hashes: what they are
 	held    int               // bytes of what is open
 	weight  int               // bytes of parties
 	swept   time.Time
@@ -167,7 +168,7 @@ type Haul struct {
 
 // NewJournal returns an empty Journal.
 func NewJournal() *Journal {
-	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, links: map[netip.Prefix]netip.Prefix{}, owner: map[string]*party{}, routes: map[string]*route{}, parties: map[*party]bool{}}
+	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, links: map[netip.Prefix]netip.Prefix{}, owner: map[string]*party{}, routes: map[string]*route{}, named: map[string]string{}, parties: map[*party]bool{}}
 }
 
 // Write implements event.Sink. What only a datagram says accuses nobody.
@@ -321,6 +322,7 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		if r := j.routes[e.Session]; r != nil {
 			lure, r.bait = r.bait, ""
 		}
+		lure = j.name(e, lure)
 		switch {
 		case within || text(e, "device") != "":
 			if ok {
@@ -456,7 +458,7 @@ func over(e *event.Event) string {
 // titles are services whose names are written in another way.
 var titles = map[string]string{"ssh": "SSH", "telnet": "Telnet", "mysql": "MySQL", "postgres": "PostgreSQL", "mssql": "SQL Server", "mongodb": "MongoDB", "redis": "Redis", "http": "the website", "https": "the website", "rdp": "Remote Desktop", "vnc": "VNC",
 	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "kube-apiserver": "Kubernetes", "kubelet": "the kubelet", "ray": "Ray", "openwebui": "Open WebUI", "litellm": "LiteLLM", "n8n": "n8n", "comfyui": "ComfyUI", "mlflow": "MLflow", "grafana": "Grafana", "prometheus": "Prometheus", "minio": "MinIO", "etcd": "etcd", "vault": "Vault", "registry": "the registry", "mcp": "MCP", "memcached": "Memcached", "clickhouse": "ClickHouse", "slurmrestd": "Slurm", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3",
-	"geth": "the Ethereum node", "bitcoind": "Bitcoin Core", "solana": "the Solana node", "monero-wallet-rpc": "the Monero wallet", "xmrig": "the console of the miner", "bmc": "the management controller", "ipmi": "IPMI", "eapi": "the switch", "x11": "the display", "http-proxy": "the web proxy", "socks5": "the SOCKS proxy", "proxied": "the servers behind the proxy"}
+	"gitlab": "GitLab", "geth": "the Ethereum node", "bitcoind": "Bitcoin Core", "solana": "the Solana node", "monero-wallet-rpc": "the Monero wallet", "xmrig": "the console of the miner", "bmc": "the management controller", "ipmi": "IPMI", "eapi": "the switch", "x11": "the display", "http-proxy": "the web proxy", "socks5": "the SOCKS proxy", "proxied": "the servers behind the proxy"}
 
 // entry says how somebody got in.
 func entry(e *event.Event, tries int) string {

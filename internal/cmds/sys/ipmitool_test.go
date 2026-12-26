@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
@@ -48,5 +49,19 @@ func TestTheEventLogEndsNow(t *testing.T) {
 	l := c.Log()
 	if last := l[len(l)-1]; last.At > time.Now().Unix() || !strings.Contains(last.Text, "soft-off") {
 		t.Errorf("the last event is %+v", last)
+	}
+}
+
+// The web page of a controller is on that, and not on the machine that it is asked from.
+func TestDevicesHaveSessionsOfTheirOwn(t *testing.T) {
+	b := newSeat(t)
+	u := bmc.All(b.d.Machine)[0]
+	b.run("curl -sk -m 5 https://" + u.Addr.String() + "/redfish/v1/")
+	if l := b.events(event.ConnOpen); len(l) == 0 || l[len(l)-1].Machine != u.Host+"-bmc" || l[len(l)-1].Data["from_session"] == nil {
+		t.Errorf("%+v", l)
+	}
+	b.run("srun hostname")
+	if len(b.events(Job)) != 1 || len(b.events(Container)) > 0 {
+		t.Errorf("%+v", b.events(Container))
 	}
 }

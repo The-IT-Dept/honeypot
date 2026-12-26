@@ -111,6 +111,8 @@ func (n *Notifier) Write(e event.Event) {
 			text += ", " + since(e) + " after it was shown it."
 		} else if by != "" {
 			text += ", " + since(e) + " after " + by + " was shown it."
+		} else if where, _ := e.Data["taken_where"].(string); where != "" { // what it was is the visitor's words
+			text = fmt.Sprintf("Bait was used: %s used the %s from its file here, over %s.", e.SrcIP, bait, e.Service)
 		}
 		n.tell("bait", bait, text, &e)
 	case e.Kind == event.RansomNote:

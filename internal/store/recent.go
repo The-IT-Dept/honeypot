@@ -123,7 +123,9 @@ func (s *Session) take(e *event.Event) {
 		s.Open = false
 	case event.Login:
 		s.Logins++
-		s.User, s.Password = event.Cut(e.User, 200), event.Cut(or(e.Password, e.Key), 200)
+		if e.Data["tool"] == nil || s.User == "" { // a program of the visitor's may log in to something else
+			s.User, s.Password = event.Cut(e.User, 200), event.Cut(or(e.Password, e.Key), 200)
+		}
 	case event.Command, event.Prompt:
 		s.Commands++
 		s.Interactive = s.Interactive || e.Data["tty"] == true

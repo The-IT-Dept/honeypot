@@ -521,3 +521,48 @@ func TestPromptShowsItsRequest(t *testing.T) {
 		t.Errorf("%d bytes on one page", total)
 	}
 }
+
+// The pages say on which machine something was, and one leads through all of a visit.
+func TestPagesOfTheSite(t *testing.T) {
+	s, _ := newServer(t, "")
+	s.o.Machines = []string{"gpu-2", "gpu-2-bmc"}
+	log, err := store.OpenLog(store.Options{Dir: s.o.Events, MinFree: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute)
+	for i, e := range []event.Event{
+		{Kind: event.ConnOpen, Session: "out"}, {Kind: event.Login, Session: "out", User: "root", Password: "x", Data: map[string]any{"accepted": true}}, {Kind: event.Command, Session: "out", Command: "ssh gpu-2"},
+		{Kind: event.ConnOpen, Session: "far", Machine: "gpu-2", Data: map[string]any{"from_session": "out"}},
+		{Kind: event.Login, Session: "far", Machine: "gpu-2", User: "root", Key: "SHA256:x", Data: map[string]any{"accepted": true}},
+		{Kind: event.Command, Session: "far", Machine: "gpu-2", Command: "nvidia-smi"},
+	} {
+		e.Time, e.Service, e.SrcIP, e.ID = at.Add(time.Duration(i)*time.Second), "ssh", netip.MustParseAddr("192.0.2.77"), fmt.Sprint("e", i)
+		for _, k := range []event.Sink{s.o.Index, s.o.Recent, s.o.Journal, log} {
+			k.Write(e)
+		}
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	id := s.o.Journal.Of("out")
+	for _, x := range []struct{ page, want string }{
+		{"/sessions", `<span class="tag">on gpu-2, from out</span>`}, {"/sessions", `<option value="gpu-2-bmc">`},
+		{"/sessions?machine=gpu-2", "nvidia-smi"}, {"/sessions?from=out", "nvidia-smi"},
+		{"/sessions/far", `<a href="/sessions/out">session out</a>`}, {"/sessions/far", `<a href="/visits/far">`}, {"/sessions/out", `<a href="/sessions/far">`},
+		{"/visits/out", "<td>gpu-2</td>"}, {"/visits/far", "ssh gpu-2"},
+		{"/parties/" + id, "on gpu-2, from the first machine, as root with the key SHA256:x"},
+	} {
+		if b := html.UnescapeString(get(s, x.page).Body.String()); !strings.Contains(b, x.want) {
+			t.Errorf("%s: no %s in\n%s", x.page, x.want, b)
+		}
+	}
+	for page, not := range map[string]string{"/sessions?machine=first": "nvidia-smi", "/sessions?machine=others": ">ssh gpu-2", "/sessions/sess1": "opened from", "/visits/out": "sess1"} {
+		if b := get(s, page).Body.String(); strings.Contains(b, not) {
+			t.Errorf("%s has %s", page, not)
+		}
+	}
+	if c := get(s, "/visits/nobody").Code; c != 404 {
+		t.Errorf("a visit of nobody: %d", c)
+	}
+}

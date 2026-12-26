@@ -207,6 +207,17 @@ func TestWhoseKeyItWas(t *testing.T) {
 	}
 }
 
+// What somebody types is shown to him by his own terminal, which is not where he has it from.
+func TestAnEchoIsNoSource(t *testing.T) {
+	l := New(items)
+	for _, ago := range []time.Duration{time.Hour, time.Minute, time.Second} {
+		l.Took([]string{"database password"}, Taking{From: ip("192.0.2.1"), Session: ago.String(), At: now.Add(-ago)})
+	}
+	if u, _ := l.Used("database password", "ssh", ip("192.0.2.1"), now); u.Session != "1h0m0s" {
+		t.Errorf("%+v", u)
+	}
+}
+
 // Who uses a key from its file here has it from nobody, unless he had it when he came.
 func TestUsedFromItsFile(t *testing.T) {
 	const from, key = "192.0.2.1", "SSH private key of alice"

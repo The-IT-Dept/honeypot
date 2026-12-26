@@ -96,6 +96,23 @@ func (j *Journal) through(e *event.Event) string {
 	return ""
 }
 
+// name is what a credential of ours is called that a login came with. That it is one is told once in a while and not
+// each time, so it is remembered.
+func (j *Journal) name(e *event.Event, lure string) string {
+	if e.Key == "" && e.Password == "" {
+		return lure
+	}
+	k := digest(e.Key, e.Password)
+	if lure == "" {
+		return j.named[k]
+	}
+	if len(j.named) >= 1000 {
+		clear(j.named)
+	}
+	j.named[k] = lure
+	return lure
+}
+
 // credential says who somebody logged in as, and with what.
 func credential(e *event.Event, lure string) string {
 	s := ""

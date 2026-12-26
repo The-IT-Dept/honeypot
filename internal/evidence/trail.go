@@ -74,7 +74,11 @@ func (s *sitting) stage(e *event.Event, what []string, at, through, as string) {
 	}
 	x.Start, x.End = first(x.Start, e.Time.UTC()), last(x.End, e.Time.UTC())
 	for _, w := range what {
-		if len(x.What) < maxWhats && !slices.Contains(x.What, w) {
+		most := maxWhats
+		if strings.HasPrefix(w, turnedOff) || strings.HasPrefix(w, restarted) { // which is not to be missed
+			most += 4
+		}
+		if len(x.What) < most && !slices.Contains(x.What, w) {
 			x.What = append(x.What, w)
 			s.size += 16
 		}

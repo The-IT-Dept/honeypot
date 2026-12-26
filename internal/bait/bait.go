@@ -202,6 +202,9 @@ func (l *Ledger) used(name, service string, from netip.Addr, now time.Time, with
 	u.N = x.N
 	best := 0
 	for _, t := range x.Last { // the latest of those that fit best
+		if best == 4 && now.Sub(t.At) < echo { // it is what he is typing now, which his terminal shows him
+			continue
+		}
 		fit, how := 1, byLast
 		switch {
 		case source.Of(t.From) == source.Of(from):
@@ -217,6 +220,10 @@ func (l *Ledger) used(name, service string, from netip.Addr, now time.Time, with
 	}
 	return u, true
 }
+
+// echo is how long a line is under way from the keyboard, about, and too short for anybody to read a credential and use
+// it.
+const echo = 3 * time.Second
 
 // near is the network of a from which one party comes with several addresses.
 func near(a netip.Addr) netip.Prefix {
