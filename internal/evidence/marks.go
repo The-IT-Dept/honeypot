@@ -111,12 +111,16 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 	mine := func(wallet string) bool { return asked || own(strings.ToLower(wallet)+OwnWallet) }
 	look := func(s string) {
 		s = s[:min(len(s), maxLook)]
-		for _, m := range address.FindAllString(s, perEvent) {
-			where(strings.TrimRight(m, ".,:]}"))
+		if strings.Contains(s, "://") {
+			for _, m := range address.FindAllString(s, perEvent) {
+				where(strings.TrimRight(m, ".,:]}"))
+			}
 		}
-		for _, m := range reverse.FindAllStringSubmatch(s, perEvent) {
-			if h := strings.ToLower(m[1]); !own(h) && !common(h) {
-				put(Host, h)
+		if strings.Contains(s, "/dev/") {
+			for _, m := range reverse.FindAllStringSubmatch(s, perEvent) {
+				if h := strings.ToLower(m[1]); !own(h) && !common(h) {
+					put(Host, h)
+				}
 			}
 		}
 		for _, w := range wallets(s) {
@@ -200,19 +204,45 @@ func sights(e *event.Event, within bool, add func(Mark, string)) {
 
 // Wallets have shapes of their own, and most a checksum too, so that no hash or token is taken for one.
 var (
-	monero = regexp.MustCompile(`\b[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}(?:[1-9A-HJ-NP-Za-km-z]{11})?\b`)
-	named  = regexp.MustCompile(`\b(?:bc1|ltc1)[02-9ac-hj-np-z]{25,87}\b|\bkaspa:[02-9ac-hj-np-z]{61,63}\b|\bdero1[02-9ac-hj-np-z]{50,120}\b|\b0x[0-9a-fA-F]{40}\b`)
-	base58 = regexp.MustCompile(`\b[1-9A-HJ-NP-Za-km-z]{25,36}\b`)
+	monero = regexp.MustCompile(`^[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}(?:[1-9A-HJ-NP-Za-km-z]{11})?$`)
+	named  = regexp.MustCompile(`^(?:(?:bc1|ltc1)[02-9ac-hj-np-z]{25,87}|kaspa:[02-9ac-hj-np-z]{61,63}|dero1[02-9ac-hj-np-z]{50,120}|0x[0-9a-fA-F]{40})$`)
+	base58 = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{25,36}$`)
 )
 
+// wallets finds them in a text. All are whole words, and long: only those are looked at, for the expressions are slow and
+// every command that anybody ever gave comes by here when the honeypot starts.
 func wallets(s string) []string {
-	out := append(monero.FindAllString(s, 4), named.FindAllString(s, 4)...)
-	for _, w := range base58.FindAllString(s, 32) {
-		if checked(w) {
-			out = append(out, w)
+	var of [3][]string
+	put := func(kind, most int, re *regexp.Regexp, w string) {
+		if len(of[kind]) < most && re.MatchString(w) {
+			of[kind] = append(of[kind], w)
 		}
 	}
-	return out
+	for i := 0; i < len(s); i++ {
+		at := i
+		for i < len(s) && wordly(s[i]) {
+			i++
+		}
+		w := s[at:i]
+		switch n := len(w); {
+		case n < 25 || n > 125:
+			continue
+		case n == 95 || n == 106:
+			put(0, 4, monero, w)
+		case n >= 61 && n <= 63 && strings.HasSuffix(s[:at], "kaspa:") && (at == 6 || !wordly(s[at-7])):
+			w = s[at-6 : i]
+		}
+		put(1, 4, named, w)
+		if len(w) <= 36 {
+			put(2, 32, base58, w)
+		}
+	}
+	return append(append(of[0], of[1]...), slices.DeleteFunc(of[2], func(w string) bool { return !checked(w) })...)
+}
+
+// wordly is what \w is in an expression.
+func wordly(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
 }
 
 // checked reports whether a text is an address of Bitcoin or one of the coins made from it: 25 bytes in base 58, of which

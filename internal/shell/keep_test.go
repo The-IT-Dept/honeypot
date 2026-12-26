@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/netip"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -32,5 +33,7 @@ func TestAWorldThatIsGoneIsForgotten(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Error("the files are still in memory")
+	var who strings.Builder
+	_ = pprof.Lookup("goroutine").WriteTo(&who, 1)
+	t.Errorf("the files are still in memory; what runs:\n%s", who.String())
 }

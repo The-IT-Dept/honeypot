@@ -352,8 +352,11 @@ func (a *arithmetic) value(l lvalue) int64 {
 		}
 		return n
 	}
-	if a.depth > 1000 || a.r.b != nil && !a.r.b.step(a.ctx, 1) {
+	if a.depth > 1000 {
 		a.fail("expression recursion level exceeded")
+	}
+	if a.r.b != nil && !a.r.b.step(a.ctx, 1) { // the line has been killed, and says so itself
+		panic(&arithError{quiet: true})
 	}
 	n, e := a.r.evaluateAt(a.ctx, s, a.depth+1)
 	if e != nil {

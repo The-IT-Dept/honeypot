@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -51,6 +52,10 @@ python3 a.py; file box.db | cut -d, -f1-3`, "3 True\nUNIQUE constraint failed: p
 			t.Errorf("%s\n got %s\nwant %s", q, got, want)
 		}
 	}
+	few := "600"
+	if raced.On { // more would reach the limit of a line
+		few = "150"
+	}
 	// The rows come in the order of their numbers, a row more costs the same however many there are, and a statement that
 	// fails leaves nothing.
 	b.want(`cd /tmp; cat > b.py <<'E'
@@ -70,7 +75,7 @@ def fill(n):
     c.executemany('insert into t%d values(?, ?)' % n, ((i, 'x') for i in range(n)))
     return time.process_time() - was
 fill(300)
-print(fill(6000) < 40 * fill(600))
+print(fill(10 * `+few+`) < 40 * fill(`+few+`))
 E
 python3 b.py`, "UNIQUE constraint failed: a.n\n[(2, 'b', 1), (5, 'e', 0), (9, 'i', 0)]\nTrue\n")
 	b.want(`cd /tmp; printf 'hello, this is no database at all' > no.db; python3 -c 'import sqlite3; sqlite3.connect("no.db").execute("select * from a")' 2>&1 | tail -1; python3 -c 'import sqlite3; sqlite3.connect("/none/a.db")' 2>&1 | tail -1`,

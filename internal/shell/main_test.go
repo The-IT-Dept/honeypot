@@ -113,7 +113,9 @@ func TestMain(m *testing.M) {
 			_, err := p.Fork(ctx, "child", func(ctx context.Context, q *shell.Proc) int {
 				for range 300 {
 					if c, err := q.Fork(ctx, "grandchild", func(context.Context, *shell.Proc) int { return 0 }); err == nil {
+						back := shell.Idle(ctx)
 						<-c.Done()
+						back()
 					}
 				}
 				return 0

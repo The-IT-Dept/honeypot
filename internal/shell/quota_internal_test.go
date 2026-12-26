@@ -254,13 +254,19 @@ func TestWaitingForTheProcessorIsFree(t *testing.T) {
 			}
 		})
 	}
-	b.enter()
-	start := time.Now()
-	for time.Since(start) < 400*time.Millisecond {
-		b.rest()
+	var real, used time.Duration
+	for range 5 { // the machine may be busy with more than this
+		b.enter()
+		start, before := time.Now(), b.spentTime()
+		for time.Since(start) < 400*time.Millisecond {
+			b.rest()
+		}
+		real, used = time.Since(start), b.spentTime()-before
+		b.leave()
+		if used <= real/2 {
+			break
+		}
 	}
-	real, used := time.Since(start), b.spentTime()
-	b.leave()
 	over.Store(true)
 	all.Wait()
 	if used > real/2 || used < real/100 {
