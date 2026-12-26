@@ -64,13 +64,14 @@ func (c *Casebook) Indicators(since time.Time, s *Sources) []Indicator {
 	return out
 }
 
-// ours reports whether a mark is a host, a key or a wallet of our own site.
+// ours reports whether a mark is a host, a key or a wallet of our own site, or may be: a host whose name is not all there.
 func (c *Casebook) ours(m Mark) bool {
 	switch m.Kind {
 	case Host:
-		return c.Own(m.Value)
+		return c.Own(m.Value) || unnamed(m.Value)
 	case URL:
-		return c.Own(hostOf(m.Value))
+		h := hostOf(m.Value)
+		return c.Own(h) || unnamed(h)
 	case Key:
 		return c.Own(m.Value + OwnKey)
 	case Wallet:

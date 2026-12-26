@@ -98,7 +98,7 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 			return
 		}
 		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if own(host) {
+		if own(host) || unnamed(host) {
 			return
 		}
 		put(URL, raw)
@@ -253,6 +253,10 @@ func Local(host string) bool {
 	}
 	return !strings.Contains(host, ".") || slices.Contains(inside, host[strings.LastIndexByte(host, '.')+1:])
 }
+
+// unnamed reports whether a host in a command is still to be filled in by the shell or a script: "git.$D". Which it is, the
+// command does not say.
+func unnamed(host string) bool { return strings.ContainsAny(host, "$`{}*") }
 
 // inside are the endings that nobody can register, which networks use for themselves. The name of a pretend site has one.
 var inside = strings.Fields("local localhost internal lan corp intra private intranet localdomain home arpa")

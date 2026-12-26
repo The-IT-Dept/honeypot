@@ -96,7 +96,7 @@ func TestOldJobsAndKeysOfTheSite(t *testing.T) {
 		event.Event{Kind: "container.run", Command: "srun hostname", Data: map[string]any{"tool": "srun"}},
 		event.Event{Kind: "container.run", Command: "scancel 4", Data: map[string]any{"tool": "scancel"}},
 		event.Event{Kind: "container.run", Command: "docker run alpine", Data: map[string]any{"image": "alpine"}})
-	tale(j, "198.51.100.1", "b", began, event.Event{Kind: event.Login, User: "ann", Key: "SHA256:site", Data: map[string]any{"accepted": true}}, runs("curl http://gitlab.site.lan/api/v4/projects"))
+	tale(j, "198.51.100.1", "b", began, event.Event{Kind: event.Login, User: "ann", Key: "SHA256:site", Data: map[string]any{"accepted": true}}, runs("curl http://gitlab.site.lan/api/v4/projects"), runs("echo http://$H/x"))
 	l := j.Tell(began, 5).Parties
 	if len(l) != 2 || len(l[0].Left) != 2 || l[0].Left[0].Kind != "job" || l[0].Left[1].Kind != "container" {
 		t.Fatalf("%+v", l)
@@ -109,6 +109,7 @@ func TestOldJobsAndKeysOfTheSite(t *testing.T) {
 	for _, from := range []string{"a", "b"} {
 		for _, e := range []event.Event{
 			{Kind: event.Login, Key: "SHA256:site"}, {Kind: event.Command, Command: "curl http://gitlab.site.lan/x"},
+			{Kind: event.Command, Command: "D=$(hostname -d); curl https://git.$D/api https://${H}/x"},
 			{Kind: event.ConnOpen, Data: map[string]any{"from_session": "z"}}, {Kind: event.HTTPRequest, Path: "/", UserAgent: "curl/ours", Client: "ours"},
 		} {
 			e.Session, e.SrcIP, e.Time = from, netip.MustParseAddr("192.0.2.1"), began

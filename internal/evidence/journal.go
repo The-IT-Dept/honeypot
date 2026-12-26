@@ -629,7 +629,7 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 		return
 	}
 	for _, u := range event.Strings(e.Data["urls"])[:min(len(event.Strings(e.Data["urls"])), perEvent)] { // of a script: it may ask many that are everybody's
-		if h := hostOf(u); h != "" && !j.Own(h) && !common(h) {
+		if h := hostOf(u); h != "" && !j.Own(h) && !unnamed(h) && !common(h) {
 			home(Host, h)
 		}
 	}

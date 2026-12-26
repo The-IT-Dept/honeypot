@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -113,15 +114,14 @@ func ScanVisit(ctx context.Context, dir, id string, from, to time.Time, most int
 	const back = 24 * time.Hour // of a visit that goes on for longer, this much before the session
 	end := last.Time.Add(back)
 	files = slices.DeleteFunc(files, func(x File) bool { return x.Day > end.UTC().Format(day) && x.Day <= today() })
-	want := []byte(`"src_ip":"`)
-	if first.SrcIP.Unmap().Is4() {
-		want = append(append(want, first.SrcIP.String()...), '"')
+	theirs := func(line []byte) bool { // in what a visitor wrote, a quote has a backslash before it
+		_, rest, _ := bytes.Cut(line, []byte(`"src_ip":"`))
+		addr, _, _ := bytes.Cut(rest[:min(len(rest), 64)], []byte(`"`))
+		a, err := netip.ParseAddr(string(addr))
+		return err == nil && source.Of(a) == net
 	}
 	seen, past := false, time.Time{}
-	_, err = scan(ctx, dir, files, first.Time.Add(-back), func(line []byte) bool { return bytes.Contains(line, want) }, func(e event.Event) error {
-		if !net.Contains(e.SrcIP.Unmap()) && source.Of(e.SrcIP) != net {
-			return nil
-		}
+	_, err = scan(ctx, dir, files, first.Time.Add(-back), theirs, func(e event.Event) error {
 		if !past.IsZero() && e.Time.Sub(past) > pause {
 			if seen && !e.Time.Before(last.Time) {
 				return Stop

@@ -11,7 +11,7 @@ import (
 )
 
 // site is a visit that goes from the first machine to two others, with somebody else's in between, and a later one.
-func site(began time.Time) (l []event.Event) {
+func site(began time.Time, me, other string) (l []event.Event) {
 	add := func(after time.Duration, src, session, machine string, e event.Event) {
 		e.Time, e.SrcIP, e.Session, e.Machine, e.Service = began.Add(after), netip.MustParseAddr(src), session, machine, "ssh"
 		e.Normalize()
@@ -21,7 +21,6 @@ func site(began time.Time) (l []event.Event) {
 	from := func(s string) event.Event {
 		return event.Event{Kind: event.ConnOpen, Data: map[string]any{"from_session": s}}
 	}
-	const me, other = "192.0.2.1", "198.51.100.1"
 	add(0, me, "early", "", ran("long before"))
 	add(time.Hour, me, "a", "", event.Event{Kind: event.ConnOpen})
 	add(time.Hour+time.Second, me, "a", "", ran("ssh gpu-2"))
@@ -37,10 +36,15 @@ func site(began time.Time) (l []event.Event) {
 }
 
 func TestAVisitAcrossMachines(t *testing.T) {
+	t.Run("IPv4", func(t *testing.T) { visitAcross(t, "192.0.2.1", "198.51.100.1") })
+	t.Run("IPv6", func(t *testing.T) { visitAcross(t, "2001:db8:0:1::1", "2001:db8:0:2::1") })
+}
+
+func visitAcross(t *testing.T, me, other string) {
 	dir := t.TempDir()
 	began := time.Now().UTC().Add(-12 * time.Hour)
 	log := openLog(t, Options{Dir: dir})
-	for _, e := range site(began) {
+	for _, e := range site(began, me, other) {
 		log.Write(e)
 	}
 	_ = log.Close()
@@ -83,7 +87,7 @@ func TestSessionsByMachine(t *testing.T) {
 		return fmt.Sprint(m)
 	}
 	where := map[string]string{"early": "", "a": "also on gpu-3", "b": "on gpu-2, from a", "c": "on gitlab, from b"}
-	for _, e := range site(began) {
+	for _, e := range site(began, "192.0.2.1", "198.51.100.1") {
 		x.Write(e)
 	}
 	for _, c := range []struct{ machine, from, want string }{
@@ -118,7 +122,7 @@ func TestSessionsByMachine(t *testing.T) {
 			continue
 		}
 		r := NewRoll(Filter{Machine: c.machine}, Connected, 10)
-		for _, e := range site(began) {
+		for _, e := range site(began, "192.0.2.1", "198.51.100.1") {
 			r.Write(e)
 		}
 		if l, _ := r.Latest(); ids(l) != c.want {
