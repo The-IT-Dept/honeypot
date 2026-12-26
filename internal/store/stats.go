@@ -21,7 +21,7 @@ import (
 
 // Lists are what Stats keeps the most frequent values of.
 var Lists = []string{"sources", "users", "passwords", "pairs", "keys", "commands", "prompts", "models", "urls", "paths", "agents",
-	"clients", "hassh", "targets", "loot", "names", "tags"}
+	"clients", "hassh", "targets", "loot", "pools", "names", "tags"}
 
 // Counts are the totals of some span of time.
 type Counts struct {
@@ -222,6 +222,10 @@ func (s *Stats) Write(e event.Event) {
 		case event.LootSent:
 			place, _ := e.Data["place"].(string)
 			c.Top["loot"].Add(cmp.Or(place, e.Host), n, e.Time)
+		case event.Mining:
+			wallet, _ := e.Data["wallet"].(string)
+			pool, _ := e.Data["pool"].(string)
+			c.Top["pools"].Add(strings.TrimSpace(pool+" "+wallet), n, e.Time)
 		}
 		for _, t := range e.Tags {
 			c.Top["tags"].Add(t, n, e.Time)

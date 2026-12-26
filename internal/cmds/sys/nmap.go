@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/pool"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
@@ -231,7 +232,7 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 			continue
 		}
 		total++
-		if l := locate(p, a); l == nobody || l == outside && !names.Reaches(p.Deps, a, 0) {
+		if l := locate(p, a); l == nobody || l == outside && !names.Reaches(p.Deps, a, 0) && !s.noPing {
 			if !pause(ctx, p, 3*time.Second) {
 				return 130
 			}
@@ -291,12 +292,15 @@ func (s survey) called(p *shell.Proc, asked string, a netip.Addr) string {
 	return a.String()
 }
 
+// poolPorts are the ports of a pool that a scan of all of them finds.
+var poolPorts = []int{80, 443, 3333, 5555, 7777, 8080, 9999, 14433, 14444}
+
 // report is what nmap prints of a machine that is up: the ports that every other tool gets through to.
 func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...any), asked string, a netip.Addr) {
 	at := locate(p, a)
 	raw := p.User.UID == 0
 	why := pick(raw, "reset", "conn-refused")
-	var open []int
+	var open, shut []int
 	switch at {
 	case here, neighbour:
 		if l, ok := gearPorts(box.Outside(p.Deps).Machine, a); ok {
@@ -322,13 +326,26 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 		}
 	case outside:
 		why = "no-response"
-		for n := range nmapPorts {
-			if s.wants(n) && names.Reaches(p.Deps, a, n) && !s.udp {
-				open = append(open, n)
+		out, mines := wayOut(p), names.Mines(p.Deps, a)
+		for n := 1; n < 65536 && !s.udp; n++ {
+			// A pool takes miners at any port that one tries, and any address at those that miners know: to one who asks for
+			// all of them that would be a host like no other.
+			if s.wants(n) && (s.tried <= 100 || mines && slices.Contains(poolPorts, n) || !mines && !pool.Port(n)) {
+				if s.tried > 100 && names.Decide(p.Deps, a, n) == names.Silent {
+					continue // before the machine's rules are gone through, of which there may be a thousand
+				}
+				switch out(a, n) {
+				case names.Open:
+					open = append(open, n)
+				case names.Refused:
+					shut = append(shut, n)
+				}
 			}
 		}
 	}
+	shown := append(slices.Clone(open), shut...) // nmap has the refused ones in its list where most are silent
 	slices.Sort(open)
+	slices.Sort(shown)
 	latency := fmt.Sprintf("%.5fs", rtt(p, a, 0)/1000)
 	proto := pick(s.udp, "udp", "tcp")
 	name := s.called(p, asked, a)
@@ -342,22 +359,22 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 		addr := strings.ToUpper(near[i].MAC)
 		mac = "MAC Address: " + addr + " (" + cmp.Or(vendors[addr[:min(8, len(addr))]], "Unknown") + ")\n"
 	}
-	few := s.ports != nil && s.tried-len(open) < 26 && !s.open // so few that nmap lists them, whatever they are
+	few := s.ports != nil && s.tried-len(shown) < 26 && !s.open // so few that nmap lists them, whatever they are
 	tell("Nmap scan report for %s\nHost is up (%s latency).\n", name, latency)
-	left := max(0, s.tried-len(open))
+	left := max(0, s.tried-len(shown))
 	state := pick(at == outside, "filtered", "closed")
 	switch {
 	case s.sweep:
 		tell("%s", mac)
 		return
-	case len(open) == 0 && !few:
+	case len(shown) == 0 && !few:
 		tell("All %d scanned ports on %s are in ignored states.\nNot shown: %d %s %s ports (%s)\n%s\n", s.tried, name, left, state, proto, pick(s.udp, "port-unreach", why), mac)
 		return
 	case left > 0 && (left >= 26 || s.ports == nil):
 		tell("Not shown: %d %s %s port%s (%s)\n", left, state, proto, plural(left, "", "s"), pick(s.udp, "port-unreach", why))
 	}
 	rows := [][4]string{{"PORT", "STATE", "SERVICE", "VERSION"}}
-	listed := open
+	listed := pick(s.open, open, shown)
 	if few {
 		listed = nil
 		for n := 1; n < 65536; n++ {
@@ -369,7 +386,7 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 	var g, x []string
 	for _, n := range listed {
 		svc := cmp.Or(strings.TrimPrefix(nmapPorts[n], "*"), "unknown")
-		st, ver := pick(slices.Contains(open, n), "open", state), ""
+		st, ver := pick(slices.Contains(open, n), "open", pick(slices.Contains(shut, n), "closed", state)), ""
 		if st == "open" && s.version {
 			svc, ver = s.probe(ctx, p, a, n, svc)
 		}

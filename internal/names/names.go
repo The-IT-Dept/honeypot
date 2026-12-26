@@ -1,7 +1,7 @@
 // Package names is the resolver of the pretend machines. No question ever leaves this process, so it can only answer
 // for names it has been told of: the machine's own, and a table of the public ones that people try to see whether a
 // machine is on the internet. An address made up for any other name would belong to somebody, or give the game away, so
-// those fail the way they do where the resolver cannot be reached.
+// those fail the way they do where the resolver cannot be reached. Only mining pools get one: see pools.go.
 package names
 
 import (
@@ -14,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/pool"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -122,12 +123,25 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 		if Asked != nil && sess != nil {
 			Asked(d, sess, tool, name)
 		}
+		if sess != nil {
+			Meant(sess.Src.Addr(), n, a)
+		}
 		return a, nil
 	}
 	if a, ok := amazon(m, n); ok {
 		return a, nil
 	}
 	if a, ok := azure(m, n); ok {
+		return a, nil
+	}
+	if pool.Named(n) && valid(n) && !under(n, strings.ToLower(m.Domain)) && !under(n, strings.ToLower(m.WinDNSDomain)) {
+		if Asked != nil && sess != nil {
+			Asked(d, sess, tool, name)
+		}
+		a := answer(madePool(m.Seed, n), false)
+		if sess != nil {
+			Meant(sess.Src.Addr(), n, a)
+		}
 		return a, nil
 	}
 	if f, ok := d.Fetch.(interface{ At(host string) netip.Addr }); ok { // something was fetched from there, so it is known now

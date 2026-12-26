@@ -25,6 +25,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/pool"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -36,8 +37,14 @@ import (
 
 // joinFar is join for an address in the outside world.
 func joinFar(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
-	if p.Sess == nil || !names.Reaches(p.Deps, a, port) {
+	if p.Sess == nil {
 		return nil, timedOut
+	}
+	if f := fate(p, a, port); f != names.Open {
+		return nil, pick(f == names.Refused, refused, timedOut)
+	}
+	if _, ok := names.Pool(p.Deps, p.Sess.Src.Addr(), a, port); ok || port == 22 { // where a miner stays, or a login
+		ctx = svc.At(ctx, svc.Place{Machine: p.Sess.Machine(), Long: true})
 	}
 	c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), "outside", &site{p: p, at: a, port: port, asked: ctx.Value(clientKey{}) != nil})
 	if err != nil {
@@ -56,6 +63,10 @@ type site struct {
 	port int
 	name string // that TLS asked for
 
+	secret bool       // it speaks TLS
+	meant  string     // the name that somebody went by who only gave the address, where that is known
+	pool   *pool.Pool // that is there too
+
 	asked bool  // by a client that came for it before: see clientKey
 	whole int64 // how long what is sent is, where the client did not send all of it
 }
@@ -70,6 +81,16 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 		_, _ = io.CopyN(io.Discard, c, 4096)
 		return
 	}
+	if s.port == 22 && s.p.Sess != nil {
+		s.shut(ctx, c)
+		return
+	}
+	if s.p.Sess != nil {
+		if x, ok := names.Pool(s.p.Deps, s.p.Sess.Src.Addr(), s.at, s.port); ok && s.port != 80 {
+			s.mine(ctx, c, x)
+			return
+		}
+	}
 	if !s.plain(ctx, c) {
 		s.web(ctx, c)
 	}
@@ -77,34 +98,28 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 
 // web serves HTTP, with TLS or without.
 func (s *site) web(ctx context.Context, c net.Conn) {
-	head := &headed{c, 1 << 30}
-	in := bufio.NewReader(head)
-	first, err := in.Peek(1)
-	if err != nil {
+	head, in, out, done, ok := s.secured(ctx, c)
+	if !ok || s.port == 443 && !s.secret { // somebody who does not speak TLS is hung up on
 		return
 	}
-	var out net.Conn = &ahead{c, in}
-	if first[0] == 0x16 {
-		t := tls.Server(out, &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}, GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			s.name = strings.ToLower(h.ServerName)
-			return certificateOf(cmpOr(s.name, s.at.String()), s.p.Now())
-		}})
-		if t.HandshakeContext(ctx) != nil {
-			return
-		}
-		defer func() { _ = t.CloseWrite() }()
-		head = &headed{r: t}
-		in, out = bufio.NewReader(head), t
-	} else if s.port == 443 {
-		return // somebody who does not speak TLS is hung up on
-	}
-	for range 20 {
+	defer done()
+	s.pages(ctx, c, head, in, out)
+}
+
+// pages answers the requests that come in, of which head bounds the length. c is the connection that they come by.
+func (s *site) pages(ctx context.Context, c net.Conn, head *headed, in *bufio.Reader, out net.Conn) {
+	for n := range 20 {
 		_ = c.SetDeadline(time.Now().Add(time.Minute)) // a model may have taken some of the last one
 		head.left = maxRequestHead
 		for range 8 { // an empty line before a request is none
 			if b, err := in.Peek(1); err == nil && (b[0] == '\r' || b[0] == '\n') {
 				_, _ = in.Discard(1)
 			}
+		}
+		if b, err := in.Peek(4); n == 0 && err == nil && s.strange() && !isVerb(b) {
+			head.left = 1 << 30
+			s.scraps(in)
+			return
 		}
 		q, err := http.ReadRequest(in)
 		head.left = 1 << 30
@@ -117,6 +132,9 @@ func (s *site) web(ctx context.Context, c net.Conn) {
 		body, size, done := lent(ctx, q)
 		g := s.reply(ctx, q, body, size)
 		done()
+		if g.status == "" {
+			return
+		}
 		s.send(ctx, out, g, q.Method)
 		rest := g.size - int64(len(g.body))
 		if rest > 0 && rest <= 2*maxSent && q.Method != http.MethodHead { // what somebody left there, of which only the head was kept
@@ -227,6 +245,9 @@ func (s *site) answer(ctx context.Context, q *http.Request) page {
 		if a, ok := visits(s.p, "").Stranger(host, q, nil); ok {
 			return pageOf(a)
 		}
+		if f, ok := s.p.Deps.Fetch.(interface{ Reached(netip.AddrPort) bool }); !ok || s.pool != nil || !f.Reached(netip.AddrPortFrom(s.at, uint16(s.port))) { //nolint:gosec // a port
+			return s.dull(host, date)
+		}
 		return page{status: "404 Not Found", head: []string{date, "Content-Type: text/html"}}
 	}
 	id := func(n int) string { return randomHex(n) }
@@ -259,6 +280,15 @@ func (s *site) answer(ctx context.Context, q *http.Request) page {
 		return g
 	}
 	switch host {
+	case "1.1.1.1", "1.0.0.1", "one.one.one.one":
+		if !secure || host != "one.one.one.one" {
+			return moved("cloudflare", "https://one.one.one.one")
+		}
+	case "8.8.8.8", "8.8.4.4", "dns.google":
+		if host != "dns.google" || path == "/" && !secure {
+			return page{status: "302 Found", head: []string{"X-Content-Type-Options: nosniff", "Location: https://dns.google/", date, "Content-Type: text/html; charset=UTF-8", "Server: HTTP server (unknown)", "X-XSS-Protection: 0", "X-Frame-Options: SAMEORIGIN"},
+				body: "<HTML><HEAD><meta http-equiv=\"content-type\" content=\"text/html;charset=utf-8\">\n<TITLE>302 Moved</TITLE></HEAD><BODY>\n<H1>302 Moved</H1>\nThe document has moved\n<A HREF=\"https://dns.google/\">here</A>.\r\n</BODY></HTML>\r\n"}
+		}
 	case "github.com", "www.github.com":
 		return github(s, q, host, date, part)
 	case "gitlab.com":

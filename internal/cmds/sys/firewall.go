@@ -581,6 +581,7 @@ func iptablesRestore(_ context.Context, p *shell.Proc) int {
 type ufwState struct {
 	On    bool
 	Rules []string
+	Out   string // what it does with what goes out, where somebody has changed that
 }
 
 func ufw(_ context.Context, p *shell.Proc) int {
@@ -611,7 +612,7 @@ func ufw(_ context.Context, p *shell.Proc) int {
 		}
 		put(p, "Status: active\n")
 		if slices.Contains(args, "verbose") {
-			put(p, "Logging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\nNew profiles: skip\n")
+			say(p, "Logging: on (low)\nDefault: deny (incoming), %s (outgoing), deny (routed)\nNew profiles: skip\n", cmpOr(st.Out, "allow"))
 		}
 		if len(st.Rules) == 0 {
 			return 0
@@ -624,6 +625,7 @@ func ufw(_ context.Context, p *shell.Proc) int {
 				say(p, "[%2d] ", i+1)
 			}
 			from := "Anywhere"
+			to, out := strings.CutPrefix(to, "out ")
 			if a, b, ok := strings.Cut(to, "from "); ok {
 				f := strings.Fields(b)
 				to = strings.TrimSpace(a)
@@ -637,7 +639,7 @@ func ufw(_ context.Context, p *shell.Proc) int {
 					to = "Anywhere"
 				}
 			}
-			say(p, "%-26s %-11s %s\n", clip(to, 26), strings.ToUpper(verb)+pick(num, " IN", ""), from)
+			say(p, "%-26s %-11s %s\n", clip(to, 26), strings.ToUpper(verb)+pick(out, " OUT", pick(num, " IN", "")), from)
 		}
 		put(p, "\n")
 	case "enable":
@@ -664,7 +666,10 @@ func ufw(_ context.Context, p *shell.Proc) int {
 		if len(args) > 2 {
 			way = clip(args[2], 20)
 		}
-		say(p, "Default %s policy changed to '%s'\n(be sure to update your rules accordingly)\n", way, clip(args[1], 20))
+		if way == "outgoing" && slices.Contains([]string{"allow", "deny", "reject"}, args[1]) {
+			st.Out = args[1]
+		}
+		return save(fmt.Sprintf("Default %s policy changed to '%s'\n(be sure to update your rules accordingly)\n", way, clip(args[1], 20)))
 	case "allow", "deny", "reject", "limit", "delete", "insert":
 		r := clip(strings.Join(args, " "), 300)
 		if len(args) < 2 {

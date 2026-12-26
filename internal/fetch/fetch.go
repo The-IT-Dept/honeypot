@@ -67,6 +67,7 @@ type Fetcher struct {
 	pages map[string]*page        // by URL
 	at    map[string]netip.Addr   // where each host was, the last time
 	open  map[netip.AddrPort]bool // the servers that answered, and with port 0 their addresses
+	shut  map[netip.AddrPort]bool // those that nobody got through to; true where they refused
 	spent []*charge               // in the last hour, oldest first
 	bytes int64
 }
@@ -105,7 +106,7 @@ func New(o Options) *Fetcher {
 		o.Total = 60
 	}
 	f := &Fetcher{o: o, own: map[netip.Addr]bool{}, slot: make(chan struct{}, parallel), port: portOK, now: time.Now,
-		pages: map[string]*page{}, at: map[string]netip.Addr{}, open: map[netip.AddrPort]bool{}}
+		pages: map[string]*page{}, at: map[string]netip.Addr{}, open: map[netip.AddrPort]bool{}, shut: map[netip.AddrPort]bool{}}
 	for _, a := range o.Own {
 		f.own[a.Unmap()] = true
 	}
@@ -288,6 +289,9 @@ func (f *Fetcher) request(ctx context.Context, u *url.URL, answered *bool) (body
 	req.Header.Set("User-Agent", agent)
 	res, err := t.RoundTrip(req) // not a Client: no cookies, no redirects
 	if err != nil {
+		if ctx.Err() == nil { // or it was only given too little time
+			f.missed(addrs[0], u, err)
+		}
 		return nil, "", "", err
 	}
 	defer func() { _ = res.Body.Close() }()
@@ -319,19 +323,55 @@ func (s Status) Error() string { return fmt.Sprintf("the server answered %d", in
 // Code is the HTTP status.
 func (s Status) Code() int { return int(s) }
 
-func (f *Fetcher) answered(a netip.Addr, u *url.URL) {
+// at is where a request for u goes.
+func at(a netip.Addr, u *url.URL) netip.AddrPort {
 	port, err := strconv.ParseUint(u.Port(), 10, 16)
 	if err != nil {
 		if port = 80; u.Scheme == "https" {
 			port = 443
 		}
 	}
+	return netip.AddrPortFrom(a, uint16(port))
+}
+
+func (f *Fetcher) answered(a netip.Addr, u *url.URL) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.open) > 1000 {
 		clear(f.open)
 	}
-	f.open[netip.AddrPortFrom(a, uint16(port))], f.open[netip.AddrPortFrom(a, 0)] = true, true
+	f.open[at(a, u)], f.open[netip.AddrPortFrom(a, 0)] = true, true
+	delete(f.shut, at(a, u))
+}
+
+// missed remembers a server that there was no connection to. One that took it and then said nothing of use is there all
+// the same.
+func (f *Fetcher) missed(a netip.Addr, u *url.URL, err error) {
+	var dial *net.OpError
+	if errors.Is(err, svc.ErrFetchRefused) || errors.Is(err, context.Canceled) {
+		return
+	}
+	if !errors.As(err, &dial) || dial.Op != "dial" {
+		f.answered(a, u)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.shut) > 1000 {
+		clear(f.shut)
+	}
+	if !f.open[at(a, u)] {
+		f.shut[at(a, u)] = errors.Is(err, syscall.ECONNREFUSED)
+	}
+}
+
+// Missed reports whether a server was asked for something and could not be reached, and whether that was because it
+// refused. It asks nobody.
+func (f *Fetcher) Missed(a netip.AddrPort) (refused, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	refused, ok = f.shut[a]
+	return refused, ok
 }
 
 // Reached reports whether a web server answered at a when it was asked for something, or with port 0 whether one did at

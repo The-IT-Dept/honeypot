@@ -815,7 +815,7 @@ func dockerPull(r *web.Req) {
 	r.Log(event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": pick(far == "", "pretended", "refused"), "tool": "docker pull"}})
 	if far != "" { // the shell's docker says the same
 		r.Work(200 * time.Millisecond)
-		dockerError(r, 500, "Get \"https://"+far+"/v2/\": Forbidden")
+		dockerError(r, 500, "Get \"https://"+far+"/v2/\": "+names.DeniedText(r.Deps, far))
 		return
 	}
 	short := pick(strings.Contains(repo, "/"), repo, "library/"+repo)

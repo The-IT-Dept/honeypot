@@ -72,7 +72,12 @@ func sclient(ctx context.Context, p *shell.Proc, args []string) int {
 	}
 	if err != nil {
 		no := syscall.Errno(0)
-		code := map[bool]int{true: 113, false: 111}[errors.As(err, &no) && no == syscall.EHOSTUNREACH]
+		code := 111
+		if errors.As(err, &no) && no == syscall.EHOSTUNREACH {
+			code = 113
+		} else if no == syscall.ETIMEDOUT {
+			code = 110
+		}
 		times := map[bool]int{true: 2, false: 1}[h == "localhost"] // ::1 and 127.0.0.1
 		for range times {
 			warn(p, "%s\n%s", osslError(fmt.Sprintf("800000%02X:system library:BIO_connect:%s:../crypto/bio/bio_sock2.c:114:calling connect()", code, vfs.Errno(err))),

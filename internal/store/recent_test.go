@@ -208,7 +208,10 @@ func TestLinesSayWhatWasAsked(t *testing.T) {
 		"SHA256:abc  campaignA  in /root/.ssh/authorized_keys":                    {Kind: "persistence.key", Key: "SHA256:abc", File: "/root/.ssh/authorized_keys", Data: map[string]any{"comment": "campaignA"}},
 		"M-SEARCH  (the source may be forged)":                                    {Kind: event.Command, Command: "M-SEARCH", Unverified: true},
 		"telegram bot 7012345678  -100123  l.tgz  40 bytes  with the AWS key  hi": {Kind: event.LootSent, Host: "api.telegram.org", File: "l.tgz", Size: 40, Data: map[string]any{"place": "telegram bot 7012345678", "chat": "-100123", "text": "hi", "baits": []string{"AWS key"}}},
-		"oast abc123  probe7": {Kind: event.CheckIn, Host: "probe7.abc123.oast.fun", Data: map[string]any{"place": "oast abc123", "text": "probe7"}},
+		"for w1  at p.example:3333  worker r1  coin xmr  algo rx/0  agent m/1":    {Kind: event.Mining, Data: map[string]any{"pool": "p.example:3333", "wallet": "w1", "worker": "r1", "coin": "xmr", "algo": "rx/0", "agent": "m/1", "accepted": true}},
+		"for w1  refused: Invalid address":                                        {Kind: event.Mining, Data: map[string]any{"wallet": "w1", "accepted": false, "outcome": "Invalid address"}},
+		"p.example:3333  12 shares taken, 1 not":                                  {Kind: event.Shares, Data: map[string]any{"pool": "p.example:3333", "accepted": 12, "rejected": 1}},
+		"oast abc123  probe7":                                                     {Kind: event.CheckIn, Host: "probe7.abc123.oast.fun", Data: map[string]any{"place": "oast abc123", "text": "probe7"}},
 	} {
 		if got := Line(e); got != want {
 			t.Errorf("%q, want %q", got, want)

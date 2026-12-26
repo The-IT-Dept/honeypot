@@ -418,7 +418,13 @@ func (t *target) login(ctx context.Context, p *shell.Proc, c net.Conn, a netip.A
 	case err == nil:
 		return gossh.NewClient(x, chans, reqs), nil
 	case strings.Contains(err.Error(), "unable to authenticate") || strings.Contains(err.Error(), errDenied.Error()):
-		warn(p, "%s@%s: Permission denied (publickey,password).", t.user, t.host)
+		how := "publickey,password"
+		if locate(p, a) == outside {
+			if _, passwords := (&site{p: p, at: a}).greets(); !passwords {
+				how = "publickey"
+			}
+		}
+		warn(p, "%s@%s: Permission denied (%s).", t.user, t.host, how)
 	case !strings.Contains(err.Error(), errUnknownHost.Error()):
 		warn(p, "kex_exchange_identification: read: Connection reset by peer\r\nConnection reset by %s port %d", a, t.port)
 	}
@@ -436,10 +442,6 @@ func (t *target) dial(ctx context.Context, p *shell.Proc, given []string, file s
 			return nil, errDenied
 		case e != fine:
 			warn(p, "ssh: connect to host %s port %d: %s", t.host, t.port, e)
-			return nil, errDenied
-		}
-		if at := locate(p, a); at != here && at != neighbour {
-			warn(p, "Host key verification failed.")
 			return nil, errDenied
 		}
 		if m := box.Outside(p.Deps).Machine; locate(p, a) == here {
@@ -970,8 +972,15 @@ func near(p *shell.Proc, host string) bool {
 	return ok && (locate(p, a) == here || locate(p, a) == neighbour)
 }
 
-// serverKeys are the public keys, without comments, of the server at an address that is here or a neighbour.
+// serverKeys are the public keys, without comments, of the server at an address.
 func serverKeys(ctx context.Context, p *shell.Proc, a netip.Addr) (l []string) {
+	if locate(p, a) == outside {
+		k, err := (&site{p: p, at: a}).key()
+		if err != nil {
+			return nil
+		}
+		return []string{strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k.PublicKey())))}
+	}
 	if m := box.Outside(p.Deps).Machine; isDevice(m, a) {
 		return []string{strings.TrimSpace(gearKey(m, a))}
 	}

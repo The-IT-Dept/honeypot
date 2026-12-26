@@ -139,11 +139,12 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 		_ = c.Close() // what is outside looks the same whichever of the machines asks
 	}
-	if x, ok := firstLook(p, r.method, r.u, r.agent); ok {
+	held := r.via == nil && r.socks == nil && walled(p, r.host, r.port)
+	if x, ok := firstLook(p, r.method, r.u, r.agent); ok && !held {
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
 	}
-	if x, ok := k8sRelease(p, r.u); ok {
+	if x, ok := k8sRelease(p, r.u); ok && !held {
 		size = int64(x.came())
 		pause(ctx, p, 400*time.Millisecond)
 		if r.method == http.MethodHead {
@@ -153,7 +154,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	start := p.Now()
 	account, fetch := bound(p, r.method, r.u, headerOf(r.lines), []byte(r.body))
-	if account {
+	if fetch = fetch && !held; account && !held {
 		most, cancel := ctx, func() {}
 		if r.whole > 0 {
 			most, cancel = context.WithTimeout(ctx, r.whole)
@@ -547,7 +548,11 @@ again:
 				note("%s: cannot verify %s's certificate, issued by ‘%s’:\n  %s\n", name, r.host, a.tls.PeerCertificates[0].Issuer, map[string]string{"self-signed certificate": "Self-signed certificate encountered.", "certificate has expired": "Issued certificate has expired."}[a.doubt]+pick(strings.HasPrefix(a.doubt, "unable"), "Unable to locally verify the issuer's authority.", ""))
 			}
 			if a.tls.PeerCertificates[0].VerifyHostname(strings.Trim(r.host, "[]")) != nil {
-				note("    %s: certificate common name ‘%s’ doesn't match requested host name ‘%s’.\n", name, a.tls.PeerCertificates[0].Subject.CommonName, r.host)
+				if x := a.tls.PeerCertificates[0]; len(x.DNSNames)+len(x.IPAddresses) > 0 {
+					note("    %s: no certificate subject alternative name matches\n\trequested host name ‘%s’.\n", name, r.host)
+				} else {
+					note("    %s: certificate common name ‘%s’ doesn't match requested host name ‘%s’.\n", name, x.Subject.CommonName, r.host)
+				}
 			}
 			connected = ""
 		}

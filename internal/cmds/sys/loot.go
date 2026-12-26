@@ -105,7 +105,8 @@ func bound(p *shell.Proc, method string, u *url.URL, head http.Header, body []by
 		return true, false
 	}
 	here, fetch = destined(p, u, head, body)
-	return here, fetch && asksOnly(method, u, body) && loot.Carried(box.Outside(p.Deps).Machine, u, nil) == ""
+	n, _ := strconv.Atoi(u.Port())
+	return here, fetch && names.Fetches(p.Deps, u.Hostname(), n) && asksOnly(method, u, body) && loot.Carried(box.Outside(p.Deps).Machine, u, nil) == ""
 }
 
 // asksOnly reports whether a request wants what an address leads to. Where a GET has a body, or another method a query,

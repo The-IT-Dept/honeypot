@@ -44,6 +44,8 @@ const (
 	AgentSaid   Kind = "agent.said"    // a note asked automated assistants who they are, and one answered: Data["model"], ["tool"], ["task"], ["for"], ["place"]
 	RansomNote  Kind = "ransom.note"   // a demand for money: Data["text"], and the table or file it is in as Data["where"]
 	Theft       Kind = "funds.theft"   // coins of the pretend wallets were sent away: Data["to"], ["amount"], ["asset"], ["chain"], ["from"], ["via"]
+	Mining      Kind = "mining.login"  // a miner said whom it works for: User, Password, and in Data the pool, the coin, the algorithm, the wallet, the worker and the agent
+	Shares      Kind = "mining.shares" // what the pool that it only seemed to reach took from it: Data["accepted"] and ["rejected"]
 	Internal    Kind = "internal"      // the honeypot's own notices, such as a recovered panic
 )
 
@@ -102,7 +104,7 @@ const MaxField = 8 << 10
 // got in, left a file, asked for one, or made sure of coming back.
 func (k Kind) Weighty() bool {
 	switch k {
-	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, AgentSaid, RansomNote, Theft, LootSent, CheckIn, Internal, "script.run", "shell.script":
+	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, AgentSaid, RansomNote, Theft, LootSent, CheckIn, Mining, Internal, "script.run", "shell.script":
 		return true
 	}
 	return strings.HasPrefix(string(k), "file.") || strings.HasPrefix(string(k), "malware.") || strings.HasPrefix(string(k), "persistence.")

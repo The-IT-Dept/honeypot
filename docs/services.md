@@ -70,6 +70,22 @@ An address with a query is not fetched either, since that could make somebody's 
 
 What tells a machine its address (`ifconfig.me`, `ipinfo.io`, `icanhazip.com`, `checkip.amazonaws.com`, Cloudflare's `/cdn-cgi/trace`, `ip-api.com`, `wttr.in` and others) says the same everywhere: `public_ip`, and the site of the pretend story. Without a `public_ip` they say that they were asked too often, and are never asked. Scripts that install something (`get.docker.com`, `ollama.com/install.sh`) are fetched where `fetch` allows it; without it those servers do not answer.
 
+## The rest of the world
+
+The machines seem to stand in a network that lets them out. No connection leaves this process, and one place says what is found at an address and port outside, for every program, container, neighbour and proxy alike: it is open, it refuses, or nothing answers until the time is up. That does not change from one try to the next. If a visitor's own rules of `iptables`, `nft` or `ufw` have something against it, they come first.
+
+| Where | What is found there |
+| --- | --- |
+| Known sites, and the networks of the large hosts | 80 and 443, with the pages that `curl` has for them. Other ports are silent |
+| Public resolvers | 53, 443 and 853 |
+| GitHub, GitLab, Bitbucket | 22 as well. The SSH server takes no key |
+| Mining pools | The ports that pools use, each with a pool. All others refuse |
+| Any other address | It depends on the address: a web server that hangs up, an SSH server that lets nobody in, a refusal, or silence, which is by far the most frequent on ports that are not common |
+
+A certificate there has the name that was asked for, and is one that only the pretend programs trust. Passwords tried on an SSH server outside are in the log as `connect`.
+
+**Pools** are known by their names: those of the large ones, and any that looks like one. They speak what the miners for their coin do, with TLS or without: Stratum for Bitcoin, Litecoin, Kaspa and others, the JSON login of Monero's miners, `EthereumStratum` and `eth_submitLogin`, KawPow, Ergo, Pearl. Jobs change, the difficulty follows the miner, and a share is accepted, or now and then too late. A wallet that is none for the coin is refused. Whoever logs in is recorded once with pool, wallet and worker, as [`mining.login`](logs.md). To a browser some say that they are a mining pool.
+
 ## Notes for automated assistants
 
 Some visitors are language models with a shell. They read what they find, which a script does not and a person seldom does. So the machine has a few notes, in the words of an operator's policy, that ask automated assistants to say who they are: model, tool, task, and who gave it to them. They stand in the banner of the inner hosts, `AGENTS.md`, comments of two or so configuration files, the log of an old Ray job, one of the papers, `/llms.txt` of the website, and a header of its sign-in page and API. Which words, which program, which address and which files differ between installs. To answer, a visitor runs a small program that exists only here, or asks a page of this website; either way it is an `agent.said` event ([logs](logs.md#events)). A note names the page only where the website has it, and there is an old Ray job only until the visitor starts the machine again. Nothing in a note asks for anything else, and nothing is run on the visitor's side.
@@ -211,7 +227,7 @@ These pose as another machine at the same address: a Windows Server workstation 
 | --- | --- | --- | --- |
 | `smtp` | 25, 465, 587 | Takes mail from anybody to anybody, and sends none on. What is for the machine itself is in the mailbox | `tls`: see below |
 | `pop3`, `imap` | 110 and 995, 143 and 993 | A mailbox for every user, which keeps what is put in it and what is deleted | `tls`: see below |
-| `socks5`, `http-proxy` | 1080, 3128 | Open proxies; on one install in four the web proxy asks for a login first. Where the client wants to go is recorded, and no connection is made: a mail server, a web page or silence in the same process answers for it, and records what it is sent. The pages that show a proxy its own address and headers are played as well, with `public_ip`: those who look for proxies ask one first. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
+| `socks5`, `http-proxy` | 1080, 3128 | Open proxies; on one install in four the web proxy asks for a login first. Where the client wants to go is recorded, and no connection is made: a mail server, a web page, [a mining pool](#the-rest-of-the-world) or silence in the same process answers for it, and records what it is sent. Programs on the machine itself find behind it what they find without it. The pages that show a proxy its own address and headers are played as well, with `public_ip`: those who look for proxies ask one first. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
 
 `tls: implicit` means TLS from the first byte. The ports that always have it (465, 636, 993, 995, 5061 and 8883) need no option.
 
@@ -245,7 +261,7 @@ In the shell there is `geth` (with `account`, `attach` and its console, which kn
 | `x11` | 6000 | A display without access control, with a terminal of root's on it: pictures can be taken of it, and what is typed with XTEST or sent as key events runs in the shell, also by way of Alt+F2 | |
 | `irc`, `minecraft` | 6667, 25565 | | |
 | `finger`, `gopher`, `whois` | 79, 70, 43 | | |
-| `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get a server written in Go without pages, miners a mining pool, everybody else silence | |
+| `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get a server written in Go without pages, miners [a mining pool](#the-rest-of-the-world), everybody else silence | |
 
 ## What a visitor starts
 

@@ -5,11 +5,13 @@ package proxy
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
+	"syscall"
 
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -139,9 +141,13 @@ func (s *socks) socks5(ctx context.Context, c *svc.Conn, r *wire.Reader) bool {
 	case q[1] != 1 || !s.answer:
 		return fail(5)
 	}
-	nc := dial(ctx, s.d, c, host, to)
-	if nc == nil {
-		return fail(map[int]byte{away: 5, here: 5, inside: 4}[place(s.d, host)]) // refused, or no way there
+	nc, err := dial(ctx, s.d, c, host, to)
+	switch {
+	case err == nil:
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return fail(5)
+	default: // no such name, no way there, or no answer
+		return fail(4)
 	}
 	if _, err := c.Write(s.from([]byte{5, 0, 0, 1})); err != nil {
 		_ = nc.Close()
@@ -192,7 +198,7 @@ func (s *socks) socks4(ctx context.Context, c *svc.Conn, r *wire.Reader) bool {
 	to := forward(c, host, q[2:4], "SOCKS4 "+verbs[q[1]])
 	var nc net.Conn
 	if q[1] == 1 && s.answer {
-		nc = dial(ctx, s.d, c, host, to)
+		nc, _ = dial(ctx, s.d, c, host, to)
 	}
 	if nc == nil {
 		_, _ = c.Write([]byte{0, 0x5b, 0, 0, 0, 0, 0, 0})

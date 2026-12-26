@@ -121,8 +121,8 @@ func TestReaches(t *testing.T) {
 		a    netip.Addr
 		port int
 		yes  bool
-	}{{at("github.com"), 443, true}, {at("github.com"), 0, true}, {at("github.com"), 22, false}, {at("pypi.org"), 443, true}, {at("archive.ubuntu.com"), 80, true}, {at("huggingface.co"), 443, true}, {at("registry-1.docker.io"), 443, true},
-		{at("dns.google"), 53, true}, {at("raw.githubusercontent.com"), 443, false}, {at("pool.supportxmr.com"), 443, false}, {payload, 80, false}, {payload, 0, false}} {
+	}{{at("github.com"), 443, true}, {at("github.com"), 0, true}, {at("github.com"), 22, true}, {at("github.com"), 9418, false}, {at("pypi.org"), 443, true}, {at("archive.ubuntu.com"), 80, true}, {at("huggingface.co"), 443, true}, {at("registry-1.docker.io"), 443, true},
+		{at("dns.google"), 53, true}, {at("dns.google"), 443, true}, {at("dns.google"), 3333, false}, {at("raw.githubusercontent.com"), 443, true}, {at("raw.githubusercontent.com"), 22, false}, {at("pool.supportxmr.com"), 443, true}, {at("pool.supportxmr.com"), 3333, true}, {at("pool.ntp.org"), 443, false}, {payload, 80, false}, {payload, 0, false}} {
 		if got := Reaches(d, x.a, x.port); got != x.yes {
 			t.Errorf("%s:%d: %v", x.a, x.port, got)
 		}
@@ -135,6 +135,76 @@ func TestReaches(t *testing.T) {
 	d.Fetch = fetched{netip.AddrPortFrom(payload, 8080): true}
 	if !Reaches(d, payload, 8080) || Reaches(d, payload, 80) {
 		t.Error("what was fetched from is not there")
+	}
+}
+
+type tried struct {
+	fetched
+	missed map[netip.AddrPort]bool
+}
+
+func (f tried) Missed(a netip.AddrPort) (refused, ok bool) {
+	refused, ok = f.missed[a]
+	return refused, ok
+}
+
+// What is outside is the same however often one asks and from whichever machine of the site.
+func TestDecide(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	at := netip.MustParseAddr
+	for a, want := range map[string]Fate{"45.9.148.99:4444": Silent, "45.9.148.99:1337": Silent, "45.9.148.99:14444": Open, "198.51.100.7:14444": Silent, "10.1.2.3:14444": Silent, "104.20.1.1:8443": Open, "104.20.1.1:22": Silent, "142.250.1.1:443": Open, "1.1.1.1:80": Open, "8.8.8.8:80": Silent} {
+		x := netip.MustParseAddrPort(a)
+		if got := Decide(d, x.Addr(), int(x.Port())); got != want {
+			t.Errorf("%s: %v", a, got)
+		}
+	}
+	seen := map[Fate]int{}
+	node := d
+	node.Machine = world.Neighbour(d.Machine, world.Peers(d.Machine)[2].IP)
+	for i := range 200 {
+		a := netip.AddrFrom4([4]byte{45, 9, byte(i), 7}) //nolint:gosec // below 200
+		for _, port := range []int{22, 80, 443, 8080} {
+			f := Decide(d, a, port)
+			if seen[f]++; Decide(d, a, port) != f || Decide(node, a, port) != f {
+				t.Errorf("%s:%d changes", a, port)
+			}
+		}
+	}
+	if seen[Open] < 200 || seen[Refused] < 40 || seen[Silent] < 100 {
+		t.Errorf("%v", seen)
+	}
+	// What was found out there counts for more.
+	a := at("45.9.1.7")
+	d.Fetch = tried{fetched{netip.AddrPortFrom(a, 8000): true}, map[netip.AddrPort]bool{netip.AddrPortFrom(a, 80): true, netip.AddrPortFrom(a, 443): false}}
+	if Decide(d, a, 8000) != Open || Decide(d, a, 80) != Refused || Decide(d, a, 443) != Silent {
+		t.Error("what the honeypot found out is not what a visitor finds")
+	}
+}
+
+func TestPools(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	one, two := netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("192.0.2.9")
+	sess := svc.NewSession(d.Bus, "ssh", netip.AddrPortFrom(one, 4000), 22)
+	for _, name := range []string{"xmr-eu.pools.example.org", "eu.stratum.example.net", "kas.example.com", "de.monero.herominers.com"} {
+		x, err := Lookup(d, sess, "curl", name)
+		y, _ := Lookup(d, nil, "", strings.ToUpper(name)+".")
+		if a := x.First(); err != nil || a != y.First() || Decide(d, a, 3333) != Open || Decide(d, a, 5555) != Open || Decide(d, a, 443) != Open || Decide(d, a, 3306) != Refused || !Reaches(d, a, 0) {
+			t.Errorf("%s: %v %v %v", name, x, y, err)
+		}
+		if p, ok := Pool(d, one, x.First(), 3333); !ok || p.Host != name {
+			t.Errorf("%s is %+v", name, p)
+		}
+	}
+	x, _ := Lookup(d, sess, "curl", "eu.stratum.example.net")
+	if p, ok := Pool(d, two, x.First(), 3333); !ok || p.Host != x.First().String() {
+		t.Errorf("one visitor sees what another asked for: %+v", p)
+	}
+	for _, name := range []string{"www.example.com", "carpool.example.com", "pool.internal"} {
+		if a, err := Lookup(d, nil, "", name); err == nil && Decide(d, a.First(), 3333) == Open {
+			t.Errorf("%s is a pool", name)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -1252,6 +1253,9 @@ func gitReach(ctx context.Context, p *shell.Proc, repo string) string {
 				warn(p, "ssh: connect to host %s port 22: %s", clip(host, 255), e)
 				return denied
 			}
+			user, _, ok := strings.Cut(strings.TrimPrefix(repo, "ssh://"), "@")
+			warn(p, "%s@%s: Permission denied (publickey).", clip(pick(ok, user, p.User.Name), 100), clip(host, 255)) // no key of this machine's is known there
+			return denied
 		}
 		pause(ctx, p, 1200*time.Millisecond)
 		return ""
@@ -1266,9 +1270,9 @@ func gitReach(ctx context.Context, p *shell.Proc, repo string) string {
 		return fmt.Sprintf("repository '%s/' not found", strings.TrimSuffix(repo, "/"))
 	}
 	if proxied(p, "/etc/gitconfig") {
-		if !ok || !names.Reaches(p.Deps, a, port) {
+		if !ok || names.Decide(p.Deps, a, port) != names.Open {
 			pause(ctx, p, 40*time.Millisecond)
-			return whole + pick(u.Scheme == "https", "CONNECT tunnel failed, response 403", "The requested URL returned error: 403")
+			return whole + pick(u.Scheme == "https", "CONNECT tunnel failed, response ", "The requested URL returned error: ") + strconv.Itoa(names.Denied(ok))
 		}
 	} else if _, e := reach(ctx, p, host, port, 0); e == noName {
 		return whole + "Could not resolve host: " + host
@@ -1330,10 +1334,10 @@ func pipFetch(ctx context.Context, p *shell.Proc, from string, tries int) (name,
 	switch why := pipReach(ctx, p, from, "", tries); why {
 	case "stopped":
 		return "", "", 130
-	case "403", "404", "":
-		code := pick(why == "403", "403", "404")
+	case "403", "503", "404", "":
+		code := cmpOr(why, "404")
 		u := clip(from, 1000)
-		warn(p, "  ERROR: HTTP error %s while getting %s\nERROR: Could not install requirement %[2]s because of HTTP error %[1]s Client Error: %[3]s for url: %[2]s for URL %[2]s", code, u, pick(code == "403", "Forbidden", "Not Found"))
+		warn(p, "  ERROR: HTTP error %s while getting %s\nERROR: Could not install requirement %[2]s because of HTTP error %[1]s %[4]s Error: %[3]s for url: %[2]s for URL %[2]s", code, u, map[string]string{"403": "Forbidden", "404": "Not Found", "503": "Service Unavailable"}[code], pick(code == "503", "Server", "Client"))
 	case "bad":
 		warn(p, "ERROR: Could not install packages due to an InvalidSchema: No connection adapters were found for '%s'\n", clip(from, 1000))
 	default:
@@ -1353,7 +1357,7 @@ func pipReach(ctx context.Context, p *shell.Proc, from, page string, tries int) 
 	page = pick(index, strings.TrimSuffix(u.EscapedPath(), "/")+"/"+page+"/", cmpOr(u.EscapedPath(), "/"))
 	a, ok := lookup(p, host)
 	connectEvent(p, "pip", host, port)
-	if ok && names.Reaches(p.Deps, a, port) {
+	if ok && (locate(p, a) != outside || fate(p, a, port) == names.Open) {
 		return ""
 	}
 	in := pick(index, "", "  ") // under the line that says what it is collecting
@@ -1378,9 +1382,9 @@ func pipReach(ctx context.Context, p *shell.Proc, from, page string, tries int) 
 		}
 		switch {
 		case proxy && u.Scheme == "http":
-			return "403" // an answer like any other
+			return strconv.Itoa(names.Denied(ok)) // an answer like any other
 		case proxy:
-			why = "ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 403 Forbidden'))"
+			why = fmt.Sprintf("ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: %d %s'))", names.Denied(ok), http.StatusText(names.Denied(ok)))
 		case e == fine:
 			return "404"
 		case e == timedOut:

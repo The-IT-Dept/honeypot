@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	known "github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/pool"
 )
 
 // Mark is something a visitor brought along that says whose work he is.
@@ -143,6 +144,10 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 	case event.Theft:
 		if to, _ := e.Data["to"].(string); to != "" && !own(strings.ToLower(to)+OwnWallet) {
 			put(Wallet, to)
+		}
+	case event.Mining: // a name that somebody signed up under may be anybody's
+		if w := text(e, "wallet"); (len(w) >= 25 || pool.CoinOfWallet(w).Ticker != "") && !mine(w) {
+			put(Wallet, w)
 		}
 	default: // a command, a script, a job, the lines they added to a crontab, what a port without a protocol was sent
 		look(e.Command)

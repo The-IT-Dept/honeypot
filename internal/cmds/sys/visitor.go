@@ -60,23 +60,24 @@ func init() {
 		if accounts.Hosts(u.Hostname()) || loot.Known(u.Hostname()) {
 			masked(p, sent)
 		}
-		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside && names.Reaches(p.Deps, at, port) {
+		held := walled(p, u.Hostname(), port)
+		if here && !held && ok && bad == nil && p.Sess != nil && locate(p, at) == outside && fate(p, at, port) == names.Open {
 			pause(ctx, p, wayTo(p, at, u))
 			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port, asked: true}).talk(ctx, c) }}
 		}
 		r, own := firstLook(p, method, u, head.Get("User-Agent"))
 		switch {
-		case own:
+		case own && !held:
 			pause(ctx, p, 90*time.Millisecond)
 			a.Outcome = "answered here"
 		case ok && locate(p, at) != outside:
 			return unix.Answer{Outcome: "answered here"}
 		default:
-			if a.Outcome = "not fetched"; fetch {
+			if a.Outcome = "not fetched"; fetch && !held {
 				r, a.SHA256, a.Outcome = fromOutside(ctx, p, method, u)
 			}
 			if r.code == 0 {
-				if bad != nil || !ok || p.Sess == nil || !names.Reaches(p.Deps, at, port) {
+				if bad != nil || !ok || p.Sess == nil || fate(p, at, port) != names.Open {
 					handed(p, self(p), method, u, head, body, int64(len(body)), false, r)
 					return a
 				}

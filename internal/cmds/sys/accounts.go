@@ -104,7 +104,7 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 		at, ok = lookup(p, r.host)
 	}
 	seller := accounts.Seller(r.host) != ""
-	if !ok || p.Sess == nil || locate(p, at) != outside || !seller && !names.Reaches(p.Deps, at, r.port) {
+	if !ok || p.Sess == nil || locate(p, at) != outside || !seller && fate(p, at, r.port) != names.Open {
 		return a, noName
 	}
 	a.at = at

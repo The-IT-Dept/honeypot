@@ -93,8 +93,8 @@ func Neighbour(m *identity.Machine, a netip.Addr) *identity.Machine {
 	p := Peers(f)
 	st, nfs := StorageNet(f)
 	i := slices.IndexFunc(p, func(h Host) bool {
-		if h.IP == a {
-			return true
+		if h.IP == a || !a.Is4() {
+			return h.IP == a
 		}
 		b, on := a.As4(), h.IP.As4()
 		return h.Name != p[Storage].Name && a != nfs && st.Contains(a) && a.As4()[2] == st.Addr().As4()[2] && b[3] == on[3]

@@ -106,7 +106,7 @@ func Summarise(ctx context.Context, dir string, since time.Time, f store.Filter,
 
 var titles = map[string]string{"sources": "Sources", "users": "User names", "passwords": "Passwords", "pairs": "User names and passwords",
 	"keys": "SSH keys", "commands": "Commands", "prompts": "Prompts", "models": "Models asked for", "urls": "Downloads asked for", "paths": "HTTP paths", "agents": "User agents",
-	"clients": "Clients", "hassh": "SSH client fingerprints (HASSH)", "targets": "Tunnels asked for", "loot": "Where loot was to go", "names": "DNS names", "tags": "Tags"}
+	"clients": "Clients", "hassh": "SSH client fingerprints (HASSH)", "targets": "Tunnels asked for", "loot": "Where loot was to go", "pools": "Mining pools and wallets", "names": "DNS names", "tags": "Tags"}
 
 // Title is a list's name for people.
 func Title(list string) string { return titles[list] }

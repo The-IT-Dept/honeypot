@@ -377,7 +377,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 			keepLogin(p, at, user, pw)
 			return 0
 		}
-		warn(p, "Error response from daemon: Get \"https://%s/v2/\": %s", at, pick(names.Registry(p.Deps, at+"/x") == "", "unauthorized: incorrect username or password", "Forbidden"))
+		warn(p, "Error response from daemon: Get \"https://%s/v2/\": %s", at, pick(names.Registry(p.Deps, at+"/x") == "", "unauthorized: incorrect username or password", names.DeniedText(p.Deps, at)))
 		return 1
 	case "port":
 		return dockerPort(p, args)
@@ -684,7 +684,7 @@ func dockerPull(ctx context.Context, p *shell.Proc, name string, w io.Writer) in
 		if !pause(ctx, p, 200*time.Millisecond) {
 			return 130
 		}
-		warn(p, "%sError response from daemon: Get \"https://%s/v2/\": Forbidden%s", pick(w == p.Stderr, "docker: ", ""), far, pick(w == p.Stderr, "\n\nRun 'docker run --help' for more information", ""))
+		warn(p, "%sError response from daemon: Get \"https://%s/v2/\": %s%s", pick(w == p.Stderr, "docker: ", ""), far, names.DeniedText(p.Deps, far), pick(w == p.Stderr, "\n\nRun 'docker run --help' for more information", ""))
 		return 1
 	}
 	short := repo

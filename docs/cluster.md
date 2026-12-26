@@ -36,7 +36,7 @@ A controller has the last number of its server: `cuda-51` is `10.69.202.81`, and
 | --- | --- |
 | GPU nodes | The kubelet (10250), kube-proxy's health (10256), the Slurm daemon (6818), the exporter for the GPUs (9400), rpcbind (111), the API of NVIDIA's system manager (273). Three of them run an embedding model in a pod |
 | First machine | The same, and whatever is in `listeners` |
-| Bastion | A Squid proxy (3128), by which `apt` on the others goes out. It answers for the places outside that the pretence has pages for, such as those that packages come from, and refuses the rest |
+| Bastion | A Squid proxy (3128), by which `apt` on the others goes out. It answers for the places outside that the pretence has pages for, such as those that packages come from, and for the rest of the pretend world outside: 503 where nobody answers, 403 for a name that has no address |
 | Monitor | Prometheus (9090), Alertmanager (9093), Grafana (3000) |
 | Head | BIND (53), the Kubernetes API (6443), etcd (2379), Slurm (6817, 6819), MLflow (5000), PostgreSQL (5432) with the databases of MLflow, the LiteLLM proxy and the organisation's own product, the kubelet and kube-proxy's health |
 | File server | NFS (2049, 111), rsync with the same models and checkpoints (873), MinIO (9000, 9001) with the files of MLflow's runs |

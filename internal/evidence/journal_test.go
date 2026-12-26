@@ -111,6 +111,32 @@ func TestWhatTheyLeftAndWhereItCalls(t *testing.T) {
 	}
 }
 
+// A pool that a miner of theirs signed in at says who is paid; the pool's own name, which half the world uses, ties nobody
+// to anybody.
+func TestMinersThatSignedIn(t *testing.T) {
+	signs := func(pool, wallet string) event.Event {
+		return event.Event{Kind: event.Mining, Data: map[string]any{"pool": pool, "wallet": wallet, "worker": "r1", "coin": "xmr", "accepted": true}}
+	}
+	one, two := "4"+strings.Repeat("A", 94), "4"+strings.Repeat("B", 94)
+	j := NewJournal()
+	tale(j, "192.0.2.1", "a", began, login("root", "x", true), signs("pool.supportxmr.com:3333", one))
+	tale(j, "198.51.100.2", "b", began, login("admin", "y", true), signs("pool.supportxmr.com:3333", two))
+	tale(j, "203.0.113.3", "c", began, login("test", "z", true), signs("pool.supportxmr.com:443", one))
+	st := j.Tell(began, 10)
+	if len(st.Parties) != 2 {
+		t.Fatalf("%d parties: %+v", len(st.Parties), st.Parties)
+	}
+	p := st.Parties[0]
+	if p.Visits != 2 || !slices.Contains(whats(p), "set a miner up") || !slices.Contains(p.Calls, Mark{Wallet, one}) || !slices.Contains(p.Calls, Mark{Pool, "pool.supportxmr.com:3333"}) {
+		t.Errorf("%+v", p)
+	}
+	j = NewJournal() // and one who takes this machine for a pool has set nothing up in it
+	tale(j, "192.0.2.9", "d", began, event.Event{Kind: event.Mining, Service: "catchall", Data: map[string]any{"wallet": one}})
+	if p := j.Tell(began, 10).Parties; len(p) > 0 && (slices.Contains(whats(p[0]), "set a miner up") || p[0].Did == "acted") {
+		t.Errorf("%+v", p[0])
+	}
+}
+
 func TestBaitTiesTwoTogether(t *testing.T) {
 	taken := event.Event{Kind: event.BaitTaken, Service: "http", Data: map[string]any{"baits": []any{"database password"}, "where": "GET /.env"}}
 	used := func(sure bool) event.Event {

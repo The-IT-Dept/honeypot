@@ -82,6 +82,42 @@ func TestBaitStaysHere(t *testing.T) {
 	}
 }
 
+// A server that could not be reached is remembered as that, for whatever else asks after it, until one answers there.
+func TestWhatWasNotThereIsRemembered(t *testing.T) {
+	f, base := local(t, Options{}, http.NotFoundHandler())
+	at := netip.MustParseAddrPort(strings.TrimPrefix(strings.Replace(base, "files.example.test", "127.0.0.1", 1), "http://"))
+	if _, ok := f.Missed(at); ok || f.Reached(at) {
+		t.Error("nobody has asked yet")
+	}
+	_, _, _ = f.Fetch(t.Context(), src, base+"/x")
+	if _, ok := f.Missed(at); ok || !f.Reached(at) {
+		t.Error("it answered, if only that it has no such thing")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0") // a port that is nobody's as soon as this is closed
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := netip.MustParseAddrPort(l.Addr().String())
+	_ = l.Close()
+	f.allowed, f.port = func(a netip.AddrPort) bool { return a.Addr() == gone.Addr() }, func(uint16) bool { return true }
+	_, _, _ = f.Fetch(t.Context(), src, fmt.Sprintf("http://files.example.test:%d/x", gone.Port()))
+	if refused, ok := f.Missed(gone); !ok || !refused || f.Reached(gone) {
+		t.Errorf("refused %v, known %v, reached %v", refused, ok, f.Reached(gone))
+	}
+}
+
+// Who gives a server hardly any time has not found out whether it is there.
+func TestTooLittleTimeSaysNothing(t *testing.T) {
+	f, base := local(t, Options{}, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	at := netip.MustParseAddrPort(strings.TrimPrefix(strings.Replace(base, "files.example.test", "127.0.0.1", 1), "http://"))
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, _, _ = f.Fetch(ctx, src, base+"/x")
+	if _, ok := f.Missed(at); ok || f.Reached(at) {
+		t.Errorf("missed %v, reached %v", ok, f.Reached(at))
+	}
+}
+
 // Some places are not for asking, and no redirect leads there either.
 func TestSomeAreNeverAsked(t *testing.T) {
 	var asked atomic.Int32

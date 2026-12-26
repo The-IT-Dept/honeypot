@@ -43,10 +43,14 @@ func resolve(p *shell.Proc, name string) (names.Answer, error) {
 			}
 		}
 	}
+	a, err := names.Lookup(p.Deps, nil, self(p), name) // who asks says so in an event of his own
 	if p.Sess != nil {
 		looked(p.Deps, p.Sess, self(p), name)
+		if err == nil {
+			names.Meant(p.Sess.Src.Addr(), name, a)
+		}
 	}
-	return names.Lookup(p.Deps, nil, self(p), name) // who asks says so in an event of his own
+	return a, err
 }
 
 func lookup(p *shell.Proc, name string) (netip.Addr, bool) {
@@ -261,6 +265,8 @@ func traceroute(ctx context.Context, p *shell.Proc) int {
 			hops = append(hops, netip.AddrFrom4([4]byte{b[0], 255, byte(m.Seed.Int(fmt.Sprintf("hop/%d", i), 32)), byte(1 + 4*i)}))
 		}
 		if connectEvent(p, self(p), host, 0); names.Reaches(p.Deps, a, 0) {
+			hops = append(hops, netip.Addr{}, netip.Addr{}, a)
+		} else if n := o.num("p", 80, 0, 65535); o.has("T") && fate(p, a, n) != names.Silent {
 			hops = append(hops, netip.Addr{}, netip.Addr{}, a)
 		} else { // the last router of ours throws it away
 			hops = append(hops, make([]netip.Addr, max(0, o.num("m", 30, 1, 255)-len(hops)))...)

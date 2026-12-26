@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"html"
 	"io"
 	"maps"
@@ -13,10 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/pool"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/mail"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -61,26 +65,59 @@ func place(d svc.Deps, host string) int {
 	return away
 }
 
-// dial connects c to what stands in for host, or returns nil when that does not answer.
-func dial(ctx context.Context, d svc.Deps, c *svc.Conn, host string, port uint16) net.Conn {
-	var nc net.Conn
-	err := error(nil)
+// dial connects c to what stands in for host, or returns nil and why that does not answer.
+func dial(ctx context.Context, d svc.Deps, c *svc.Conn, host string, port uint16) (net.Conn, error) {
 	ctx = svc.Tunnel(ctx)
 	switch place(d, host) {
 	case here:
-		nc, err = svc.DialLocal(ctx, c.Sess, port)
+		return connected(svc.DialLocal(ctx, c.Sess, port))
 	case inside:
-		wire.Sleep(ctx, 3*time.Second)
-	default:
-		f := newFar(d, host)
-		if nc, err = svc.JoinLocal(ctx, c.Sess, port, "proxied", f); err == nil {
-			nc = &leg{nc, f.done}
+		if c.Sess.Within() {
+			break
 		}
+		wire.Sleep(ctx, 3*time.Second)
+		return nil, syscall.EHOSTUNREACH
 	}
+	if c.Sess.Within() { // it gets where the programs on this machine get without a proxy, and finds the same there
+		return direct(ctx, d, c, host, port)
+	}
+	if refuses(d, host, int(port)) {
+		return nil, syscall.ECONNREFUSED
+	}
+	f := newFar(d, host)
+	nc, err := connected(svc.JoinLocal(ctx, c.Sess, port, "proxied", f))
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return nc
+	return &leg{nc, f.done}, nil
+}
+
+// connected is for a function whose connection is no nil interface where it fails.
+func connected(nc net.Conn, err error) (net.Conn, error) {
+	if err != nil {
+		return nil, syscall.ECONNREFUSED
+	}
+	return nc, nil
+}
+
+func direct(ctx context.Context, d svc.Deps, c *svc.Conn, host string, port uint16) (net.Conn, error) {
+	sys := shell.New(shell.Options{Deps: d, Sess: c.Sess, User: "nobody"}).Sys()
+	nc, err := shell.Dial(ctx, sys, "tcp", host, strconv.Itoa(int(port)))
+	if err != nil {
+		return nil, err
+	}
+	if to, ok := nc.(net.Conn); ok {
+		return to, nil
+	}
+	wait, err := shell.Lost(sys, host)
+	wire.Sleep(ctx, min(wait, time.Minute)) // connect_timeout
+	return nil, err
+}
+
+// refuses reports whether a host outside is there and has nothing at a port.
+func refuses(d svc.Deps, host string, port int) bool {
+	a, err := names.Lookup(d, nil, "", host)
+	return err == nil && names.Decide(d, a.First(), port) == names.Refused
 }
 
 // leg is a connection to a pretender, which says when it has recorded everything.
@@ -137,6 +174,13 @@ func (f *far) Serve(ctx context.Context, c *svc.Conn) {
 	if _, err := r.Peek(1); err != nil {
 		return
 	}
+	if a, err := names.Lookup(f.d, nil, "", f.host); err == nil {
+		names.Meant(c.Sess.Src.Addr(), f.host, a)
+		if p, ok := names.Pool(f.d, c.Sess.Src.Addr(), a.First(), int(c.Sess.DstPort)); ok && p.Port != 80 && p.Port != 443 {
+			f.mine(ctx, c, r, p)
+			return
+		}
+	}
 	switch b := r.Rest(); wire.Guess(b) {
 	case "tls", "http":
 		far := &httpx.Server{Handler: f.page, TLS: f.d.TLS.Config(), TLSOptional: true, Quarantine: f.d.Quarantine, Budget: f.d.Budget, Header: [][2]string{{"Date", ""}, {"Server", "Apache"}}}
@@ -150,6 +194,15 @@ func (f *far) Serve(ctx context.Context, c *svc.Conn) {
 			c.Sess.Log(event.Event{Kind: event.Payload, SHA256: sum, Size: int64(len(b)), Data: map[string]any{"via": "proxy", "saved": saved, "more": n}})
 		}
 	}
+}
+
+// mine is a pool at host, with TLS or without.
+func (f *far) mine(ctx context.Context, c *svc.Conn, r *wire.Reader, p pool.Pool) {
+	up := wire.Unread(c, r)
+	if r.Rest()[0] == 0x16 {
+		up = up.Upgrade(func(nc net.Conn) net.Conn { return tls.Server(nc, f.d.TLS.Config()) })
+	}
+	pool.Serve(ctx, f.d.Machine.Seed, c.Sess, up, bufio.NewReader(up), p)
 }
 
 // name is what a mail server at host calls itself. One that is only known by its address was seldom given a name.

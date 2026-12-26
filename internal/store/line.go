@@ -140,6 +140,20 @@ func Line(e event.Event) string {
 		s = "in " + str("where") + ": " + str("text")
 	case event.Theft:
 		s = str("amount") + " " + str("asset") + " to " + str("to") + "  by " + str("via")
+	case event.Mining:
+		if s = "for " + str("wallet"); str("pool") != "" {
+			s += "  at " + str("pool")
+		}
+		for _, k := range []string{"worker", "coin", "algo", "agent"} {
+			if v := str(k); v != "" {
+				s += "  " + k + " " + v
+			}
+		}
+		if str("accepted") == "false" {
+			s += "  refused: " + str("outcome")
+		}
+	case event.Shares:
+		s = strings.TrimSpace(str("pool") + "  " + str("accepted") + " shares taken, " + str("rejected") + " not")
 	case event.Internal:
 		s = str("panic")
 		if s == "" {

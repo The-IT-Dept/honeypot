@@ -87,8 +87,12 @@ func TestStatsKeepTheDayAndAllTimeApart(t *testing.T) {
 	s.Write(login("2001:db8::1", "admin", "", now.Add(-5*time.Hour)))
 	s.Write(login("2001:db8::2", "admin", "", now.Add(-5*time.Hour)))
 	s.Write(event.Event{Time: now, Kind: event.DNSQuery, Service: "dns", Host: "x.example.test", Data: map[string]any{"sampled": 100}})
+	s.Write(event.Event{Time: now.Add(-48 * time.Hour), Kind: event.Mining, SrcIP: netip.MustParseAddr("198.51.100.2"), Data: map[string]any{"pool": "p.example:3333", "wallet": "w1"}})
 	v := s.View(10)
-	if v.All.Events != 106 || v.Day.Events != 105 || v.All.Networks() != 3 || v.Day.Networks() != 2 {
+	if l := v.All.List("pools", 5); len(l) != 1 || l[0].Key != "p.example:3333 w1" || len(v.Day.List("pools", 5)) != 0 {
+		t.Fatalf("pools %+v", l)
+	}
+	if v.All.Events != 107 || v.Day.Events != 105 || v.All.Networks() != 3 || v.Day.Networks() != 2 {
 		t.Fatalf("all %d from %d, day %d from %d", v.All.Events, v.All.Networks(), v.Day.Events, v.Day.Networks())
 	}
 	if l := v.Day.List("pairs", 5); l[0].Key != "root / new" || l[0].N != 3 || l[1].Key != "admin / (empty)" || len(l) != 2 {

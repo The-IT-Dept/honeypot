@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -44,8 +45,21 @@ func init() {
 		}
 		n, _ := strconv.Atoi(port)
 		at := locate(p, a)
-		if proto == "udp" || at == nobody || at == outside && !names.Reaches(p.Deps, a, n) {
+		if proto == "udp" || at == nobody {
 			return nil, nil
+		}
+		if at == outside {
+			switch fate(p, a, n) {
+			case names.Silent:
+				return nil, nil
+			case names.Refused:
+				connectEvent(p, "socket", host, n)
+				p.Sleep(ctx, names.Trip(p.Deps.Machine.Seed, a.String()))
+				return nil, syscall.ECONNREFUSED
+			}
+			if !p.Sleep(ctx, names.Trip(p.Deps.Machine.Seed, a.String())) {
+				return nil, ctx.Err()
+			}
 		}
 		if at != here {
 			connectEvent(p, "socket", host, n)
@@ -68,8 +82,7 @@ func init() {
 // goneAfter is how long the kernel looks for a host of a network it is on that is not there.
 const goneAfter = 3050 * time.Millisecond
 
-// silence is how long it goes on when nothing comes back at all, as from every address that names.Reaches says no to,
-// with what the timers of so long a time are late by.
+// silence is how long it goes on when nothing comes back at all, as from an address and port that fate says are silent, with what the timers of so long a time are late by.
 func silence(p *shell.Proc) time.Duration {
 	return names.SynAfter + names.SynAfter*time.Duration(p.Now().UnixNano()/1009%40)/1000
 }
@@ -86,9 +99,8 @@ func patience(p *shell.Proc, host string, limit time.Duration) time.Duration {
 	return d
 }
 
-// reach pretends to connect: at once to the machine's own ports, to those that its neighbours have open and to the few
-// servers in the outside world that names.Reaches lets anybody through to. Everything else fails, always in the same way
-// and after the same time.
+// reach pretends to connect: at once to the machine's own ports and to those that its neighbours have open, and to the
+// outside world as fate has it. Everything else fails, always in the same way and after the same time.
 func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time.Duration) (netip.Addr, netErr) {
 	a, ok := lookup(p, host)
 	if !ok {
@@ -117,9 +129,9 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(q, a, port, false)
 		return a, pick(ok, fine, refused)
 	case outside:
-		if names.Reaches(p.Deps, a, port) {
+		if f := fate(p, a, port); f != names.Silent {
 			pause(ctx, p, time.Duration(rtt(p, a, 0)*float64(time.Millisecond)))
-			return a, fine
+			return a, pick(f == names.Open, fine, refused)
 		}
 		d := silence(p)
 		if limit > 0 {
@@ -239,8 +251,8 @@ func joinUnmade(ctx context.Context, p *shell.Proc, m *identity.Machine, a netip
 	return c, pick(err == nil, fine, refused)
 }
 
-// squid is the proxy on the bastion. It lets everybody out to what the package managers use, which is what names.Reaches
-// says, and turns the rest away.
+// squid is the proxy on the bastion. It lets everybody out to where the bastion itself gets, and turns away who asks for a
+// name that it finds no address for.
 type squid struct{ p *shell.Proc }
 
 // log has a request in the source's copy of the proxy's log, after those of the other machines until then.
@@ -290,7 +302,8 @@ func (s squid) log(c *svc.Conn, began time.Time, result string, size int, q *htt
 
 func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 	_ = c.SetDeadline(time.Now().Add(time.Minute))
-	in, began := bufio.NewReader(io.LimitReader(c, 1<<20)), time.Now()
+	head := &headed{c, 1 << 20}
+	in, began := bufio.NewReader(head), time.Now()
 	q, err := http.ReadRequest(in)
 	code, reason := 403, "ERR_ACCESS_DENIED 0"
 	if err != nil {
@@ -306,28 +319,60 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 			port = v
 		}
 		a, err := names.Lookup(s.p.Deps, nil, "squid", q.URL.Hostname())
-		if at := a.First(); err == nil && locate(s.p, at) == outside && names.Reaches(s.p.Deps, at, port) {
+		at, f := a.First(), names.Silent
+		if err == nil && locate(s.p, at) == outside {
+			names.Meant(c.Sess.Src.Addr(), q.URL.Hostname(), a)
+			if f = fate(s.p, at, port); f == names.Refused {
+				code, reason = 503, "ERR_CONNECT_FAIL 111"
+			} else if f == names.Silent {
+				code, reason = 503, "ERR_CONNECT_FAIL 110"
+				_ = c.SetDeadline(time.Now().Add(names.SynAfter))
+				s.p.Sleep(ctx, min(names.SynAfter, time.Minute)) // its connect_timeout
+			}
+			s.p.Sleep(ctx, names.Trip(s.p.Deps.Machine.Seed, at.String()))
+		}
+		if f == names.Open {
 			to := &site{p: s.p, at: at, port: port}
+			var g page
 			if q.Method != http.MethodConnect {
-				body, size, done := lent(ctx, q)
-				g := to.reply(ctx, q, body, size)
-				done()
+				if x, ok := names.Pool(s.p.Deps, c.Sess.Src.Addr(), at, port); ok && port != 80 {
+					to.pool = &x
+				}
+				if port != 22 && port != 53 && port != 853 {
+					body, size, done := lent(ctx, q)
+					g = to.reply(ctx, q, body, size)
+					done()
+				}
+			}
+			switch {
+			case q.Method == http.MethodConnect:
+				defer func() { s.log(c, began, "TCP_TUNNEL/200", int(c.Sent()), q, at) }()
+				_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+				head.left = 1 << 30 // it is no request any more
+				to.talk(ctx, &ahead{c, in})
+				return
+			case g.status == "": // it hung up
+				code, reason = 502, "ERR_ZERO_SIZE_OBJECT 0"
+			default:
 				g.head = append(g.head, "Via: 1.1 "+box.Outside(s.p.Deps).Machine.Hostname+" (squid/"+world.Squid.Version+")")
 				_, _ = io.WriteString(c, g.wire(q.Method))
 				code, _, _ := strings.Cut(g.status, " ")
 				s.log(c, began, "TCP_MISS/"+code, int(c.Sent()), q, at)
 				return
 			}
-			defer func() { s.log(c, began, "TCP_TUNNEL/200", int(c.Sent()), q, at) }()
-			_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
-			to.talk(ctx, &ahead{c, in})
-			return
 		}
 		_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
 	}
 	name := box.Outside(s.p.Deps).Machine.Hostname
 	id, _, _ := strings.Cut(reason, " ")
 	what, why := "Access Denied.", "Access control configuration prevents your request from being allowed at this time. Please contact your service provider if you feel this is incorrect."
+	if code == 503 {
+		no := pick(strings.HasSuffix(reason, "111"), "(111) Connection refused", "(110) Connection timed out")
+		what, why = "Connection to "+html.EscapeString(clip(q.URL.Hostname(), 256))+" failed.", "The system returned: <i>"+no+"</i></p>\n\n<p>The remote host or network may be down. Please try the request again."
+	}
+	if code == 502 {
+		what, why = "Zero Sized Reply", "Squid did not receive any data for this request."
+	}
 	if code == 400 {
 		what, why = pick(q == nil, "Invalid Request", "Invalid URL"), pick(q == nil, "Some aspect of the HTTP Request is invalid.", "Some aspect of the requested URL is incorrect.")
 	}
@@ -335,7 +380,7 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		id, what, why, s.p.Now().UTC().Format(http.TimeFormat), name, world.Squid.Version)
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/"+world.Squid.Version+"\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/"+world.Squid.Version+")\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)
-	s.log(c, began, pick(code == 403, "TCP_DENIED", "NONE_NONE")+"/"+strconv.Itoa(code), int(c.Sent()), q, netip.Addr{})
+	s.log(c, began, map[int]string{403: "TCP_DENIED", 502: "TCP_MISS", 503: "TCP_MISS", 400: "NONE_NONE"}[code]+"/"+strconv.Itoa(code), int(c.Sent()), q, netip.Addr{})
 }
 
 // proxyGiven is the proxy that a client was given for u, or that of the environment.

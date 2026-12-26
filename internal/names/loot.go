@@ -54,6 +54,9 @@ var byAddress = sync.OnceValue(func() map[netip.Addr][]string {
 	return m
 })
 
+// Of has the names in the table that lead to an address.
+func Of(a netip.Addr) []string { return byAddress()[a.Unmap()] }
+
 // At is the name of the server that a client gets to at an address and port, where the client did not say which one it
 // wants. It is one of those that share the address, or "".
 func At(a netip.Addr, port int) string {

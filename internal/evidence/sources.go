@@ -33,6 +33,8 @@ func deed(e *event.Event) string {
 		return "commands"
 	case e.Kind == event.Forward && !byAgent(e):
 		return "tunnelling"
+	case e.Kind == event.Mining && text(e, "pool") != "":
+		return "mining"
 	case e.Kind == "http.attack":
 		return "web attack"
 	case e.Kind == event.FileUpload, e.Kind == event.Download, strings.HasPrefix(string(e.Kind), "malware."), strings.HasPrefix(string(e.Kind), "script."):

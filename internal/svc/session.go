@@ -75,6 +75,9 @@ func (s *Session) On(p Place) *Session {
 	return n
 }
 
+// Within reports whether the client is a program on one of the pretend machines, and not one at the visitor's end.
+func (s *Session) Within() bool { return s.opener != nil && !s.tunnel }
+
 // Machine is the one that the session is on, or "" for the one that visitors reach first.
 func (s *Session) Machine() string { return s.place.Machine }
 

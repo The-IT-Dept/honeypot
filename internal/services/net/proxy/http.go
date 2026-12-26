@@ -2,15 +2,18 @@ package proxy
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -78,7 +81,7 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 	why, code := "Connection timed out", 110
 	if p.answer && err == nil && perr == nil {
 		at := place(p.d, to)
-		if r.Method != http.MethodConnect && at == away {
+		if r.Method != http.MethodConnect && at == away && !c.Sess.Within() && !refuses(p.d, to, int(n)) {
 			w.Set("Cache-Status", host+";detail=no-cache")
 			w.Set("Via", via)
 			w.Del("Mime-Version")
@@ -86,11 +89,15 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 			(&far{d: p.d, host: to, via: via}).page(w, r)
 			return
 		}
-		nc := dial(r.Context(), p.d, c, to, uint16(n))
+		nc, err := dial(r.Context(), p.d, c, to, uint16(n))
 		switch {
-		case nc == nil && at == inside:
+		case errors.Is(err, shell.ErrNoHost):
+			fail(http.StatusServiceUnavailable, "ERR_DNS_FAIL 0", "The requested URL could not be retrieved", "<p>The following error was encountered while trying to retrieve the URL: <a href=\""+url+"\">"+url+"</a></p>\n<blockquote id=\"error\">\n<p><b>Unable to determine IP address from host name <q>"+html.EscapeString(wire.OneLine(to, 256))+"</q></b></p>\n</blockquote>\n<p>The DNS server returned:</p>\n<blockquote id=\"data\">\n<pre>Server Failure: The name server was unable to process this query.</pre>\n</blockquote>")
+			return
+		case errors.Is(err, syscall.EHOSTUNREACH):
 			why, code = "No route to host", 113
-		case nc == nil:
+		case errors.Is(err, syscall.ETIMEDOUT):
+		case err != nil:
 			why, code = "Connection refused", 111
 		case r.Method == http.MethodConnect:
 			_, rw, err := w.Hijack()
@@ -106,6 +113,9 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 		case relay(w, r, nc):
 			w.Set("Cache-Status", host+";detail=no-cache")
 			w.Set("Via", via)
+			return
+		default: // it hung up, as an SSH server does or one that has nothing for anybody
+			fail(http.StatusBadGateway, "ERR_ZERO_SIZE_OBJECT 0", "The requested URL could not be retrieved", "<p>The following error was encountered while trying to retrieve the URL: <a href=\""+url+"\">"+url+"</a></p>\n<blockquote id=\"error\">\n<p><b>Zero Sized Reply</b></p>\n</blockquote>\n<p>Squid did not receive any data for this request.</p>")
 			return
 		}
 	}

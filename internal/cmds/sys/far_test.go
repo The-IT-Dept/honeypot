@@ -21,7 +21,7 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 		port  int
 		state string
 	}{{node.String(), 22, "open"}, {head.String(), 22, "open"}, {head.String(), 6443, "open"}, {bastion.String(), 3128, "open"}, {share.String(), 2049, "open"},
-		{node.String(), 6443, "refused"}, {node.String(), 23, "refused"}, {b.d.Machine.Gateway.String(), 22, "open"}, {b.d.Machine.Gateway.String(), 23, "refused"}, {"localhost", 9100, "open"}, {"localhost", 9101, "refused"}, {"203.0.113.9", 443, "silent"}, {"github.com", 443, "open"}, {"github.com", 22, "silent"}, {"raw.githubusercontent.com", 443, "silent"}, {"1.1.1.1", 53, "open"}, {"1.1.1.1", 81, "silent"}} {
+		{node.String(), 6443, "refused"}, {node.String(), 23, "refused"}, {b.d.Machine.Gateway.String(), 22, "open"}, {b.d.Machine.Gateway.String(), 23, "refused"}, {"localhost", 9100, "open"}, {"localhost", 9101, "refused"}, {"203.0.113.9", 443, "silent"}, {"github.com", 443, "open"}, {"github.com", 22, "open"}, {"raw.githubusercontent.com", 443, "open"}, {"github.com", 9418, "silent"}, {"rvn-eu.example.org", 3333, "open"}, {"rvn-eu.example.org", 3306, "refused"}, {"1.1.1.1", 53, "open"}, {"1.1.1.1", 81, "silent"}} {
 		said := map[string]string{"open": "", "refused": "Connection refused", "silent": "onnection timed out"}[x.state]
 		var all sync.WaitGroup // each waits as long as a person would
 		for tool, line := range map[string]string{
@@ -59,7 +59,7 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 	b.has("rsync -a -e 'ssh -o StrictHostKeyChecking=no' /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
 	b.has("rsync /etc/hosts rsync://"+node.String()+"/x/ 2>&1", "Connection refused (111)", "code 10")
 	b.has("python3 -c 'import urllib.request; urllib.request.urlopen(\"http://203.0.113.9/\")' 2>&1", "[Errno 110] Connection timed out")
-	b.has("git clone git@github.com:a/b.git 2>&1", "ssh: connect to host github.com port 22: Connection timed out", "Could not read from remote repository")
+	b.has("git clone git@github.com:a/b.git 2>&1", "git@github.com: Permission denied (publickey).", "Could not read from remote repository")
 }
 
 // The server that kubectl's configuration names is there for curl as well, and is the same cluster.
@@ -95,17 +95,17 @@ func TestTheWorldOutsideIsOne(t *testing.T) {
 	b.has("traceroute -n -m 9 203.0.113.9", " 9  * * *")
 	b.has("traceroute -n github.com", " ms\n")
 	b.has("curl -sS http://203.0.113.9/x.sh 2>&1; echo $?", "curl: (28) Failed to connect to 203.0.113.9 port 80 after ", " ms: Couldn't connect to server\n28")
-	b.has("curl -sSL https://github.com/a/b/releases/download/v1/c.tar.gz -m 2 2>&1; echo $?", "timed out", "28")
+	b.has("curl -sSL https://github.com/a/b/releases/download/v1/c.tar.gz -m 2 -w '%{http_code}' 2>&1", "ServerBusy", "503") // what is there nobody here has
 	b.has("git ls-remote https://github.com/a/b 2>&1", "HEAD")
 	b.has("git clone https://payload.example/a/b 2>&1", "fatal: unable to access 'https://payload.example/a/b/': CONNECT tunnel failed, response 403")
-	b.has("git clone http://203.0.113.9/b 2>&1", "The requested URL returned error: 403")
+	b.has("git clone http://203.0.113.9/b 2>&1", "The requested URL returned error: 503")
 	b.has("git clone git://203.0.113.9/b 2>&1", "fatal: unable to connect to 203.0.113.9:\n203.0.113.9[0: 203.0.113.9]: errno=Connection timed out")
 	b.has("git clone https://pypi.org/b 2>&1", "repository 'https://pypi.org/b/' not found")
 	b.has("pip install --break-system-packages --retries 1 -i https://payload.example/simple foo 2>&1; echo $?", "Looking in indexes: https://payload.example/simple\nWARNING: Retrying (Retry(total=0,", "OSError('Tunnel connection failed: 403 Forbidden'))': /simple/foo/", "from versions: none", "\n1")
-	b.has("pip install --break-system-packages http://203.0.113.9/x.tar.gz 2>&1", "  ERROR: HTTP error 403 while getting http://203.0.113.9/x.tar.gz\n")
+	b.has("pip install --break-system-packages http://203.0.113.9/x.tar.gz 2>&1", "  ERROR: HTTP error 503 while getting http://203.0.113.9/x.tar.gz\n")
 	b.has("pip install --break-system-packages foo 2>&1", "Successfully installed foo-")
 	b.has("docker pull payload.example/a/b 2>&1; echo $?", "Error response from daemon: Get \"https://payload.example/v2/\": Forbidden\n1")
-	b.has("docker run 203.0.113.9:5000/x 2>&1; echo $?", "docker: Error response from daemon: Get \"https://203.0.113.9:5000/v2/\": Forbidden", "\n125")
+	b.has("docker run 203.0.113.9:5000/x 2>&1; echo $?", "docker: Error response from daemon: Get \"https://203.0.113.9:5000/v2/\": Service Unavailable", "\n125")
 	b.has("docker pull ghcr.io/a/b 2>&1", "Status: Downloaded newer image for ghcr.io/a/b:latest")
 	got := ""
 	for _, e := range append(b.events(Connect), b.events(event.Download)...) {
