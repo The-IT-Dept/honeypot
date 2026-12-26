@@ -56,7 +56,8 @@ func Of(m *identity.Machine, k Kind) *SelfSigned {
 		s.Since = m.Installed.Add(time.Duration(m.Own().Int(label+"/at", 3600)) * time.Second)
 	case MySQL:
 		s.Default, s.Issuer = "MySQL_Server_"+mysqlVersion+"_Auto_Generated_Server_Certificate", "MySQL_Server_"+mysqlVersion+"_Auto_Generated_CA_Certificate"
-	case Kubernetes:
+	case Kubernetes: // by kubeadm, a moment before the cluster was there
+		s.Since = m.Installed.Add(26*time.Hour - time.Minute)
 		s.Default, s.Issuer, s.Life = "kube-apiserver", "kubernetes", year
 		s.Names = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", m.Story.Host("head")}
 		slices.Sort(s.Names) // as kubeadm does

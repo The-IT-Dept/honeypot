@@ -2,6 +2,7 @@ package world
 
 import (
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ func (b *builder) atWork(after time.Time, second int) time.Time {
 	}
 	return time.Date(d.Year(), d.Month(), d.Day(), 9, 0, second, 0, zone).UTC()
 }
+
+// setUp are the files of /etc that no package brings as they are: the installer or somebody after it wrote them.
+var setUp = regexp.MustCompile(`^/etc/((passwd|group|shadow|gshadow)-?|subuid|subgid|machine-id|fstab|hosts|hostname|timezone|exports|npmrc|pip\.conf|gitconfig|issue\.net|default/(locale|keyboard)|cron\.d/[a-df-z].*|apt/.*|ssh/(ssh_host_.*|sshd_config\.d/.*)|sudoers\.d/90-.*|(netplan|mdadm|munge|slurm|docker|containerd|nvidia-container-runtime|modules-load\.d|systemd/system|iptables|rsyncd.*)(/.*)?)$`)
 
 // dates spreads out what was given the moment of the installation for want of a better one. An installer takes its time,
 // packages bring files with dates of their own, and people make theirs when they are at work.
@@ -44,11 +48,12 @@ func (b *builder) dates() {
 			return at.Add(time.Duration(1500+n(dir, 600)) * time.Second)
 		case home:
 			return work(strings.TrimSuffix(p, ".pub")) // a key has two halves
-		case strings.HasPrefix(p, "/etc/") && !strings.HasPrefix(p, "/etc/kubernetes/") && n(p+"/packed", 5) < 3: // kubeadm writes its own
+		case strings.HasPrefix(p, "/etc/") && !strings.HasPrefix(p, "/etc/kubernetes/") && !setUp.MatchString(p) && n(p+"/packed", 5) < 3: // kubeadm writes its own
 			return at.Add(-time.Duration(30*24*3600+n(p+"/built", 900*24*3600)) * time.Second)
 		}
 		return soon
 	}
+	part := func(p string) time.Duration { return time.Duration(n(p+"/part", 1e9)) }
 	var dirs []string
 	nodes := map[string]*vfs.Node{}
 	b.t.Each(func(p string, x *vfs.Node) {
@@ -65,13 +70,22 @@ func (b *builder) dates() {
 	// A directory changes when something is put in it.
 	newest := map[string]time.Time{}
 	b.t.Each(func(p string, x *vfs.Node) {
+		if x.MTime.Before(at) && x.BTime.IsZero() && vfs.Mount(p) == "/" { // unpacked with the date that its package has for it
+			x.BTime = at.Add(time.Duration(n(p, 1500))*time.Second + part(p))
+			x.CTime = x.BTime
+		} else if vfs.Mount(p) == "/" && x.Wrote == nil && x.MTime.Nanosecond() == 0 && !strings.Contains(p, "/pretrain/") { // only a package has whole seconds, and git has it in writing
+			x.MTime = x.MTime.Add(part(p))
+		}
 		if d := path.Dir(p); !x.Mode.IsDir() && x.MTime.After(newest[d]) && x.MTime.Before(m.First) {
 			newest[d] = x.MTime
 		}
 	})
 	for _, p := range dirs {
+		if path.Dir(p) == "/" || path.Dir(p) == "/etc" {
+			nodes[p].BTime = at.Add(time.Duration(n(p, 1500))*time.Second + part(p))
+		}
 		if nodes[p].MTime = newest[p]; !nodes[p].MTime.After(at) {
-			nodes[p].MTime = at.Add(time.Duration(n(p, 1500)) * time.Second)
+			nodes[p].MTime = at.Add(time.Duration(n(p, 1500))*time.Second + part(p))
 		}
 	}
 }

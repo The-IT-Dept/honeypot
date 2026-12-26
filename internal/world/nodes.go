@@ -206,11 +206,12 @@ func (b *builder) podFiles() {
 	t, m := b.t, b.m
 	home := m.Front()
 	ca := certs.PKIOf(m).CertFile("ca")
+	joined := Joined(m)
 	at := func(p Pod) time.Time { return p.Started }
-	t.Dir("/var/lib/kubelet/pki", 0o755, m.Installed)
-	t.Gen("/var/lib/kubelet/pki/kubelet.crt", 0o644, m.Installed, func(time.Time) []byte { c, _ := certs.Of(m, certs.Kubelet).Files(); return []byte(c) })
-	t.Gen("/var/lib/kubelet/pki/kubelet.key", 0o600, m.Installed, func(time.Time) []byte { _, k := certs.Of(m, certs.Kubelet).Files(); return []byte(k) })
-	t.File("/etc/kubernetes/pki/ca.crt", 0o644, m.Installed, ca)
+	t.Dir("/var/lib/kubelet/pki", 0o755, joined)
+	t.Gen("/var/lib/kubelet/pki/kubelet.crt", 0o644, joined, func(time.Time) []byte { c, _ := certs.Of(m, certs.Kubelet).Files(); return []byte(c) })
+	t.Gen("/var/lib/kubelet/pki/kubelet.key", 0o600, joined, func(time.Time) []byte { _, k := certs.Of(m, certs.Kubelet).Files(); return []byte(k) })
+	t.File("/etc/kubernetes/pki/ca.crt", 0o644, joined, ca)
 	ip := m.PrivateIP.As4()
 	t.File("/run/flannel/subnet.env", 0o644, m.Boot, fmt.Sprintf("FLANNEL_NETWORK=10.244.0.0/16\nFLANNEL_SUBNET=10.244.%d.1/24\nFLANNEL_MTU=1450\nFLANNEL_IPMASQ=true\n", 1+int(ip[3])))
 	t.File("/etc/cni/net.d/10-flannel.conflist", 0o644, m.Boot, "{\n  \"name\": \"cbr0\",\n  \"cniVersion\": \"0.3.1\",\n  \"plugins\": [\n    {\n      \"type\": \"flannel\",\n      \"delegate\": {\n        \"hairpinMode\": true,\n        \"isDefaultGateway\": true\n      }\n    },\n    {\n      \"type\": \"portmap\",\n      \"capabilities\": {\n        \"portMappings\": true\n      }\n    }\n  ]\n}\n")
@@ -317,10 +318,21 @@ func staticLines(app string) []string {
 	return []string{"I0000 serving.go:386] Generated self-signed cert in-memory", "I0000 controllermanager.go:191] \"Starting\" version=\"v1.34.3\"", "I0000 secure_serving.go:211] Serving securely on 127.0.0.1:10257", "I0000 leaderelection.go:271] successfully acquired lease kube-system/kube-controller-manager", "I0000 shared_informer.go:356] \"Caches are synced\" controller=\"garbage collector\""}
 }
 
+// ClusterMade is when somebody ran kubeadm on the control plane, a day after the last of the machines was there.
+func ClusterMade(m *identity.Machine) time.Time { return m.Front().Installed.Add(26 * time.Hour) }
+
+// Joined is when a machine came to the cluster: the control plane is where it began, and the others came one by one.
+func Joined(m *identity.Machine) time.Time {
+	if m.Role == "head" {
+		return ClusterMade(m)
+	}
+	return ClusterMade(m).Add(time.Duration(180+m.Own().Int("kube/joined", 1500)) * time.Second)
+}
+
 // control is what kubeadm and the scheduler leave on the control plane, besides what the table of daemons has.
 func (b *builder) control() {
 	t, m := b.t, b.m
-	at := m.Installed.Add(26 * time.Hour)
+	at := ClusterMade(m)
 	pki := certs.PKIOf(m)
 	conf := func(name string) func(time.Time) []byte { // each key takes a moment to make, so none is before somebody looks
 		return func(time.Time) []byte { return []byte(AdminConf(m, name)) }
@@ -400,7 +412,7 @@ const (
 
 // ZoneSerial is the number of the zone's last change.
 func ZoneSerial(m *identity.Machine) uint32 {
-	n, _ := strconv.ParseUint(m.Installed.Add(26*time.Hour).Format("20060102")+"01", 10, 32)
+	n, _ := strconv.ParseUint(ClusterMade(m).Format("20060102")+"01", 10, 32)
 	return uint32(n)
 }
 
