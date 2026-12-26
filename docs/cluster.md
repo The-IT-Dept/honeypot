@@ -238,7 +238,7 @@ $ bin/honeypot sessions -state state -json c6398f59bd01490c | jq -c 'select(.eve
 What a visitor changes belongs to that visitor, on every machine: files, accounts, keys, jobs, pods, pushed commits, a server that is off. Others see the machines as they were made. Who counts as the same visitor is told in [who gets in](install.md#who-gets-in).
 
 - **Files** are kept in `visitors/` of the state directory, one packed file for each visitor and machine, and outlive a restart of the honeypot. One that was not touched for 60 days is removed, or sooner with `log.max_age`; so are the oldest above 512 MB in all.
-- **A server that was turned off** comes back when somebody turns it on, and otherwise by itself after 12 to 21 minutes. A reset takes about a minute and a half. A restart of the honeypot ends either.
+- **A server that was turned off** comes back when somebody turns it on, and otherwise by itself after 12 to 21 minutes. A reset takes about a minute and a half. A restart of the honeypot changes neither.
 
 ## The same everywhere
 

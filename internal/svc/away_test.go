@@ -114,3 +114,31 @@ func TestAwayBehind(t *testing.T) {
 		t.Error("the wrong machine is away, or for the wrong one")
 	}
 }
+
+type drawer map[string][]byte
+
+func (d drawer) Load(kind, source string) []byte    { return d[kind+source] }
+func (d drawer) Save(kind, source string, b []byte) { d[kind+source] = b }
+func (drawer) OnSave(func())                        {}
+
+// A machine that is off is still off when the honeypot has been started again, for whom it was.
+func TestAwayAfterARestart(t *testing.T) {
+	me, other := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.11")
+	first, node := &identity.Machine{Hostname: "a"}, &identity.Machine{Hostname: "b", Role: "gpu"}
+	was, is, kept := event.NewBus("one"), event.NewBus("two"), Shelf{drawer{}, "away"}
+	defer was.Close()
+	defer is.Close()
+	until := time.Now().Add(10 * time.Minute)
+	Deps{Bus: was, Machine: node}.TakeDown(me, until)
+	Deps{Bus: was, Machine: first}.Stop(me, "http", until)
+	LoadAbsences(is, kept) // there is nothing
+	SaveAbsences(was, kept)
+	LoadAbsences(is, kept)
+	if d := (Deps{Bus: is, Machine: node}); !d.Away(me) || d.Away(other) || !d.Back(me).Equal(until) {
+		t.Errorf("back at %v, not %v; the other: %v", d.Back(me), until, d.Away(other))
+	}
+	if (Deps{Bus: is, Machine: first}).Away(me) || !away(is, me, "http") || away(is, me, "ssh") {
+		t.Error("the first machine is not as it was")
+	}
+	LoadAbsences(is, Shelf{drawer{"awayall": []byte(`[{"Who":"","Until":"x"}]`)}, "away"})
+}

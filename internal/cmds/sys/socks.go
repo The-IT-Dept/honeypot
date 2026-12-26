@@ -29,7 +29,7 @@ func socksOf(p *shell.Proc, o *opts, u *url.URL) *url.URL {
 	given := proxyGiven(p, o.get("x", ""), u)
 	for _, k := range []string{"socks5-hostname", "socks5", "socks4a", "socks4"} {
 		if o.has(k) {
-				given = pick(k == "socks5-hostname", "socks5h", k) + "://" + o.get(k, "")
+			given = pick(k == "socks5-hostname", "socks5h", k) + "://" + o.get(k, "")
 		}
 	}
 	if !strings.HasPrefix(strings.ToLower(given), "socks") {
