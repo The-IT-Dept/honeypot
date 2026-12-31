@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/coder/websocket v1.8.17
-	github.com/mholt/acmez/v3 v3.1.7
+	github.com/mholt/acmez/v3 v3.2.0
 	github.com/miekg/dns v1.1.74
 	github.com/pkg/sftp v1.13.13
 	go.uber.org/zap v1.28.0
